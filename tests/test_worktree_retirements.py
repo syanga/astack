@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -29,8 +30,12 @@ class WorktreeRetirementTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(['git', '-C', str(self.repo), *args], check=True, capture_output=True, text=True).stdout.strip()
 
-    def run_cli(self, *args):
-        return subprocess.run([sys.executable, '-B', str(SCRIPT), '--state-dir', str(self.state), *args], capture_output=True, text=True)
+    def run_cli(self, *args, thread_id=None):
+        env = {k: v for k, v in os.environ.items() if k != 'T3CODE_THREAD_ID'}
+        if thread_id is not None:
+            env['T3CODE_THREAD_ID'] = thread_id
+        return subprocess.run([sys.executable, '-B', str(SCRIPT), '--state-dir', str(self.state), *args],
+                              capture_output=True, text=True, env=env)
 
     def queue(self, owner='thread:finished'):
         return self.run_cli('queue', '--worktree', str(self.worktree), '--owner', owner,
@@ -47,6 +52,24 @@ class WorktreeRetirementTests(unittest.TestCase):
         self.assertEqual(record['head'], self.git('rev-parse', 'finished'))
         self.assertEqual(record['status'], 'pending')
         self.assertEqual((self.worktree / 'source.txt').read_text(), 'retained source\n')
+
+    def test_owner_defaults_to_the_current_t3_thread(self):
+        queued = self.run_cli('queue', '--worktree', str(self.worktree), '--authorization', 'Owner requested lane cleanup',
+                              thread_id='thread:delegated-task:command%3Amcp%3Alane')
+        self.assertEqual(queued.returncode, 0, queued.stderr)
+        self.assertEqual(json.loads(self.run_cli('list').stdout)[0]['owner'], 'thread:delegated-task:command%3Amcp%3Alane')
+
+    def test_queue_needs_an_owner_thread(self):
+        refused = self.run_cli('queue', '--worktree', str(self.worktree), '--authorization', 'Owner requested lane cleanup')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('T3CODE_THREAD_ID', refused.stderr)
+        self.assertFalse(self.state.exists())
+
+    def test_owner_is_a_bare_thread_id(self):
+        refused = self.queue('mcp:launch:e285 (Tune static-ads wording)')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('thread id', refused.stderr)
+        self.assertFalse(self.state.exists())
 
     def test_bad_records_do_not_hide_other_retirements(self):
         queued = self.queue()
