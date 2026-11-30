@@ -68,7 +68,7 @@ class WorktreeRetirementTests(unittest.TestCase):
     def test_owner_is_a_bare_thread_id(self):
         refused = self.queue('mcp:launch:e285 (Tune static-ads wording)')
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('thread id', refused.stderr)
+        self.assertIn('without a title', refused.stderr)
         self.assertFalse(self.state.exists())
 
     def test_bad_records_do_not_hide_other_retirements(self):
