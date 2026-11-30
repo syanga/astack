@@ -59,6 +59,12 @@ class WorktreeRetirementTests(unittest.TestCase):
         self.assertEqual(queued.returncode, 0, queued.stderr)
         self.assertEqual(json.loads(self.run_cli('list').stdout)[0]['owner'], 'thread:delegated-task:command%3Amcp%3Alane')
 
+    def test_explicit_owner_overrides_the_current_t3_thread(self):
+        queued = self.run_cli('queue', '--worktree', str(self.worktree), '--owner', 'thread:worker',
+                              '--authorization', 'Coordinator queued the finished worker lane', thread_id='thread:coordinator')
+        self.assertEqual(queued.returncode, 0, queued.stderr)
+        self.assertEqual(json.loads(self.run_cli('list').stdout)[0]['owner'], 'thread:worker')
+
     def test_queue_needs_an_owner_thread(self):
         refused = self.run_cli('queue', '--worktree', str(self.worktree), '--authorization', 'Owner requested lane cleanup')
         self.assertNotEqual(refused.returncode, 0)

@@ -28,6 +28,6 @@ Recheck before `git worktree remove`. Force removal requires explicit disposal a
 
 Report removed, queued, and held targets separately, including owners, reasons, retired links, and failures.
 
-After the lane's work and resource checks pass, durably queue any otherwise eligible current checkout for [post-exit retirement](RETIREMENTS.md). Then settle this T3 thread with `t3_thread_organize` without asking. Leave it active after an early stop, a failed step, a disposal that needs the user's answer, or a hold on this lane's own work or resources, including worker checkouts it coordinates. Targets retained for other or unknown owners, including other owners' held retirements, do not keep it active: report them and settle. Settlement closes execution. Queued resources remain until a later pass verifies removal.
+After the lane's work and resource checks pass, durably queue any otherwise eligible current checkout for [post-exit retirement](RETIREMENTS.md). Then settle this T3 thread with `t3_thread_organize` without asking. Leave it active after an early stop, a failed action this lane took, a decision that needs the user's answer, or a hold on this lane's own work or resources, including worker checkouts it coordinates. Targets retained for other or unknown owners, including other owners' held retirements, do not keep it active: report them and settle. Settlement closes execution. Queued resources remain until a later pass verifies removal.
 
 Expand to simulators or caches only when requested. Editor backups may contain otherwise unrecorded work.
