@@ -101,10 +101,15 @@ def queue(state, args):
     path = Path(args.worktree).expanduser().resolve()
     if state == path or state.is_relative_to(path):
         raise ValueError('Keep retirement state outside the target checkout')
-    row = dict(snapshot(path), version=1, owner=args.owner.strip(),
+    owner = (os.environ.get('T3CODE_THREAD_ID', '') if args.owner is None else args.owner).strip()
+    if not owner:
+        raise ValueError('Pass --owner with the owner thread or launch id, or queue from the owner thread, which sets T3CODE_THREAD_ID')
+    if any(c.isspace() for c in owner):
+        raise ValueError('Owner must be one thread or launch id, without a title')
+    row = dict(snapshot(path), version=1, owner=owner,
                authorization=args.authorization.strip(), queued_at=datetime.now(timezone.utc).isoformat())
-    if not row['owner'] or not row['authorization']:
-        raise ValueError('Owner and prior cleanup authorization are required')
+    if not row['authorization']:
+        raise ValueError('Prior cleanup authorization is required')
     state.mkdir(parents=True, mode=0o700, exist_ok=True)
     destination = record_path(state, path)
     temporary = None
@@ -165,7 +170,7 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     add = commands.add_parser('queue')
     add.add_argument('--worktree', required=True)
-    add.add_argument('--owner', required=True)
+    add.add_argument('--owner', help='owner thread or launch id; default: $T3CODE_THREAD_ID')
     add.add_argument('--authorization', required=True)
     commands.add_parser('list')
     for name in ['complete', 'withdraw']:
