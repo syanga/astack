@@ -229,16 +229,17 @@ def offer_boat(home, dry_run):
     if answer.strip().lower() not in ("y", "yes"):
         return
     try:
-        status = subprocess.run(["sh", "-c", BOAT_INSTALL], env=dict(os.environ, HOME=str(home))).returncode
+        status = subprocess.run(["/bin/sh", "-c", BOAT_INSTALL], env=dict(os.environ, HOME=str(home))).returncode
         failure = "exit status {}".format(status) if status else None
     except KeyboardInterrupt:
         print()
         failure = "interrupted"
-    if not shutil.which("boat", path=search):
+    boat = shutil.which("boat", path=search)
+    if not boat:
         print("WARN boat install ({}); to try again: {}".format(failure or "boat is still missing", BOAT_INSTALL))
     elif failure:
         # boat's installer ends with its sign-in, `boat onboard`, so a failure after the CLI is in place is the sign-in's.
-        print("WARN boat sign-in ({}); to sign in: boat login".format(failure))
+        print("WARN boat sign-in ({}); to sign in: {} login".format(failure, shlex.quote(boat)))
 
 
 def prune(lib, dry_run):

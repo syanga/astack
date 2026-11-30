@@ -403,13 +403,13 @@ class BoatOfferTests(InstallerFixture):
         self.fake_bin.mkdir()
         (self.fake_bin / "curl").write_text(FAKE_CURL)
         (self.fake_bin / "curl").chmod(0o755)
-        python_bin = self.root / "python bin"
-        python_bin.mkdir()
-        (python_bin / "python3").write_text('#!/bin/sh\nexec {} "$@"\n'.format(shlex.quote(sys.executable)))
-        (python_bin / "python3").chmod(0o755)
+        self.python_bin = self.root / "python bin"
+        self.python_bin.mkdir()
+        (self.python_bin / "python3").write_text('#!/bin/sh\nexec {} "$@"\n'.format(shlex.quote(sys.executable)))
+        (self.python_bin / "python3").chmod(0o755)
         self.curl_log = self.root / "curl.log"
         self.process_home = self.root / "process home"
-        path = os.pathsep.join([str(self.fake_bin), str(python_bin), "/usr/bin", "/bin"])
+        path = os.pathsep.join([str(self.fake_bin), str(self.python_bin), "/usr/bin", "/bin"])
         self.env = dict(os.environ, SHELL="/bin/zsh", PATH=path, FAKE_CURL_LOG=str(self.curl_log),
                         HOME=str(self.process_home))
         for name in ("FAKE_BOAT_STATUS", "FAKE_CURL_FAIL", "FAKE_BOAT_INTERRUPT"):
@@ -530,13 +530,23 @@ class BoatOfferTests(InstallerFixture):
         self.assertFalse((self.home / ".local/bin/boat").exists())
         self.assertTrue((self.home / ".local/bin/jobgate").exists())
 
-    def test_a_failed_or_interrupted_sign_in_after_boat_installs_names_boat_login(self):
+    def test_an_install_whose_path_has_no_sh_warns_and_still_succeeds(self):
+        no_sh = self.root / "no sh bin"
+        no_sh.mkdir()
+        (no_sh / "dirname").symlink_to(shutil.which("dirname"))
+        path = os.pathsep.join([str(self.fake_bin), str(self.python_bin), str(no_sh)])
+        output, asked = self.on_terminal("y", "--target", "jobgate", PATH=path)
+        self.assertEqual(asked, 1, output)
+        self.assertTrue(self.warning(output).endswith(BOAT_INSTALL), output)
+
+    def test_a_failed_or_interrupted_sign_in_after_boat_installs_names_boat_login_by_its_path(self):
+        boat = shlex.quote(str(self.home.resolve() / ".local/bin/boat"))
         for env in ({"FAKE_BOAT_STATUS": "3"}, {"FAKE_BOAT_INTERRUPT": "1"}):
             with self.subTest(env=env):
                 shutil.rmtree(self.home, ignore_errors=True)
                 output, asked = self.on_terminal("y", "--target", "jobgate", **env)
                 self.assertEqual(asked, 1, output)
-                self.assertTrue(self.warning(output).endswith("boat login"), output)
+                self.assertTrue(self.warning(output).endswith("to sign in: {} login".format(boat)), output)
                 self.assertNotIn("Traceback", output)
 
     def test_ctrl_c_at_the_question_declines_it(self):
