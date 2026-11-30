@@ -14,12 +14,13 @@ Record any `--state-dir` override in the cleanup report.
 ## Queue the checkout
 
 Run `queue --worktree <path> --authorization <cleanup-request-reference>` from
-the owner's T3 thread. The script records `T3CODE_THREAD_ID` as the owner. A
-subagent inherits its parent thread's `T3CODE_THREAD_ID`. In a subagent, report
-the checkout to the parent instead of queuing it. To queue another owner's
-checkout, add `--owner` with that thread's `threadId` exactly as T3 returns it,
-or the owner's launch id. Identify the request that authorized cleanup of this
-target.
+the owner's T3 thread. The script records `T3CODE_THREAD_ID` as the owner. In a
+subagent without its own T3 thread, report the checkout to the parent instead of
+queuing it, because the subagent inherits the parent's `T3CODE_THREAD_ID`. The
+parent removes that checkout under the [cleanup checks](SKILL.md) after the
+subagent exits. To queue another owner's checkout, add `--owner` with the owner
+thread's `threadId` exactly as T3 returns it, or the owner's launch id. Identify
+the request that authorized cleanup of this target.
 
 ## Process the queue
 
