@@ -14,9 +14,10 @@ Record any `--state-dir` override in the cleanup report.
 ## Queue the checkout
 
 Run `queue --worktree <path> --authorization <cleanup-request-reference>` from
-the owner's T3 thread. The script records `T3CODE_THREAD_ID` as the owner. To
-queue another owner's checkout, add `--owner` with that thread's `threadId`
-exactly as T3 returns it, or the owner's launch id. Identify the request that
+the owner's T3 thread. The script records `T3CODE_THREAD_ID` as the owner. A
+subagent inherits its parent thread's `T3CODE_THREAD_ID`. To queue a subagent's
+or another owner's checkout, add `--owner` with that thread's `threadId` exactly
+as T3 returns it, or the owner's launch id. Identify the request that
 authorized cleanup of this target.
 
 ## Process the queue
@@ -25,7 +26,7 @@ authorized cleanup of this target.
    their file paths and errors as holds, and continue with independent valid entries.
 2. Read each recorded owner's thread or launch history to verify identity, prior
    cleanup authorization, and completion or abandonment. When T3 reports the owner
-   thread's `worktreePath`, hold the entry unless it is the recorded worktree. If
+   thread's `worktreePath`, hold the entry unless it resolves to the recorded worktree. If
    T3 cannot find the recorded owner, for example because the record adds a prefix
    or title or decodes `%3A`, treat as the owner only a thread whose `worktreePath`
    is the recorded worktree, such as one T3 suggests or lists. Reapply all

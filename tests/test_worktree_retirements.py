@@ -71,6 +71,12 @@ class WorktreeRetirementTests(unittest.TestCase):
         self.assertIn('T3CODE_THREAD_ID', refused.stderr)
         self.assertFalse(self.state.exists())
 
+    def test_an_empty_owner_is_refused_instead_of_defaulting_to_the_current_thread(self):
+        refused = self.run_cli('queue', '--worktree', str(self.worktree), '--owner', '',
+                               '--authorization', 'Coordinator queued a worker lane', thread_id='thread:coordinator')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(self.state.exists())
+
     def test_owner_is_a_bare_thread_id(self):
         refused = self.queue('mcp:launch:e285 (Tune static-ads wording)')
         self.assertNotEqual(refused.returncode, 0)

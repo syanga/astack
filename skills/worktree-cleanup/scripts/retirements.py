@@ -101,7 +101,7 @@ def queue(state, args):
     path = Path(args.worktree).expanduser().resolve()
     if state == path or state.is_relative_to(path):
         raise ValueError('Keep retirement state outside the target checkout')
-    owner = (args.owner or os.environ.get('T3CODE_THREAD_ID') or '').strip()
+    owner = (os.environ.get('T3CODE_THREAD_ID', '') if args.owner is None else args.owner).strip()
     if not owner:
         raise ValueError('Pass --owner with the owner thread or launch id, or queue from the owner thread, which sets T3CODE_THREAD_ID')
     if any(c.isspace() for c in owner):
