@@ -410,6 +410,8 @@ class BoatOfferTests(InstallerFixture):
         self.curl_log = self.root / "curl.log"
         self.process_home = self.root / "process home"
         path = os.pathsep.join([str(self.fake_bin), str(self.python_bin), "/usr/bin", "/bin"])
+        if shutil.which("boat", path=path):
+            self.skipTest("boat is installed in /usr/bin or /bin")
         self.env = dict(os.environ, SHELL="/bin/zsh", PATH=path, FAKE_CURL_LOG=str(self.curl_log),
                         HOME=str(self.process_home))
         for name in ("FAKE_BOAT_STATUS", "FAKE_CURL_FAIL", "FAKE_BOAT_INTERRUPT"):
