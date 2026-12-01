@@ -261,6 +261,11 @@ def snapshots():
     emit({"named": [{"name": name, "status": "ready"} for name in saved], "snapshots": []})
 
 
+def info(box_id):
+    box(box_id)
+    emit({"sandbox": {"id": box_id, "hydrated": not take("unhydrated")}})
+
+
 def main(argv):
     if argv[:1] == ["_wrap"]:
         wrap(argv[1], argv[3:])
@@ -291,6 +296,8 @@ def main(argv):
         snapshot(args[1:])
     elif args[0] == "snapshots":
         snapshots()
+    elif args[0] == "info":
+        info(args[1])
     else:
         fail("unknown_command", 400, "the fake has no command " + args[0])
 
