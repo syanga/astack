@@ -86,6 +86,7 @@ BOAT_EXTEND_SECONDS = 600
 BOAT_OFF_SECONDS = 3600
 BOAT_SAVE_SECONDS = 900
 BOAT_SAVE_POLL_SECONDS = 10
+BOAT_HYDRATE_SECONDS = 900
 BOAT_LOST_SECONDS = 600
 BOAT_PAUSE_SECONDS = 5
 BOAT_SILENT_SECONDS = 60
@@ -1625,6 +1626,22 @@ class Box:
             raise BoatUnavailable(code, describe(failure), failure.get("status"))
         raise AssertionError("unreachable")
 
+    def wait_for_restore(self) -> None:
+        # boat replaces the mount at /home/user when the restore ends. A process that started earlier keeps its
+        # current directory on the old mount, under /var/lib/ascii-lazy/retired.
+        limit = float(test_readings().get("boat_hydrate_seconds") or BOAT_HYDRATE_SECONDS)
+        self.log.note("boat restores box {} from the snapshot, so jobgate waits up to {} for the restore to end".format(
+            self.id, duration(limit)))
+        deadline = time.monotonic() + limit
+        while True:
+            _, objects = self.call(["info", str(self.id), "--json"], 60)
+            if any(isinstance(value.get("sandbox"), dict) and value["sandbox"].get("hydrated") is True
+                   for value in objects):
+                return
+            if time.monotonic() >= deadline:
+                raise BoatDied("start", "the restore from the snapshot did not end within {}".format(duration(limit)))
+            time.sleep(min(limit, BOAT_PAUSE_SECONDS))
+
     def new(self, args: list[str], expected: tuple[str, ...]) -> tuple[subprocess.CompletedProcess, list[dict]]:
         argv = [self.cli, *args]
         lines: list[str] = []
@@ -1952,6 +1969,8 @@ def boat_attempt(cli: str, settings: BoatSettings, source: Source, plan: Plan, s
             profile.name, settings.type, box.id,
             "from snapshot " + plan.name if from_snapshot else "new, so the setup script runs first"))
         heartbeat = Heartbeat(box)
+        if from_snapshot:
+            box.wait_for_restore()
         step = "upload"
         basis = box.fetch(".jobgate/state.json").get("basis") if from_snapshot else None
         spec = dict(spec, bundle=make_bundle(source, settings, basis, scratch / "run.bundle"))

@@ -622,6 +622,22 @@ class SourceTests(BoatTest):
         self.assertEqual([len(result.stdout.split()) for result in (first, second)], [1, 1], second.stderr)
         self.assertNotEqual(second.stdout, first.stdout)
 
+    def test_a_box_from_a_snapshot_starts_its_steps_only_after_boat_reports_the_restore_done(self):
+        self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_hydrate_seconds=2)
+        first = self.run_here(REPORT)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.calls("info"), [])
+        (self.boat_dir / "calls.jsonl").unlink()
+        self.plan(unhydrated=[True])
+        second = self.run_here(REPORT)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertTrue(self.on_box(self.report_of(second.stdout)), second.stderr)
+        self.assertIn("from snapshot", second.stderr)
+        self.assertEqual(second.stderr.count("restores box"), 1, second.stderr)
+        called = map(json.loads, (self.boat_dir / "calls.jsonl").read_text().splitlines())
+        order = ["step" if "--detach" in argv else "info" for argv in called if argv[0] == "info" or "--detach" in argv]
+        self.assertEqual(order, ["info", "info", "step", "step"])
+
 
 class FallbackTests(BoatTest):
     def test_runs_here_when_boat_cannot_start_a_box(self):
@@ -972,6 +988,25 @@ class FallbackTests(BoatTest):
         fields = self.result_fields(result.stderr)
         self.assertEqual((fields["where"], fields["fallback"]), ("local", "died"))
         self.assertEqual(self.boxes_left(), [])
+
+    def test_a_box_that_boat_does_not_restore_from_the_snapshot_in_time_is_replaced(self):
+        self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_hydrate_seconds=1)
+        first = self.run_here(REPORT)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        for unhydrated, failures, where, fallback in ((2, 1, "boat", None), (10, 2, "local", "died")):
+            with self.subTest(failures=failures):
+                (self.repo / "ran-here").unlink(missing_ok=True)
+                self.plan(unhydrated=[True] * unhydrated)
+                result = self.run_here(REPORT)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.count("BOAT RUN FAILED during start on box bx_"), failures,
+                                 result.stderr)
+                self.assertIn("the restore from the snapshot did not end within 1s", result.stderr)
+                self.assertIn("test retries once on a new box", result.stderr)
+                self.assertEqual((self.repo / "ran-here").exists(), where == "local")
+                fields = self.result_fields(result.stderr)
+                self.assertEqual((fields["where"], fields.get("fallback")), (where, fallback))
+                self.assertEqual(self.boxes_left(), [])
 
     def test_a_failing_setup_script_is_reported_with_its_output_and_left_to_this_machine(self):
         (self.repo / "boat-setup.sh").write_text("echo cannot install the toolchain >&2\nexit 7\n")
