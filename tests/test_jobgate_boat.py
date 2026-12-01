@@ -623,7 +623,7 @@ class SourceTests(BoatTest):
         self.assertNotEqual(second.stdout, first.stdout)
 
     def test_a_box_from_a_snapshot_starts_its_steps_only_after_boat_reports_the_restore_done(self):
-        self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_hydrate_seconds=2)
+        self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_hydrate_seconds=30)
         first = self.run_here(REPORT)
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(self.calls("info"), [])
