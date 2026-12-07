@@ -410,7 +410,7 @@ func (s *Service) refuseMessage(d router.Decision) string {
 	}
 	for _, a := range accounts {
 		if f := s.overage.readFailure(a); f != "" {
-			msg += fmt.Sprintf("; the last settings read for %s failed (%s), and if its login was revoked, run claude-router login -account %s", a, f, a)
+			msg += fmt.Sprintf("; the last settings read for %s failed (%s), and if its login was revoked, run claude-router stop, claude-router login -account %s -no-browser, then claude-router start", a, f, a)
 		}
 	}
 	return msg
@@ -418,9 +418,9 @@ func (s *Service) refuseMessage(d router.Decision) string {
 
 func loginMessage(d router.Decision) string {
 	if d.Kind == router.Unavailable {
-		return "claude-router: no enrolled account is logged in; run claude-router login"
+		return "claude-router: no enrolled account is logged in; run claude-router stop, claude-router login -account NAME -no-browser for each account, then claude-router start"
 	}
-	return fmt.Sprintf("claude-router: account %s needs a new proxy login (claude-router login -account %s)", d.Account, d.Account)
+	return fmt.Sprintf("claude-router: account %s needs a new proxy login; run claude-router stop, claude-router login -account %s -no-browser, then claude-router start", d.Account, d.Account)
 }
 
 // answerWait is the local 429 clients wait through: unified status rejected,

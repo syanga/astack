@@ -1111,7 +1111,7 @@ def run_check(lay, state, settings_path, accepted, record_path, claude, timeout,
     def line(result, text, details=(), next_step=None):
         say(CHECK_LINE.format(result, text))
         for detail in details:
-            say(CHECK_LINE.format("", detail))
+            say_check_lines("", detail)
         if result == "fail":
             steps.append(next_step)
 
@@ -1140,9 +1140,9 @@ def run_check(lay, state, settings_path, accepted, record_path, claude, timeout,
         if not unready:
             line("ok", "{} ready".format(", ".join(names)))
         elif signed_in:
-            line("warn", "{} not signed in".format(joined(unready)), [login_step(name) for name in unready])
+            line("warn", "{} not signed in".format(joined(unready)), [login_steps(unready)])
         else:
-            line("fail", "{} not signed in".format(joined(unready)), next_step=login_step(unready[0]))
+            line("fail", "{} not signed in".format(joined(unready)), next_step=login_steps(unready))
         readings = {name: (seen.get(name, {}).get("overage") or {}).get("state") for name in names}
         enabled = [name for name in names if readings[name] in ("enabled", "paid_use")]
         unknown = [name for name in signed_in if readings[name] not in ("enabled", "paid_use", "disabled")]
@@ -1194,8 +1194,16 @@ def run_check(lay, state, settings_path, accepted, record_path, claude, timeout,
     return steps[0] if steps else None
 
 
-def login_step(name):
-    return "claude-router stop; claude-router login -account {}; start".format(name)
+def login_steps(names):
+    return "\n".join(["claude-router stop"] + ["claude-router login -account {} -no-browser".format(name) for name in names]
+                     + ["claude-router start"])
+
+
+def say_check_lines(label, text):
+    first, *rest = text.split("\n")
+    say(CHECK_LINE.format(label, first))
+    for part in rest:
+        say(CHECK_LINE.format("", part))
 
 
 def points_at_router(state_dir, settings_path):
@@ -1587,7 +1595,7 @@ def check(args, state_root, home, use_env):
     if next_step == INTERRUPTED:
         say(CHECK_LINE.format("check", "interrupted"))
     elif next_step:
-        say(CHECK_LINE.format("next", next_step))
+        say_check_lines("next", next_step)
     return 0 if next_step is None else 1
 
 
