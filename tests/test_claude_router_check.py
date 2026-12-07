@@ -111,7 +111,10 @@ class CheckTests(CheckFixture):
             "ok        code matches the accepted record (darwin/arm64)",
             "skip      test message, not sent while a check fails",
             "check     failed",
-            "next      claude-router stop; claude-router login -account work; start",
+            "next      claude-router stop",
+            "          claude-router login -account work -no-browser",
+            "          claude-router login -account alumni -no-browser",
+            "          claude-router start",
         ]) + "\n")
         self.assertEqual(self.claude_calls(), [])
 
@@ -122,9 +125,11 @@ class CheckTests(CheckFixture):
         result = self.check()
 
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(self.shown(result).splitlines()[1:4], [
+        self.assertEqual(self.shown(result).splitlines()[1:6], [
             "warn      alumni not signed in",
-            "          claude-router stop; claude-router login -account alumni; start",
+            "          claude-router stop",
+            "          claude-router login -account alumni -no-browser",
+            "          claude-router start",
             "fail      paid overflow not read yet for personal",
         ])
         self.assertEqual(self.claude_calls(), [])

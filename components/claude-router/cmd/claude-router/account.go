@@ -184,7 +184,7 @@ func addAccount(in installation, name string, noBrowser bool, out io.Writer) err
 	}
 	if enrolled(cfg, name) {
 		return nextError{err: fmt.Errorf("%s is already an account", name),
-			next: fmt.Sprintf("to sign it in again: claude-router stop; claude-router login -account %s; claude-router start", name)}
+			next: fmt.Sprintf("to sign it in again: claude-router stop; claude-router login -account %s -no-browser; claude-router start", name)}
 	}
 	ran, err := stopForChange(in, out)
 	if err != nil {

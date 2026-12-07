@@ -372,8 +372,9 @@ func TestRevokedLoginKeepsAssignmentsAcrossRestartUntilMovedOrConfirmed(t *testi
 	fresh := e.send(msg{Session: sessionID(4)})
 	st := e.svc.Status()
 
-	if stuck.Status != http.StatusServiceUnavailable || !strings.Contains(stuck.ErrMsg, "claude-router login") {
-		t.Fatalf("served conversation on the revoked account after restart: %d %q, want 503 naming claude-router login", stuck.Status, stuck.ErrMsg)
+	wantLogin := "claude-router stop, claude-router login -account acct-a -no-browser, then claude-router start"
+	if stuck.Status != http.StatusServiceUnavailable || !strings.Contains(stuck.ErrMsg, wantLogin) {
+		t.Fatalf("served conversation on the revoked account after restart: %d %q, want 503 containing %q", stuck.Status, stuck.ErrMsg, wantLogin)
 	}
 	if fresh.Text != served("acct-b") {
 		t.Fatalf("new conversation served %q, want acct-b", fresh.Text)

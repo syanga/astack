@@ -109,7 +109,7 @@ func writeStatus(w io.Writer, r report, verbose bool) {
 		}
 		if next := nextStep(r, false); next != "" {
 			fmt.Fprintln(w)
-			fmt.Fprintf(w, "next    %s\n", next)
+			fmt.Fprintln(w, nextLine(next))
 		}
 		return
 	}
@@ -124,7 +124,7 @@ func writeStatus(w io.Writer, r report, verbose bool) {
 		tail = append(tail, warning)
 	}
 	if next := nextStep(r, warning != ""); next != "" {
-		tail = append(tail, "next    "+next)
+		tail = append(tail, nextLine(next))
 	}
 	if boxes, ok := accountBoxes(r); ok {
 		if line, ok := poolLine(r); ok {
@@ -414,6 +414,18 @@ func nextStep(r report, cacheWarned bool) string {
 	return "claude-router cache"
 }
 
+func loginSteps(accounts []router.AccountID) string {
+	lines := []string{"claude-router stop"}
+	for _, a := range accounts {
+		lines = append(lines, fmt.Sprintf("claude-router login -account %s -no-browser", a))
+	}
+	return strings.Join(append(lines, "claude-router start"), "\n")
+}
+
+func nextLine(step string) string {
+	return "next    " + strings.ReplaceAll(step, "\n", "\n        ")
+}
+
 func problemStep(r report) string {
 	st := r.Status
 	switch {
@@ -422,10 +434,14 @@ func problemStep(r report) string {
 	case st.Journal != "ok":
 		return "fix the journal error; the router recovers on a later request"
 	}
+	var unready []router.AccountID
 	for _, a := range st.Accounts {
 		if a.NeedsLogin {
-			return fmt.Sprintf("claude-router stop; claude-router login -account %s; start", a.ID)
+			unready = append(unready, a.ID)
 		}
+	}
+	if len(unready) > 0 {
+		return loginSteps(unready)
 	}
 	var earliest time.Time
 	var earliestOn router.AccountID

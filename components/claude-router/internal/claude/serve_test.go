@@ -364,14 +364,29 @@ func TestUpstreamAuthFailureNeverReachesTheClientAs401(t *testing.T) {
 	if servedConv.Status == http.StatusUnauthorized || servedConv.Status != http.StatusServiceUnavailable {
 		t.Fatalf("served conversation got %d, want 503 and never 401", servedConv.Status)
 	}
-	if !strings.Contains(servedConv.ErrMsg, "claude-router login") {
-		t.Fatalf("message %q does not tell the operator to log the account in", servedConv.ErrMsg)
+	wantLogin := "claude-router stop, claude-router login -account acct-a -no-browser, then claude-router start"
+	if !strings.Contains(servedConv.ErrMsg, wantLogin) {
+		t.Fatalf("message %q does not include %q", servedConv.ErrMsg, wantLogin)
 	}
 	if b := e.binding(sessionID(1)); b.Account != "acct-a" {
 		t.Fatalf("served conversation moved to %s, want it kept on acct-a", b.Account)
 	}
 	if unserved.Status != 200 || unserved.Text != served("acct-b") {
 		t.Fatalf("new conversation got %d %q, want 200 from acct-b", unserved.Status, unserved.Text)
+	}
+}
+
+func TestNoLoggedInAccountReturns503WithStopLoginStartHint(t *testing.T) {
+	e := newEnv(t, "acct-a")
+	e.start()
+	e.upstream.script("acct-a", reply{Status: 401}, reply{Status: 401})
+	e.send(msg{Session: sessionID(1)})
+
+	r := e.send(msg{Session: sessionID(2)})
+
+	want := "claude-router stop, claude-router login -account NAME -no-browser for each account, then claude-router start"
+	if r.Status != http.StatusServiceUnavailable || !strings.Contains(r.ErrMsg, want) {
+		t.Fatalf("got %d %q, want 503 containing %q", r.Status, r.ErrMsg, want)
 	}
 }
 

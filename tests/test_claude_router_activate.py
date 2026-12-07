@@ -1466,7 +1466,9 @@ class UpdateOverActivationTests(ActivationFixture):
         result = self.component(FAKE_BUILD="2")
 
         self.assertIn("warn      alumni not signed in\n"
-                      "          claude-router stop; claude-router login -account alumni; start\n", result.stdout)
+                      "          claude-router stop\n"
+                      "          claude-router login -account alumni -no-browser\n"
+                      "          claude-router start\n", result.stdout)
         self.assertIn("check     passed\n", result.stdout)
         self.assertEqual(self.router_log.read_text(), "stop -state {0}\nstart -state {0}\n".format(self.state_dir))
         self.assertEqual(self.base_url(), self.listen)

@@ -240,12 +240,28 @@ func TestStatusMatchesTheSelectedLayout(t *testing.T) {
 }
 
 func TestDefaultStatusFitsEightyColumns(t *testing.T) {
-	var got bytes.Buffer
-	writeStatus(&got, waitingReport(), false)
-	for _, line := range strings.Split(strings.TrimSuffix(got.String(), "\n"), "\n") {
-		if len(line) > 80 {
-			t.Fatalf("line of %d columns: %q", len(line), line)
+	for _, r := range []report{waitingReport(), needsLoginReport()} {
+		var got bytes.Buffer
+		writeStatus(&got, r, false)
+		for _, line := range strings.Split(strings.TrimSuffix(got.String(), "\n"), "\n") {
+			if len(line) > 80 {
+				t.Fatalf("line of %d columns: %q", len(line), line)
+			}
 		}
+	}
+}
+
+func TestStatusSignsInEveryAccountThatNeedsLoginBetweenOneStopAndOneStart(t *testing.T) {
+	r := needsLoginReport()
+	r.Status.Accounts[0].NeedsLogin = true
+	var got bytes.Buffer
+	writeStatus(&got, r, false)
+	want := "next    claude-router stop\n" +
+		"        claude-router login -account work -no-browser\n" +
+		"        claude-router login -account alumni -no-browser\n" +
+		"        claude-router start\n"
+	if !strings.HasSuffix(got.String(), want) {
+		t.Fatalf("status\n%s\nwant it to end with\n%s", got.String(), want)
 	}
 }
 

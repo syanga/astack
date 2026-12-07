@@ -177,8 +177,8 @@ saved. `cache` counts that write.
 
 The service reads `config.json` and the credentials once, at start. To change
 either by hand, run `claude-router stop`, make the change, and run
-`claude-router start`. `claude-router login -account ID` signs in one account
-while the router is stopped.
+`claude-router start`. `claude-router login -account ID -no-browser` signs in
+one account while the router is stopped.
 
 `start` refuses while `auths/` holds a login whose file name is not an
 account in `config.json`.
@@ -267,7 +267,7 @@ a session reads its settings when it starts.
 account in `config.json` is ready, paid overflow is off on every account, the
 Claude Code settings point at the router, and the code matches the installed
 acceptance record. When some accounts are not signed in and another account
-is signed in, the accounts line is a `warn` with each account's login step,
+is signed in, the accounts line is a `warn` with the login steps,
 and the check can still pass. It then runs your `claude -p` with a new
 session ID, no tools, and a one-word prompt, for up to 120 seconds, and
 passes when `events.jsonl` shows that session's request answered 200. It
@@ -310,7 +310,7 @@ while `setup`, `account`, activation, or `claude-router direct` runs.
 | `claude-router cache [-since 24h]` | For the window, each account's cache hit rate and token counters, then the number of account moves, the cache writes those moves caused, their share of all cache writes, and the moves per reason. It reads only `events.jsonl` and `config.json`, so it works while the service is stopped. |
 | `claude-router stop` | Stops the service and keeps it off, across logins and restarts, until `claude-router start`. Assignments stay. |
 | `claude-router start` | Clears the start history, turns the job back on, and starts it. Until the next `stop`, it also starts at each login, or at boot on Linux with linger. |
-| `claude-router login -account ID` | Logs in again after a revoked login. It refuses while the service runs, because the service would write its old credential back. Run `stop`, `login`, then `start`. |
+| `claude-router login -account ID -no-browser` | Logs in again after a revoked login. It refuses while the service runs, because the service would write its old credential back. Run `stop`, `login`, then `start`. |
 | `claude-router move -conversation HASH -to ID` | Moves a conversation, named by the hash that status shows, to another account. A prefix of 4 or more hex digits works if it matches one conversation. |
 | `claude-router direct -prepare` | Lists the client settings that router activation owns and that `direct` would restore, and the backup it would write. Changes nothing. |
 | `claude-router direct` | Stops the service as `stop` does and restores those client settings, backing each file up to the path that `-prepare` printed. It restores the file of an interrupted activation, or of an activation whose settings record is gone, from its backup; if that file changed since, it refuses before it stops the service, and the edit is kept. Logins, assignments, the binary, and the job stay. A key edited after activation stops it, and the edit is kept. With no client settings to restore, it changes nothing and leaves the service running. A job loaded from another install keeps running, and `direct` does not say the router stopped. |
@@ -403,7 +403,7 @@ home's install recorded. It refuses a `--service` that differs from it.
    ./claude-router token -out /path/to/state/client-token
    ```
 
-3. Log in with `./claude-router login -state /path/to/state -account acct-a`,
+3. Log in with `./claude-router login -state /path/to/state -account acct-a -no-browser`,
    and write `/path/to/state/config.json`:
 
    ```json
