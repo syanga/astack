@@ -29,8 +29,9 @@ func TestFastModeUpstream401IsNeverAnsweredWith401(t *testing.T) {
 	r := e.send(msg{Session: sessionID(1), Body: fastBody(e, sessionID(1))})
 	next := e.send(msg{Session: sessionID(1)})
 
-	if r.Status != http.StatusServiceUnavailable || !strings.Contains(r.ErrMsg, "claude-router login") {
-		t.Fatalf("fast-mode 401 reached the client as %d %q, want 503 naming the login", r.Status, r.ErrMsg)
+	wantLogin := "claude-router stop, claude-router login -account acct-a -no-browser, then claude-router start"
+	if r.Status != http.StatusServiceUnavailable || !strings.Contains(r.ErrMsg, wantLogin) {
+		t.Fatalf("fast-mode 401 reached the client as %d %q, want 503 containing %q", r.Status, r.ErrMsg, wantLogin)
 	}
 	if next.Status != http.StatusServiceUnavailable || len(e.upstream.inference()) != 2 {
 		t.Fatalf("next request got %d after %d attempts, want 503 with no attempt on the account that needs login", next.Status, len(e.upstream.inference()))
@@ -143,7 +144,7 @@ func TestUsageReadAuthFailureIsUnknownNotLogin(t *testing.T) {
 	if refused.Status != http.StatusServiceUnavailable || !strings.Contains(refused.ErrMsg, "paid overflow") {
 		t.Fatalf("first request got %d %q, want a refusal for an unknown reading", refused.Status, refused.ErrMsg)
 	}
-	for _, want := range []string{"usage endpoint answered 401", "claude-router login -account acct-a"} {
+	for _, want := range []string{"usage endpoint answered 401", "claude-router stop, claude-router login -account acct-a -no-browser, then claude-router start"} {
 		if !strings.Contains(refused.ErrMsg, want) {
 			t.Fatalf("refusal %q does not name the failed read: want %q", refused.ErrMsg, want)
 		}

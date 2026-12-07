@@ -173,6 +173,26 @@ ready     school ready
 	}
 }
 
+func TestAccountAddRefusesAnAlreadyEnrolledAccountWithTheLoginHint(t *testing.T) {
+	l := newLane(t, "launchd", "work")
+	l.start()
+	before := l.read("config.json")
+
+	err := addAccount(l.in, "work", false, io.Discard)
+
+	var ne nextError
+	if !errors.As(err, &ne) {
+		t.Fatalf("error %v, want nextError", err)
+	}
+	wantNext := "to sign it in again: claude-router stop; claude-router login -account work -no-browser; claude-router start"
+	if ne.next != wantNext {
+		t.Fatalf("next %q, want %q", ne.next, wantNext)
+	}
+	if l.read("config.json") != before || !l.running() {
+		t.Fatalf("already-enrolled refusal changed config or stopped the router")
+	}
+}
+
 func TestAFailedSignInLeavesTheConfigUnchangedAndStartsTheRouterAgain(t *testing.T) {
 	l := newLane(t, "launchd", "work")
 	l.start()
