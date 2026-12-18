@@ -535,5 +535,12 @@
       "pstack/skills/in-your-own-words/SKILL.md": "skills/in-your-own-words/SKILL.md"
     },
     "note": "Drops disable-model-invocation so the skill stays reachable by natural-language requests and alongside other skills, and replaces the slash-only description clause with a model-facing trigger."
+  },
+  "catch-up": {
+    "repository": "https://github.com/t3dotgg/tstack.git",
+    "path": "skills/catch-up",
+    "commit": "2b470e969b7a34a56a1c602d30539fcecba0efa5",
+    "license": "MIT, kept in skills/catch-up/LICENSE",
+    "note": "Kept model-invoked with upstream's pre-authorization, at the user's choice. Replaces leaving-pr-comments with astack's posting.md attribution and technical-writing, because astack does not install leaving-pr-comments. Delegates Drop cleanup and settlement to worktree-cleanup so worktree retirement, program stores, previews, and holds follow one path. Adds astack's Gitleaks hook, remote-actor check, and ELI5 notice for reviews or test results invalidated by a rebase."
   }
 }
