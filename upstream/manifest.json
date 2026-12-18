@@ -534,6 +534,6 @@
     "files": {
       "pstack/skills/in-your-own-words/SKILL.md": "skills/in-your-own-words/SKILL.md"
     },
-    "note": "Drops the \"Use for /in-your-own-words.\" trigger clause because astack user-invoked descriptions are plain summaries and Codex invokes skills with $."
+    "note": "Drops disable-model-invocation so the skill stays reachable by natural-language requests and alongside other skills, and replaces the slash-only description clause with a model-facing trigger."
   }
 }
