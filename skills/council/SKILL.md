@@ -1,6 +1,6 @@
 ---
 name: council
-description: Multi-model council review. Use when asked for scored feedback from a council of strong models until they agree.
+description: Multi-model council review. Use when asked for scored feedback from a council of strong models until they agree. For standard reviews, use review-pr.
 ---
 
 # Council

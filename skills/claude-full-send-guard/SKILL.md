@@ -1,13 +1,14 @@
 ---
 name: claude-full-send-guard
-description: Claude Code full-send hook docs. Use only when asked how claude-full-send-guard works or why it blocked ending a turn.
+description: Claude Code full-send hook docs. Use only when asked how claude-full-send-guard works or why it blocked ending a turn. Use full-send for unattended runs.
 ---
 
 # Keep a full-send program moving
 
 `scripts/hook.py` is a Claude Code `Stop` hook. It acts when the session's history
 holds the user's `/full-send` command, including history that a broken resume
-dropped from context. After that command, [full-send](../full-send/SKILL.md) posts
+dropped from context, and does not engage when the model loaded `full-send` only
+through the Skill tool. After that command, [full-send](../full-send/SKILL.md) posts
 the absolute path of the store's `assumed-decisions.md`. The hook reads the
 program's store from the first such path in the coordinator's own text, and
 ignores paths in tool output. It does nothing for a store without a `units.tsv`,

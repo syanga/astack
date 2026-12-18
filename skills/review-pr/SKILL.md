@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Review changes for standards, requirements, and correctness. Use for review requests and handoffs. Use harden-pr to harden a PR or council for scored feedback.
+description: Review changes for standards, requirements, and correctness. Use for review requests and implementation handoffs. Use harden-pr to harden a PR or council for scored feedback.
 ---
 
 Three-axis review of the requested changes against a fixed point:

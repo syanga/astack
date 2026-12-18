@@ -1,6 +1,6 @@
 ---
 name: improve-codebase-architecture
-description: Codebase architecture audit. Use when auditing a codebase for shallow modules or deepening opportunities.
+description: Codebase architecture audit. Use when asked to audit a codebase for shallow modules or deepening opportunities.
 ---
 
 # Improve codebase architecture
