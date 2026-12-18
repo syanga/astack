@@ -1,7 +1,6 @@
 ---
 name: wayfinder
-description: Plan a huge chunk of work (more than one agent session can hold) as a shared map of decision tickets on your issue tracker, and resolve them one at a time until the way to the destination is clear.
-disable-model-invocation: true
+description: Multi-session decision map. Use when planning multi-session work as decision tickets on an issue tracker.
 ---
 
 A large effort has unresolved decisions that span several sessions. This skill

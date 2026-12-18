@@ -1,7 +1,6 @@
 ---
 name: full-send
-description: Take a settled task through verified PRs to merge and closeout without further input. Say "no merge" to stop at merge-ready.
-disable-model-invocation: true
+description: Autonomous delivery. Use when asked to full-send or take a settled task through PRs, merge, and cleanup unattended. For merging an existing PR, use ship-pr.
 ---
 
 # Full send

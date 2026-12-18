@@ -1,7 +1,6 @@
 ---
 name: astack-update
-description: Update or reinstall astack.
-disable-model-invocation: true
+description: Update astack. Use when asked to update, upgrade, or reinstall astack.
 ---
 
 # Update astack

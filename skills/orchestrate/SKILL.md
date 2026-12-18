@@ -1,7 +1,6 @@
 ---
 name: orchestrate
-description: Execute a multi-phase plan, or coordinate a multi-session program with multiple owners, dependent PRs, and durable verification records.
-disable-model-invocation: true
+description: Multi-PR program execution. Use when executing a multi-phase plan or coordinating dependent PRs across sessions.
 ---
 
 # Orchestrate

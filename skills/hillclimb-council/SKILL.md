@@ -1,7 +1,6 @@
 ---
 name: hillclimb-council
-description: Hillclimb a quality that models can judge but no command can measure, such as UI design or writing, scored by a blind council.
-disable-model-invocation: true
+description: Judged-quality hillclimbing. Use for iterative improvement of a non-measurable quality, such as UI or writing, scored by a model council.
 ---
 
 # Hillclimb council

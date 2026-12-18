@@ -1,7 +1,6 @@
 ---
 name: architect
-description: Sketch types, signatures, and module structure before code, then revise the design as implementation reveals constraints.
-disable-model-invocation: true
+description: Design before coding. Use when sketching types, signatures, or module structure before implementing.
 ---
 
 # Architect

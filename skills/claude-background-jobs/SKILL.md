@@ -1,7 +1,6 @@
 ---
 name: claude-background-jobs
-description: Claude Code hook that denies background Bash commands that do not run through the run-job helper, or that the Bash tool would stop before the helper's deadline.
-disable-model-invocation: true
+description: Claude Code background-job hook docs. Use only when asked how claude-background-jobs works or why it denied a Bash call. Use run-job to run jobs.
 ---
 
 # Deny unbounded Claude Code background jobs

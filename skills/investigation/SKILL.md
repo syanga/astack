@@ -1,7 +1,6 @@
 ---
 name: investigation
-description: Investigate a technical question and return a cited explanation or recommendation.
-disable-model-invocation: true
+description: 'Read-only investigation. Use to research a technical question, verify a claim ("are we sure?"), or compare alternatives with cited evidence.'
 ---
 
 # Investigation

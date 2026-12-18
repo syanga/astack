@@ -1,7 +1,6 @@
 ---
 name: show-me-your-work
-description: Keep and audit an evidence-backed decision trail for long-running work and later review.
-disable-model-invocation: true
+description: Decision log. Use when keeping or auditing a TSV decision trail with evidence pointers for long-running work.
 ---
 
 # Show me your work

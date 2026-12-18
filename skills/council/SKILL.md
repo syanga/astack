@@ -1,7 +1,6 @@
 ---
 name: council
-description: Get read-only reviews and scores from strong models, and iterate until they are satisfied.
-disable-model-invocation: true
+description: Multi-model council review. Use when asked for scored feedback from a council of strong models until they agree.
 ---
 
 # Council

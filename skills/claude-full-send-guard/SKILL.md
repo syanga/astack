@@ -1,7 +1,6 @@
 ---
 name: claude-full-send-guard
-description: Claude Code hook that stops a full-send program from ending the turn while units are unfinished and nothing is running.
-disable-model-invocation: true
+description: Claude Code full-send hook docs. Use only when asked how claude-full-send-guard works or why it blocked ending a turn.
 ---
 
 # Keep a full-send program moving

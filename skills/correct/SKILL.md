@@ -1,7 +1,6 @@
 ---
 name: correct
-description: Find the mistakes agents keep repeating in a repository and change the repository so each one fails a check or cannot be written.
-disable-model-invocation: true
+description: Prevent repeated agent mistakes. Use when hardening a repo against recurring agent errors with types, lints, or checks.
 ---
 
 # Correct

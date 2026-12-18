@@ -1,7 +1,6 @@
 ---
 name: harden-pr
-description: Review consequential changes with independent native and outside reviewers, fix findings, and finalize existing PRs.
-disable-model-invocation: true
+description: Adversarial PR hardening. Use when asked to harden a consequential change or PR with specialist and outside reviewers. For standard reviews, use review-pr.
 ---
 
 For a request limited to PR status, comments, or CI, follow [ship-pr](../ship-pr/SKILL.md). Otherwise run the review below.

@@ -1,7 +1,6 @@
 ---
 name: why
-description: "Use for 'why does X work this way', 'why we picked Y', design rationale, regressions, postmortems, or data-backed thresholds. Returns a cited read on decisions and tradeoffs."
-disable-model-invocation: true
+description: 'Code history and rationale. Use for "why does X work this way", design tradeoffs, regressions, or postmortems. For how code works, use how.'
 ---
 
 # Why

@@ -1,5 +1,3 @@
 interface:
   display_name: "Correct"
   short_description: "Make repeated agent mistakes impossible"
-policy:
-  allow_implicit_invocation: false

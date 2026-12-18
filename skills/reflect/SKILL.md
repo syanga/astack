@@ -1,7 +1,6 @@
 ---
 name: reflect
-description: Extract durable lessons and reusable workflows from the active conversation into existing guidance or a justified new skill.
-disable-model-invocation: true
+description: Session reflection. Use when asked to reflect on the session and extract durable lessons or workflows into guidance or skills.
 ---
 
 # Reflect
@@ -10,7 +9,7 @@ Mine the current conversation for durable lessons and demonstrated reusable work
 
 ## When to invoke
 
-Invoke when the user says "reflect" or "/reflect". Skip when the conversation is trivial, off-topic, or already covered by an existing skill the parent followed correctly. Do not generalize incidental one-offs. An explicitly requested workflow capture can use one completed, verified example.
+Invoke when the user asks to reflect on the conversation or capture lessons and workflows into guidance or skills. Skip when the conversation is trivial, off-topic, or already covered by an existing skill the parent followed correctly. Do not generalize incidental one-offs. An explicitly requested workflow capture can use one completed, verified example.
 
 ## Process
 
@@ -60,7 +59,7 @@ For approved astack improvements, follow the source-editing workflow to submit a
 
 Reviewers and the synthesizer apply these rules to the active transcript only.
 
-- **Existing guidance.** A body correction needs evidence from guidance the session used. For a model-invoked skill visible in the catalog that should have triggered, propose `tune description: <skill path>`. Distinguish a missing rule from a failure to follow a clear existing rule.
+- **Existing guidance.** A body correction needs evidence from guidance the session used. For a skill that should have triggered, propose `tune description: <skill path>`. Distinguish a missing rule from a failure to follow a clear existing rule.
 - **Workflow capture.** A repeated workflow, or an explicitly requested capture of a completed and verified workflow, can justify a skill even when no skill was invoked. Cite the actual steps, outcome, and non-obvious decisions. Read plausible existing homes before proposing a new one. If one already owns the workflow, extend it where the demonstrated gap belongs. Leave unsuccessful or unverified steps as unresolved evidence, not instructions to repeat.
 - **Standing preferences.** An explicit durable preference or consistent repeated correction belongs in instructions when it applies across tasks. Keep task-specific requests within their original scope.
 - **Destination.** Put cross-project workflows in astack's `skills/` and project-specific workflows in the owning repository's skill source directory. Put standing preferences in astack's `instructions/` or the project's instruction source, according to scope. Name the repository and source path in every proposed routing. Edit source files rather than installed or generated copies. Keep private transcript details out of committed guidance and public PRs.

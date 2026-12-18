@@ -29,6 +29,17 @@ class RepositorySkillsTests(unittest.TestCase):
         ]
         self.assertEqual(found, [], "Write amounts such as 7 cents or 0.07 USD:\n" + "\n".join(found))
 
+    def test_no_skill_disables_model_invocation(self):
+        disabled = []
+        for path in sorted((SOURCE / "skills").glob("*/SKILL.md")):
+            parts = path.read_text(encoding="utf-8").split("---", 2)
+            if len(parts) == 3 and re.search(r"(?m)^disable-model-invocation:", parts[1]):
+                disabled.append(str(path.relative_to(SOURCE)))
+        for path in sorted((SOURCE / "skills").glob("*/agents/openai.yaml")):
+            if "allow_implicit_invocation: false" in path.read_text(encoding="utf-8"):
+                disabled.append(str(path.relative_to(SOURCE)))
+        self.assertEqual(disabled, [], "Skills must stay model-invoked:\n" + "\n".join(disabled))
+
     def test_review_pr_copies_provider_execution_invocations(self):
         def invocations(skill_path):
             text = (SOURCE / "skills" / skill_path).read_text(encoding="utf-8")

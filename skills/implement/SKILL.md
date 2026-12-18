@@ -1,7 +1,6 @@
 ---
 name: implement
-description: Implement a feature, spec, or set of tickets with design ownership, independent review, and verified slices.
-disable-model-invocation: true
+description: Feature implementation from specs or tickets. Use when implementing a spec, ticket set, or multi-slice feature. For small features or tests, use tdd.
 ---
 
 # Implement

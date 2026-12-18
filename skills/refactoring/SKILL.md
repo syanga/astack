@@ -1,7 +1,6 @@
 ---
 name: refactoring
-description: Change code structure while preserving observable behavior, with characterization tests and equivalence evidence.
-disable-model-invocation: true
+description: Behavior-preserving refactoring. Use when restructuring or simplifying code without changing behavior.
 ---
 
 # Refactoring

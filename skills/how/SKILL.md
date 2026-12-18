@@ -1,7 +1,6 @@
 ---
 name: how
-description: "Use for \"how does X work\", code walkthroughs, and placement, ownership, or layering questions. Explains subsystem architecture, runtime flow, and onboarding mental models."
-disable-model-invocation: true
+description: 'Codebase walkthroughs. Use for "how does X work", runtime flow, or ownership and layering questions. For design rationale, use why.'
 ---
 
 # How
