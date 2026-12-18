@@ -1,6 +1,6 @@
 ---
 name: perf-issue
-description: Measured performance work. Use when the user asks to make something faster or use less memory or CPU, or asks why it is slow.
+description: Measured performance work. Use when asked to make something faster, cut memory or CPU, or find why it is slow. For sustained optimization, use hillclimb.
 ---
 
 # Perf issue

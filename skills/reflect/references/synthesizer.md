@@ -29,7 +29,7 @@ Keep (durable patterns):
 - "closed regex enums for trigger detection are brittle. Prefer schema-validated structures"
 - "skill descriptions front-load distinct trigger conditions"
 - "skill-bundled scripts run under bun with own lockfile, not pnpm workspace"
-- "explicit-only invocation belongs in skill metadata, rather than relying on description prose"
+- "overlapping skills state their boundary in both descriptions so each task routes to one skill"
 
 Output exactly the format below. No preamble, no narration. One sentence per cell. A reviewer should read each Problem/Proposal pair in 5 seconds.
 

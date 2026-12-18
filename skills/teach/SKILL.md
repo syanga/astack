@@ -1,7 +1,6 @@
 ---
 name: teach
-description: "Explain a body of work plainly so a person actually understands it. Runs the how and why skills and weaves what they find into one clear explanation."
-disable-model-invocation: true
+description: Plain-English teaching. Use when asked to teach or help someone understand a body of work, combining how it works and why.
 ---
 
 # Teach

@@ -1,8 +1,7 @@
 ---
 name: static-ads
-description: Make five on-brand static Meta ads and their ad text from a brand's website and, optionally, its repo, with GPT Image and headless Chrome.
+description: Static Meta ads. Use when asked to generate on-brand static Meta ad images and copy from a brand website and optional repo.
 argument-hint: "<brand url> [repo]"
-disable-model-invocation: true
 ---
 
 # static-ads

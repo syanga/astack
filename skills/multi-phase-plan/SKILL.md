@@ -1,7 +1,6 @@
 ---
 name: multi-phase-plan
-description: Write an executable plan for work spanning several PRs, with dependencies, per-PR evidence, and delivery gates.
-disable-model-invocation: true
+description: Multi-PR planning. Use when writing an executable plan spanning several PRs with dependencies and delivery gates.
 ---
 
 # Multi-phase or multi-PR plan

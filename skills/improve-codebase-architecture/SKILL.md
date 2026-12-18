@@ -1,7 +1,6 @@
 ---
 name: improve-codebase-architecture
-description: Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick.
-disable-model-invocation: true
+description: Codebase architecture audit. Use when asked to audit a codebase for shallow modules or deepening opportunities.
 ---
 
 # Improve codebase architecture

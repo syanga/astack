@@ -1,7 +1,6 @@
 ---
 name: arena
-description: Compare independent solutions to the same task, select a base, and combine the strongest ideas into a verified result.
-disable-model-invocation: true
+description: Competing parallel attempts. Use when asked to try multiple independent approaches, compare them, and synthesize the best result.
 ---
 
 # Arena

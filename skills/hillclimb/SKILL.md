@@ -1,7 +1,6 @@
 ---
 name: hillclimb
-description: Improve a measurable objective through controlled experiments, retaining verified gains and recording every attempt.
-disable-model-invocation: true
+description: Iterative metric optimization. Use for sustained multi-iteration hillclimbing of a measurable target or benchmark. For a one-off speedup, use perf-issue.
 ---
 
 # Hillclimb

@@ -1,6 +1,6 @@
 ---
 name: tdd
-description: Feature work, test first. Use when implementing a feature or other behavior change, or for red-green-refactor or regression tests. For a bug fix, use bug-fix.
+description: Feature work, test first. Use when adding or changing a feature, doing red-green-refactor, or writing regression tests. Use bug-fix for bugs and implement for specs or tickets.
 ---
 
 # Test-Driven Development

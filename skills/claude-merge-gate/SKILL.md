@@ -1,7 +1,6 @@
 ---
 name: claude-merge-gate
-description: Claude Code hook that denies an agent's PR merge until a signed review exists on the head commit.
-disable-model-invocation: true
+description: Claude Code merge-gate hook docs. Use only when asked how claude-merge-gate works or why it denied a merge. Use ship-pr to merge PRs.
 ---
 
 # Deny merges without a signed review

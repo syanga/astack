@@ -1,7 +1,6 @@
 ---
 name: claude-restore-skills
-description: Claude Code hook that restores the text of user-invoked skills after a compaction or resume drops it from context.
-disable-model-invocation: true
+description: Claude Code skill-restore hook docs. Use only when asked how claude-restore-skills restores skill text after compaction or resume.
 ---
 
 # Restore user-invoked skills after compaction or resume

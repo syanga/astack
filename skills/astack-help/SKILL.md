@@ -1,6 +1,6 @@
 ---
 name: astack-help
-description: Recommend astack skills for a task. Use when the user asks which astack skills exist or fit. Most astack skills are user-invoked and absent from this catalog.
+description: Recommend astack skills for a task. Use when the user asks which astack skills exist or fit.
 ---
 
 # Find the right astack skills
@@ -23,8 +23,7 @@ user. In every case, then recommend skills as below.
 
 Under `targets`, select the current agent's map of installed file paths.
 Read the frontmatter names and descriptions of its existing `/SKILL.md`
-entries, including skills absent from the automatic catalog. Read promising
-skill bodies only to assess fit.
+entries. Read promising skill bodies only to assess fit.
 
 Recommend the smallest useful set for the task in the conversation, with a
 brief reason for each. When the task has open decisions the user owns, include

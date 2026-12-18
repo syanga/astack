@@ -1,7 +1,6 @@
 ---
 name: brag-slim
-description: Turn a project directory or a website URL into short, shareable videos that sell it, with music, motion, and share copy. Use when someone wants to show off what they built.
-disable-model-invocation: true
+description: Launch and demo videos. Use when asked to turn a project or website URL into a short promotional video with share copy.
 ---
 
 # /brag-slim
