@@ -48,15 +48,12 @@ def _validate_filename(filename: str) -> str:
     return filename
 
 
-def _neutral_single_filename(versions: list[tuple[str, Path]], explicit: str | None) -> str | None:
-    single_files = [src for _, src in versions if src.is_file()]
-    if not single_files:
-        return _validate_filename(explicit) if explicit is not None else None
+def _neutral_single_filename(source: Path, explicit: str | None) -> str | None:
+    if not source.is_file():
+        return None
     if explicit is not None:
         return _validate_filename(explicit)
-    suffixes = {src.suffix.lower() for src in single_files if src.suffix}
-    ext = next(iter(suffixes)) if len(suffixes) == 1 else '.txt'
-    return 'document' + ext
+    return 'document' + source.suffix.lower()
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
@@ -164,13 +161,18 @@ def create_ballot(
     if _is_in_git_checkout(root):
         raise BallotError('ballot directory must be outside any Git checkout: {}'.format(root))
 
+    if filename is not None:
+        _validate_filename(filename)
+
     digests: dict[str, list[str]] = {}
     sources = dict(versions)
     for name, source in versions:
         digest = _digest_path(source)
         digests.setdefault(digest, []).append(name)
 
-    neutral_filename = _neutral_single_filename(versions, filename)
+    filenames_by_name = {name: _neutral_single_filename(source, filename) for name, source in versions}
+    unique_single_names = {fn for fn in filenames_by_name.values() if fn is not None}
+    shared_filename = next(iter(unique_single_names)) if len(unique_single_names) == 1 else None
 
     canonical_by_name: dict[str, str] = {}
     identical_groups: list[list[str]] = []
@@ -209,7 +211,7 @@ def create_ballot(
     for name in primary_order:
         label = _unique_label(used_labels)
         primary_labels[name] = label
-        _copy_version(sources[name], ballot_dir / label, filename=neutral_filename)
+        _copy_version(sources[name], ballot_dir / label, filename=filenames_by_name[name])
 
     confirm_labels_by_name: dict[str, str] = {}
     if confirm_dir is not None:
@@ -218,7 +220,7 @@ def create_ballot(
         for name in confirm_order:
             label = _unique_label(used_labels)
             confirm_labels_by_name[name] = label
-            _copy_version(sources[name], confirm_dir / label, filename=neutral_filename)
+            _copy_version(sources[name], confirm_dir / label, filename=filenames_by_name[name])
 
     versions_meta: dict[str, dict[str, Any]] = {}
     for name, source in versions:
@@ -226,6 +228,7 @@ def create_ballot(
         is_dup = canonical != name
         versions_meta[name] = {
             'source': str(source),
+            'filename': filenames_by_name[canonical],
             'label': None if is_dup else primary_labels[name],
             'confirm_label': None if (is_dup or confirm_dir is None) else confirm_labels_by_name[name],
             'same_as': canonical if is_dup else None,
@@ -234,7 +237,7 @@ def create_ballot(
     result = {
         'ballot_dir': str(ballot_dir),
         'confirm_dir': str(confirm_dir) if confirm_dir is not None else None,
-        'filename': neutral_filename,
+        'filename': shared_filename,
         'versions': versions_meta,
         'labels': {label: name for name, label in primary_labels.items()},
         'confirm_labels': {label: name for name, label in confirm_labels_by_name.items()},
@@ -318,11 +321,11 @@ def match_quote_tokens(quote_tokens: list[str], text_tokens: list[str]) -> str:
     return 'absent'
 
 
-def _load_text_files(path: Path, single_filename: str | None = None) -> dict[str, list[str]]:
-    """Return {posix_rel_path: tokens} for UTF-8 text files under path, skipping binary files."""
+def _load_raw_text_files(path: Path, single_filename: str | None = None) -> dict[str, str]:
+    """Return {posix_rel_path: raw_text} for UTF-8 text files under path, skipping binary files."""
     if not path.exists():
         raise BallotError('text path does not exist: {}'.format(path))
-    result: dict[str, list[str]] = {}
+    result: dict[str, str] = {}
     if path.is_file():
         if path.suffix.lower() in BINARY_SUFFIXES:
             return result
@@ -333,7 +336,7 @@ def _load_text_files(path: Path, single_filename: str | None = None) -> dict[str
             text = raw.decode('utf-8')
         except UnicodeDecodeError:
             return result
-        result[single_filename or path.name] = tokenize_words(text)
+        result[single_filename or path.name] = text
         return result
     if path.is_dir():
         for file_path in sorted(path.rglob('*')):
@@ -349,9 +352,14 @@ def _load_text_files(path: Path, single_filename: str | None = None) -> dict[str
             except UnicodeDecodeError:
                 continue
             rel = file_path.relative_to(path).as_posix()
-            result[rel] = tokenize_words(text)
+            result[rel] = text
         return result
     return result
+
+
+def _load_text_files(path: Path, single_filename: str | None = None) -> dict[str, list[str]]:
+    """Return {posix_rel_path: tokens} for UTF-8 text files under path, skipping binary files."""
+    return {rel: tokenize_words(text) for rel, text in _load_raw_text_files(path, single_filename=single_filename).items()}
 
 
 def _strip_known_suffixes(rel_path: str) -> str:
@@ -449,7 +457,8 @@ def _load_ballot_texts(
                 loaded = _load_text_files(copy_path)
             else:
                 source = Path(meta['source'])
-                loaded = _load_text_files(source, single_filename=map_filename) if source.exists() else {}
+                ver_filename = single_filename or meta.get('filename') or map_filename
+                loaded = _load_text_files(source, single_filename=ver_filename) if source.exists() else {}
             if loaded:
                 texts[name] = loaded
     for name, path in explicit_texts:
@@ -746,6 +755,27 @@ def evaluate_vote(
             if val is not None:
                 baseline_map[m] = _to_decimal(val, 'baseline.{}'.format(m))
 
+    start_in_ballot = (
+        ('start' in (label_map.get('versions') or {}))
+        if label_map is not None
+        else any(
+            m_scores is not None and 'start' in m_scores
+            for vote_map in (primary, confirm)
+            if vote_map is not None
+            for m_scores in vote_map.values()
+        )
+    )
+
+    def _member_complete(m_scores: dict[str, Decimal] | None) -> bool:
+        return m_scores is not None and all(ver in m_scores for ver in required)
+
+    def _member_start(m_scores: dict[str, Decimal]) -> Decimal | None:
+        if 'start' in m_scores:
+            return m_scores['start']
+        if not start_in_ballot and 'best' in m_scores:
+            return m_scores['best']
+        return None
+
     updated_anchors: dict[str, Decimal] = dict(baseline_map)
     for m in members:
         if m in updated_anchors:
@@ -754,19 +784,19 @@ def evaluate_vote(
             if vote_map is None:
                 continue
             m_scores = vote_map.get(m)
-            if m_scores and 'start' in m_scores:
-                updated_anchors[m] = m_scores['start']
-                break
-            if m_scores and 'best' in m_scores:
-                updated_anchors[m] = m_scores['best']
+            if not _member_complete(m_scores):
+                continue
+            s_val = _member_start(m_scores)
+            if s_val is not None:
+                updated_anchors[m] = s_val
                 break
 
     baseline_scale: dict[str, str] = {}
     for m in members:
         m_scores = last_vote.get(m)
-        if not m_scores or target_version not in m_scores:
+        if not _member_complete(m_scores) or target_version not in m_scores:
             continue
-        start_score = m_scores.get('start', m_scores.get('best'))
+        start_score = _member_start(m_scores)
         if start_score is None or m not in updated_anchors:
             continue
         reanchored = updated_anchors[m] + m_scores[target_version] - start_score
@@ -777,9 +807,9 @@ def evaluate_vote(
         new_base_anchors = {}
         for m in members:
             m_scores = primary.get(m)
-            if not m_scores or 'best' not in m_scores:
+            if not _member_complete(m_scores) or 'best' not in m_scores:
                 continue
-            start_score = m_scores.get('start', m_scores.get('best'))
+            start_score = _member_start(m_scores)
             if start_score is None or m not in updated_anchors:
                 continue
             new_base_anchors[m] = str(updated_anchors[m] + m_scores['best'] - start_score)
@@ -847,18 +877,20 @@ def trim_plan(
     single_filename = validated_filename or (label_map.get('filename') if isinstance(label_map, dict) else None)
 
     major_flaws = _extract_major_new_flaws(raw_flaws, label_map=label_map)
-    best_map = _load_text_files(best_path, single_filename=single_filename)
-    new_map = _load_text_files(new_path, single_filename=single_filename)
-    part_maps = [(name, _load_text_files(path, single_filename=single_filename)) for name, path in part_paths]
-    extra_others = {name: _load_text_files(path, single_filename=single_filename) for name, path in (other_versions or [])}
-
-    if part_maps[-1][1] != new_map:
+    raw_new = _load_raw_text_files(new_path, single_filename=single_filename)
+    raw_last_part = _load_raw_text_files(part_paths[-1][1], single_filename=single_filename)
+    if raw_last_part != raw_new:
         return {
             'action': 'revert',
             'reason': 'final_part_mismatch',
             'remove_part': None,
             'introduced': [],
         }
+
+    best_map = _load_text_files(best_path, single_filename=single_filename)
+    new_map = {rel: tokenize_words(text) for rel, text in raw_new.items()}
+    part_maps = [(name, _load_text_files(path, single_filename=single_filename)) for name, path in part_paths]
+    extra_others = {name: _load_text_files(path, single_filename=single_filename) for name, path in (other_versions or [])}
 
     introduced: list[dict[str, Any]] = []
     for index, flaw in enumerate(major_flaws):

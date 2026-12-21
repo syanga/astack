@@ -174,8 +174,8 @@ def block_message(store: Path, unfinished: list[Unit], gates: list[str]) -> str:
         'Include the reviews and merges that full-send authorizes. The top of {store}/assumed-decisions.md says '
         'whether merging is authorized. Under "no merge", merge-ready units are finished. Mark each unit you '
         'start `running` in `units.tsv` (including a unit whose worker runs outside this session), or migrate '
-        'the store to `run_state.py`. Park each decision you need from the user in `gates.md` (`Status: open`) '
-        'and mark waiting units `blocked`. If the user asked to pause, append `<n>. Dispatch paused: <reason>` '
+        'the store to `run_state.py`. Park each decision you need from the user in `gates.md` (a `## <id>` '
+        'heading followed by `- Status: open`) and mark waiting units `blocked`. If the user asked to pause, '
         'to `preferences.md`. In T3 Code, a PR watch ends without waking you when its '
         'PR merges. It also skips comments and reviews from your GitHub account, which your other threads share. '
         "To wait on another thread's merge or review, send that thread your thread ID. Ask it to message you with "
