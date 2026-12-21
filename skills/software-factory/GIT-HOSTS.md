@@ -78,7 +78,7 @@ The fastest to go stale: beta and preview status (the whole agent-native and git
 
 Verify each still holds before the design relies on it.
 
-- **GitHub `GITHUB_TOKEN` ends chains.** Events caused by the built-in Actions token start no new workflow runs (except `workflow_dispatch` and `repository_dispatch`), so a run pushing with it silently stops the next run. Give runs a GitHub App identity from day one.
+- **GitHub `GITHUB_TOKEN` ends chains.** Events caused by the built-in Actions token start no new workflow runs automatically (except `workflow_dispatch` and `repository_dispatch`; `pull_request` `opened`/`synchronize`/`reopened` runs are created in an approval-required state), so a run pushing or opening a PR with it stalls the next run. Give runs a GitHub App identity from day one.
 - **Gates often sit behind a paid plan.** As of 2026-10, GitHub rulesets on private repositories need Pro, Team or Enterprise, GitLab approval rules need Premium, and enforced Bitbucket merge checks need Premium.
 - **Rate limits are per identity, and the bot's type changes them.** As of 2026-10, a GitHub App installation gets 5,000 requests/hour against 1,000 for `GITHUB_TOKEN`; Bitbucket user tokens stay at the base rate while access tokens scale; Azure DevOps raises a bot's budget with its access level.
 - **Suite trackers mean two event streams.** The orchestrator joins git host and ticket tracker events itself.

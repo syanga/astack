@@ -27,7 +27,7 @@ Four rules, all `error`:
 1. **Entry-point boundary**: code outside a package (app code or another package) may import only that package's entry points (its root files), never anything in its subfolders.
 2. **Intra-package freedom**: a package's own files import each other freely, except that only tests may import from `tests/`.
 3. **Tests through the entry points**: files under `<pkg>/tests/` may import any package's entry points and their own `tests/` fixtures, but never any package's subfolder internals (not even their own). Integration tests across packages are fine; deep imports are not.
-4. **No cycles**: no dependency cycles, except cycles made only of type-only imports.
+4. **No cycles**: no dependency cycles consisting entirely of runtime imports (cycles with at least one type-only import are allowed).
 
 **Entry points, not a barrel.** Because the public surface is *every* root file, a package can expose several small entry points (`index.ts`, `client.ts`, `server.ts`) instead of funnelling everything through one giant `index.ts`. Barrel files that re-export a whole subtree are discouraged; keep entry points small and hide implementation in subfolders.
 

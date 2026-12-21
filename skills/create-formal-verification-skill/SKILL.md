@@ -33,7 +33,7 @@ Pick the tool that answers the question at the lowest cost: a model checker, a p
 
 Write a project-local skill with frontmatter that names the area and says when to use it. Without frontmatter, the skill never registers. From the skill alone, the next agent must be able to tell whether a change touches the verified code, run the check, tell a real bug from a modeling error, and update the verification when a change is intended. Put the coverage record and the sync commit in the skill, and tell the next agent to move the sync commit forward only after it confirms that the verification describes the code at the new commit. Use this repo's real commands, paths, and nouns, and leave no placeholders.
 
-If the check is a TLA+ model, tell the next agent to read each TLC counterexample trace directly. Keep TLC in its default breadth-first mode, which reports a shortest trace, instead of depth-first or simulation mode. Tell the trace as its shortest sequence of states in plain words, naming each step after the code it stands for.
+If the check is a TLA+ model, tell the next agent to read each TLC counterexample trace directly. Keep TLC in its default breadth-first mode, which guarantees a shortest trace for safety violations, instead of depth-first or simulation mode. Tell the trace as a short sequence of states in plain words, naming each step after the code it stands for.
 
 ## Prove it before you hand off
 

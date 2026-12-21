@@ -79,7 +79,7 @@ Stalest first: agent features and their preview or beta status, agent metering a
 
 Verify each still holds before relying on it:
 
-- **GitHub's `GITHUB_TOKEN` trap**: changes made with the default `GITHUB_TOKEN` trigger no new workflow runs. A run that labels or comments on a ticket to trigger the next run acts through a GitHub App token.
+- **GitHub's `GITHUB_TOKEN` trap**: changes made with the default `GITHUB_TOKEN` do not automatically start downstream workflow runs (see the `GITHUB_TOKEN` gotcha in [GIT-HOSTS.md](GIT-HOSTS.md#durable-gotchas)). A run that labels or comments on a ticket to trigger the next run acts through a GitHub App token.
 - **Assignment-time context**: some native agents read the ticket only when assigned, so later context goes on the PR.
 - **Agent webhooks expect a fast acknowledgement**: the orchestrator acknowledges at once and starts the run afterwards.
 - **Batched webhooks in general work tools** arrive late; a factory needing prompt runs triggers on property changes or picks another type.

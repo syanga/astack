@@ -603,7 +603,7 @@
       "pstack/skills/create-formal-verification-skill/SKILL.md": "skills/create-formal-verification-skill/SKILL.md",
       "pstack/skills/maintain-formal-verification-skill/SKILL.md": "skills/create-formal-verification-skill/references/maintenance.md"
     },
-    "note": "Create and maintain share one entry point, as in create-verification-skill. astack does not install statechart, so TLA+ results are read from TLC's shortest counterexample. Upstream's maintenance outcomes required one outcome per check yet allowed updated and bug together."
+    "note": "Create and maintain share one entry point, as in create-verification-skill. astack does not install statechart, so TLA+ results are read directly from TLC counterexamples (shortest for safety violations in default breadth-first mode). Upstream's maintenance outcomes required one outcome per check yet allowed updated and bug together."
   },
   "software-factory": {
     "repository": [
@@ -623,7 +623,7 @@
       "skills/in-progress/software-factory/SKILL.md": "skills/software-factory/SKILL.md",
       "pstack/docs/guide/07-overnight.md": "skills/software-factory/SKILL.md"
     },
-    "note": "The pstack overnight guide states the stop-the-line and evidence rules that its benny automation pack implements. The pack itself needs Cursor automations and Slack, so only the rules are imported."
+    "note": "The pstack overnight guide states the stop-the-line and evidence rules that its benny automation pack implements. The pack itself needs Cursor automations and Slack, so only the rules are imported. Corrected upstream's GITHUB_TOKEN gotcha to note approval-required pull_request workflow runs."
   },
   "modernize": {
     "repository": "https://github.com/t3dotgg/tstack.git",
