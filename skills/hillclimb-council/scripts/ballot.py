@@ -438,13 +438,28 @@ def _canonical_version(name: str, label_map: dict[str, Any] | None) -> str:
     return name
 
 
+def _version_filename(
+    label_map: dict[str, Any] | None,
+    version_name: str,
+    explicit_filename: str | None = None,
+) -> str | None:
+    if explicit_filename is not None:
+        return explicit_filename
+    if isinstance(label_map, dict):
+        meta = (label_map.get('versions') or {}).get(version_name)
+        if isinstance(meta, dict) and meta.get('filename'):
+            return str(meta['filename'])
+        if label_map.get('filename'):
+            return str(label_map['filename'])
+    return None
+
+
 def _load_ballot_texts(
     label_map: dict[str, Any] | None,
     explicit_texts: list[tuple[str, Path]],
     single_filename: str | None = None,
 ) -> dict[str, dict[str, list[str]]]:
     texts: dict[str, dict[str, list[str]]] = {}
-    map_filename = single_filename or (label_map.get('filename') if isinstance(label_map, dict) else None)
     if label_map is not None:
         ballot_dir_raw = label_map.get('ballot_dir')
         ballot_dir = Path(ballot_dir_raw) if ballot_dir_raw else None
@@ -457,12 +472,13 @@ def _load_ballot_texts(
                 loaded = _load_text_files(copy_path)
             else:
                 source = Path(meta['source'])
-                ver_filename = single_filename or meta.get('filename') or map_filename
+                ver_filename = _version_filename(label_map, name, single_filename)
                 loaded = _load_text_files(source, single_filename=ver_filename) if source.exists() else {}
             if loaded:
                 texts[name] = loaded
     for name, path in explicit_texts:
-        loaded = _load_text_files(path, single_filename=map_filename)
+        ver_filename = _version_filename(label_map, name, single_filename)
+        loaded = _load_text_files(path, single_filename=ver_filename)
         if loaded:
             texts[name] = loaded
         else:
@@ -533,9 +549,9 @@ def check_quotes(
     filename: str | None = None,
 ) -> dict[str, Any]:
     validated_filename = _validate_filename(filename) if filename is not None else None
-    map_filename = validated_filename or (label_map.get('filename') if isinstance(label_map, dict) else None)
+    target_filename = _version_filename(label_map, 'new', validated_filename)
     ballot_texts = _load_ballot_texts(label_map, explicit_texts or [], single_filename=validated_filename)
-    external_map = _load_text_files(target_text, single_filename=map_filename) if target_text is not None else None
+    external_map = _load_text_files(target_text, single_filename=target_filename) if target_text is not None else None
 
     absent_out: dict[str, list[dict[str, Any]]] = {}
     present_out: dict[str, list[dict[str, Any]]] = {}
@@ -874,11 +890,12 @@ def trim_plan(
     if not part_paths:
         raise BallotError('at least one --part NAME=PATH is required')
     validated_filename = _validate_filename(filename) if filename is not None else None
-    single_filename = validated_filename or (label_map.get('filename') if isinstance(label_map, dict) else None)
+    new_filename = _version_filename(label_map, 'new', validated_filename)
+    best_filename = _version_filename(label_map, 'best', validated_filename) or new_filename
 
     major_flaws = _extract_major_new_flaws(raw_flaws, label_map=label_map)
-    raw_new = _load_raw_text_files(new_path, single_filename=single_filename)
-    raw_last_part = _load_raw_text_files(part_paths[-1][1], single_filename=single_filename)
+    raw_new = _load_raw_text_files(new_path, single_filename=new_filename)
+    raw_last_part = _load_raw_text_files(part_paths[-1][1], single_filename=new_filename)
     if raw_last_part != raw_new:
         return {
             'action': 'revert',
@@ -887,10 +904,13 @@ def trim_plan(
             'introduced': [],
         }
 
-    best_map = _load_text_files(best_path, single_filename=single_filename)
+    best_map = _load_text_files(best_path, single_filename=best_filename)
     new_map = {rel: tokenize_words(text) for rel, text in raw_new.items()}
-    part_maps = [(name, _load_text_files(path, single_filename=single_filename)) for name, path in part_paths]
-    extra_others = {name: _load_text_files(path, single_filename=single_filename) for name, path in (other_versions or [])}
+    part_maps = [(name, _load_text_files(path, single_filename=new_filename)) for name, path in part_paths]
+    extra_others = {
+        name: _load_text_files(path, single_filename=_version_filename(label_map, name, validated_filename) or new_filename)
+        for name, path in (other_versions or [])
+    }
 
     introduced: list[dict[str, Any]] = []
     for index, flaw in enumerate(major_flaws):

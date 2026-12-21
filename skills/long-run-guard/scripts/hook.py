@@ -176,7 +176,7 @@ def block_message(store: Path, unfinished: list[Unit], gates: list[str]) -> str:
         'start `running` in `units.tsv` (including a unit whose worker runs outside this session), or migrate '
         'the store to `run_state.py`. Park each decision you need from the user in `gates.md` (a `## <id>` '
         'heading followed by `- Status: open`) and mark waiting units `blocked`. If the user asked to pause, '
-        'to `preferences.md`. In T3 Code, a PR watch ends without waking you when its '
+        'append `<n>. Dispatch paused: <reason>` to `preferences.md`. In T3 Code, a PR watch ends without waking you when its '
         'PR merges. It also skips comments and reviews from your GitHub account, which your other threads share. '
         "To wait on another thread's merge or review, send that thread your thread ID. Ask it to message you with "
         '`t3_thread_send` after it merges or reviews the PR. T3 Code forbids polling loops for PR waits, so only '

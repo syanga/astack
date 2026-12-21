@@ -140,14 +140,18 @@ class BallotScriptTests(unittest.TestCase):
         self.assertEqual(cq['absent']['claude'], [])
 
         shot_png = self.work / 'screen.png'
+        old_png = self.work / 'old.png'
         ref_jpg = self.work / 'competitor.jpg'
-        shot_png.write_bytes(b'\x89PNG\r\n\x1a\npngdata')
+        shot_png.write_bytes(b'\x89PNG\r\n\x1a\npngdata-new')
+        old_png.write_bytes(b'\x89PNG\r\n\x1a\npngdata-old')
         ref_jpg.write_bytes(b'\xff\xd8\xff\xe0jpgdata')
+        map_mixed = self.work / 'map-mixed.json'
         mixed = json.loads(self.run_ballot(
             'create-ballot',
-            '--map', str(self.work / 'map-mixed.json'),
+            '--map', str(map_mixed),
             '--tmp-root', str(self.tmp_root),
             '--version', 'new={}'.format(shot_png),
+            '--version', 'best={}'.format(old_png),
             '--version', 'ref={}'.format(ref_jpg),
         ).stdout)
         self.assertIsNone(mixed['filename'])
@@ -155,6 +159,44 @@ class BallotScriptTests(unittest.TestCase):
         self.assertEqual(mixed['versions']['ref']['filename'], 'document.jpg')
         self.assertTrue((Path(mixed['ballot_dir']) / mixed['versions']['new']['label'] / 'document.png').is_file())
         self.assertTrue((Path(mixed['ballot_dir']) / mixed['versions']['ref']['label'] / 'document.jpg').is_file())
+
+        saved_best = self.work / 'best_screen.txt'
+        saved_p1 = self.work / 'p1_screen.txt'
+        saved_p2 = self.work / 'p2_screen.txt'
+        saved_new = self.work / 'new_screen.txt'
+        saved_best.write_text('Clean landing header.\n', encoding='utf-8')
+        saved_p1.write_text('Clean landing header.\nTidy hero CTA.\n', encoding='utf-8')
+        saved_p2.write_text('Clean landing header.\nTidy hero CTA.\nBroken giant banner.\n', encoding='utf-8')
+        saved_new.write_text('Clean landing header.\nTidy hero CTA.\nBroken giant banner.\n', encoding='utf-8')
+        mixed_flaws = self.write_json('mixed_flaws.json', {
+            'claude': {
+                mixed['versions']['new']['label']: [
+                    {'severity': 'major', 'file': 'document.png', 'quote': 'Broken giant banner'}
+                ]
+            }
+        })
+        cq_mixed = json.loads(self.run_ballot(
+            'check-quotes',
+            '--flaws', str(mixed_flaws),
+            '--map', str(map_mixed),
+            '--text', 'new={}'.format(saved_new),
+            '--text', 'best={}'.format(saved_best),
+            '--limit-file',
+        ).stdout)
+        self.assertEqual(len(cq_mixed['present']['claude']), 1)
+        self.assertEqual(cq_mixed['absent']['claude'], [])
+
+        tp_mixed = json.loads(self.run_ballot(
+            'trim-plan',
+            '--flaws', str(mixed_flaws),
+            '--map', str(map_mixed),
+            '--best', str(saved_best),
+            '--new', str(saved_new),
+            '--part', 'part-1={}'.format(saved_p1),
+            '--part', 'part-2={}'.format(saved_p2),
+        ).stdout)
+        self.assertEqual(tp_mixed['action'], 'remove_part')
+        self.assertEqual(tp_mixed['remove_part'], 'part-2')
 
     def test_check_quotes_word_tolerance_cjk_cross_version_and_qualified_paths(self):
         v_best = self.write_dir('t_best', {
@@ -381,6 +423,28 @@ class BallotScriptTests(unittest.TestCase):
         self.assertEqual(ev_ms['decision'], 'inconclusive')
         self.assertEqual(ev_ms['anchors'], {'claude': '6.0'})
         self.assertEqual(ev_ms['baseline_scale'], {'claude': '8.0'})
+
+        ref_map = self.write_json('ref_map.json', {
+            'versions': {
+                'new': {'label': 'l1', 'same_as': None},
+                'best': {'label': 'l2', 'same_as': None},
+                'start': {'label': 'l3', 'same_as': None},
+                'ref': {'label': 'l4', 'same_as': None},
+            },
+            'labels': {'l1': 'new', 'l2': 'best', 'l3': 'start', 'l4': 'ref'},
+            'confirm_labels': {},
+        })
+        miss_ref = self.write_json('miss_ref.json', {
+            'claude': {'l1': 8.5, 'l2': 8.0, 'l3': 6.0, 'l4': 8.8},
+            'codex': {'l1': 8.5, 'l2': 8.0, 'l3': 6.1},
+        })
+        ev_mr = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(miss_ref), '--members', 'claude,codex',
+            '--map', str(ref_map), '--parts', '2',
+        ).stdout)
+        self.assertEqual(ev_mr['decision'], 'inconclusive')
+        self.assertFalse(ev_mr['trim_eligible'])
+        self.assertEqual(ev_mr['baseline_scale'], {'claude': '8.0'})
 
         high_anchors = self.write_json('high_anchors.json', {'claude': 10.2, 'codex': 9.8})
         recheck_scores = self.write_json('recheck.json', {
