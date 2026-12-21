@@ -24,11 +24,13 @@ If the work will be squashed, preserve human author/co-author credit in the
 merge commit too, using verified identities rather than guessed emails. Model
 attribution is not a substitute for contributor credit.
 
-Use [modernize](../modernize/SKILL.md) to update the continuation against its intended base and
-current architecture. Rework what is necessary to finish the same goal, not
-unrelated features. Simplify the implementation without dropping intended
-behavior or surfaces. Recheck the source PR too: it may have improved while
-you were working.
+When continuing an existing PR, use [modernize](../modernize/SKILL.md) to update
+the continuation against its intended base and current architecture. For a
+branch or thread without a PR, apply the same base-branch drift and
+architecture checks locally before rebasing. Rework what is necessary to finish
+the same goal, not unrelated features. Simplify the implementation without
+dropping intended behavior or surfaces. Recheck the source PR too: it may have
+improved while you were working.
 
 Independently verify the original failure and realistic workflows, following
 repository guidance and permissions. Green mocked tests do not prove the user

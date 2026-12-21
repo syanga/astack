@@ -582,7 +582,7 @@
       "pstack/skills/no-prose/SKILL.md": "skills/no-prose/SKILL.md",
       "pstack/skills/poteto-mode/playbooks/eval.md": "skills/no-prose/EVAL.md"
     },
-    "note": "Model-invoked with an explicit-ask trigger, because a run deletes docs and starts paid ablation runs. Cursor's agent-transcripts path and model routing do not exist in other harnesses."
+    "note": "Model-invoked with an explicit-ask trigger, because a run deletes docs and starts paid ablation runs. Cursor's agent-transcripts path and model routing do not exist in other harnesses. Step 4.3 preserves Step 2.3's guardrails from ablation-only deletion."
   },
   "setup-ts-deep-modules": {
     "repository": "https://github.com/mattpocock/skills.git",
@@ -637,6 +637,6 @@
     "path": "skills/takeover",
     "commit": "b4260d887cf22bd26617cdf86847138577d46414",
     "license": "MIT, kept in skills/takeover/LICENSE",
-    "note": "astack does not install file-pr, babysit-pr, or leaving-pr-comments. Merging the continuation also needs authorization, because ship-pr merges."
+    "note": "astack does not install file-pr, babysit-pr, or leaving-pr-comments. Merging the continuation also needs authorization, because ship-pr merges. The modernize handoff is scoped to existing PRs, with local drift checks for branch-only takeovers."
   }
 }

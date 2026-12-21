@@ -41,5 +41,5 @@ Follow [EVAL.md](EVAL.md) for blinding and grading hygiene whenever surviving pr
 
 1. Report the scorecard across Conditions A, B, and C with medians, replicate spreads, probe pass rates, and byte sizes before and after.
 2. List every doc and skill that was never opened, every leak or blinding defect found in transcripts or artifacts, and every case where extra text helped or hurt.
-3. Delete every doc, rule, or skill that fails the pre-registered prune rule. Never rationalize keeping prose that missed the bar.
+3. Delete every doc, rule, or skill that fails the pre-registered prune rule, except the operational, risk, and policy guardrails protected in Step 2.3 until verified enforcement exists. Never rationalize keeping other prose that missed the bar.
 4. Convert every recurring failure mode seen across replicates into a test, type, or lint with [correct](../correct/SKILL.md) instead of adding new prose.
