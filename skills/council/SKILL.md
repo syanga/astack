@@ -26,10 +26,10 @@ substituting.
 ## Review
 
 Give each delegate the request and relevant context. For review or feedback,
-keep their work read-only. For a code review, ask each delegate for a score out
-of 10. Tell them to flag low-value or redundant new tests in the diff, and not
-to deduct points for a missing permanent test on a narrow fix, UI polish, or an
-exotic edge when the author provides verification proof.
+keep their work read-only. For a code review or `council N`, ask each delegate
+for a score out of 10. Tell them to flag low-value or redundant new tests in
+the diff, and not to deduct points for a missing permanent test on a narrow
+fix, UI polish, or an exotic edge when the author provides verification proof.
 
 When a result arrives, check its findings against the code at once and decide
 what to fix while the other delegates run. Edit files only after every delegate
@@ -40,9 +40,10 @@ and do not record its score. Summarize the useful findings, disagreements, and
 recommended next steps.
 
 Count each full review pass as one round. If you agree with a recommendation,
-make the change, then start a fresh round. Continue until every delegate is
-satisfied, or you decline each remaining request as out of scope or mistaken.
-Report each declined request with your reason.
+make the change, then start a fresh round. Continue until every delegate
+reaches `N/10` (when `N` was given) or is satisfied, or you decline each
+remaining request as out of scope or mistaken. Report each declined request
+with your reason.
 
 Keep scope limited. Once real bugs are fixed, add no tests or helpers just to
 satisfy optional nits or raise a score. Before the first round, record

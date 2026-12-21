@@ -57,7 +57,7 @@ With no existing config, copy [`dependency-cruiser.config.cjs`](./dependency-cru
 
 ### 4. Wire it into the checks
 
-- Add a `lint:boundaries` script that cruises the packages and the app code that imports them: `depcruise src`, or each source root when the repo has no `src/`.
+- Add a `lint:boundaries` script that cruises the packages and every source root that imports them (e.g. `depcruise src`, plus any sibling roots like `app/`, `tests/`, or `scripts/`).
 - Fold it into the repo's umbrella check command, the one that already runs typecheck (e.g. a `check` / `ci` / `validate` script). Do **not** touch `tsconfig` or add path aliases.
 - If there is no umbrella script, add `lint:boundaries` and tell the user to include it in CI.
 
