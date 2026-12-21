@@ -6,16 +6,16 @@ description: Multi-model council review. Use when asked for scored feedback from
 # Council
 
 Before an audit, address outstanding PR comments, fix known issues, and run
-relevant checks. Give council the updated implementation; do not defer known
-fixes until reviews return. If the user wants to discard the implementation
-and explore new ideas, skip fixes to code being replaced.
+relevant checks, so council reviews the updated implementation. Skip fixes to
+code the user wants to discard and replace.
 
 ## Members
 
 Bring in delegates to help with the user's request, usually for review or
 feedback. If the user's instructions name council members, use those.
-Otherwise use Claude Opus 5.5 and GPT-6.1 Sol at xhigh reasoning effort, and
-Gemini 4 Neon at high reasoning effort.
+Otherwise use the newest flagship model from each of Claude, Codex, and
+Gemini: as of this writing, Claude Opus 5.5 and GPT-6.3 Astra at xhigh
+reasoning effort, and Gemini 4 Neon at high reasoning effort.
 
 In T3 Code, use `orchestrator_capabilities` to resolve the models, then
 `delegate_task` to start one delegate per model in parallel. Elsewhere, follow
@@ -26,15 +26,35 @@ substituting.
 ## Review
 
 Give each delegate the request and relevant context. For review or feedback,
-keep their work read-only. Collect their responses and summarize the useful
-findings, disagreements, and recommended next steps.
+keep their work read-only. For a code review or `council N`, ask each delegate
+for a score out of 10. Tell them to flag low-value or redundant new tests in
+the diff, and not to deduct points for a missing permanent test on a narrow
+fix, UI polish, or an exotic edge when the author provides verification proof.
 
-For a code review, ask each delegate for a score out of 10.
-Count each full review pass as one round.
-A fresh review after fixes starts a new round.
+When a result arrives, check its findings against the code at once and decide
+what to fix while the other delegates run. Edit files only after every delegate
+finishes the round. If the user's instructions mark a delegate as non-blocking,
+start it on its own checkout, such as `isolation: "worktree"` in T3 Code, and
+leave it out of the round: do not wait for it, treat a late result as feedback,
+and do not record its score. Summarize the useful findings, disagreements, and
+recommended next steps.
 
-If the work ends in a pull request, put the results in the PR description.
-Put this section before the model and harness line at the end:
+Count each full review pass as one round. If you agree with a recommendation,
+make the change, then start a fresh round. Continue until every delegate
+reaches `N/10` (when `N` was given) or is satisfied, or you decline each
+remaining request as out of scope or mistaken. Report each declined request
+with your reason.
+
+Keep scope limited. Once real bugs are fixed, add no tests or helpers just to
+satisfy optional nits or raise a score. Before the first round, record
+`git diff --shortstat <base>` and the untracked files in `git status --short`.
+After each round's fixes, rerun checks and both commands. If review changes
+grew the diff meaningfully, stop and check with the user before doing more.
+
+If the work ends in a pull request, put the results in the PR description,
+before the model and harness line at the end. If the PR is open, edit the
+description instead of posting a comment. If there is no PR, put the results in
+the final reply only.
 
 ```markdown
 ## Council review
@@ -44,18 +64,8 @@ Rounds: 2
 | Delegate | Round 1 | Round 2 |
 | --- | --- | --- |
 | Claude Opus | 7/10 | 9/10 |
-| GPT Sol | 8/10 | 10/10 |
+| GPT Astra | 8/10 | 10/10 |
 | Gemini 4 Neon | 8/10 | 9/10 |
 ```
 
 If a delegate gives no score, write `no score`. Do not invent one.
-If the PR is open, edit the description. Do not post a comment for this.
-If there is no PR, put the same results in the final reply only.
-
-If you agree with their recommendations, make the changes and request a fresh
-review after. Continue until every delegate is satisfied, or you decline each
-remaining request as out of scope or mistaken. Report each declined request
-with your reason.
-
-Do not let repeated reviews result in scope creep. It is your job to fight to
-keep scope limited.
