@@ -14,7 +14,7 @@ still belongs.
 - Modernizing authorizes rebasing and updating the PR branch with
   `--force-with-lease` against the pre-rebase head SHA only. Never merge,
   close, retarget, or post unasked PR comments. For a requested comment,
-  follow [posting.md](../harden-pr/posting.md) and apply
+  follow [posting.md](../ship-pr/posting.md) and apply
   [unslop](../unslop/SKILL.md).
 
 ## Check intent and drift

@@ -39,7 +39,7 @@ experience works. State what remains unverified.
 When the requested finish includes a PR, use [open-pr](../open-pr/SKILL.md) to
 file or update it, then follow [ship-pr](../ship-pr/SKILL.md) through review
 and CI rather than stopping at creation. For replies, follow
-[posting.md](../harden-pr/posting.md) and apply [unslop](../unslop/SKILL.md).
+[posting.md](../ship-pr/posting.md) and apply [unslop](../unslop/SKILL.md).
 Merge the continuation, or merge or close the original PR, only when
 authorized.
 
