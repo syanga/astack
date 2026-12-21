@@ -21,7 +21,7 @@ Open a todolist with one entry per phase before starting.
 
 Build a real mental model of every system the new code touches. Run [how](../how/SKILL.md) over the relevant subsystems, reusing a traced model the caller supplies and covering only what it leaves out.
 
-Naming a file isn't grounding. Produce the traced model `how` prescribes. If the design redefines ownership or layering, also run [why](../why/SKILL.md) on the existing shape so the rationale becomes a constraint, not a guess.
+Naming a file isn't grounding. Trace the entry points, call chain, data transformations, state ownership, and module boundaries. If the design redefines ownership or layering, also run [why](../why/SKILL.md) on the existing shape so the rationale becomes a constraint, not a guess.
 
 Skip Phase A only when the work is genuinely greenfield with no surrounding system to integrate.
 
