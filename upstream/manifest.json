@@ -582,7 +582,7 @@
       "pstack/skills/no-prose/SKILL.md": "skills/no-prose/SKILL.md",
       "pstack/skills/poteto-mode/playbooks/eval.md": "skills/no-prose/EVAL.md"
     },
-    "note": "Model-invoked with an explicit-ask trigger, because a run deletes docs and starts paid ablation runs. Cursor's agent-transcripts path and model routing do not exist in other harnesses. Step 4.3 preserves Step 2.3's guardrails from ablation-only deletion."
+    "note": "Model-invoked with an explicit-ask trigger, because a run deletes docs and starts paid ablation runs. Cursor's agent-transcripts path and model routing do not exist in other harnesses. Upstream's ablation pruning conflicted with its Step 2.3 guardrail retention, and its blinding ban conflicted with testing repositories whose own instructions mention tests."
   },
   "setup-ts-deep-modules": {
     "repository": "https://github.com/mattpocock/skills.git",
@@ -623,7 +623,7 @@
       "skills/in-progress/software-factory/SKILL.md": "skills/software-factory/SKILL.md",
       "pstack/docs/guide/07-overnight.md": "skills/software-factory/SKILL.md"
     },
-    "note": "The pstack overnight guide states the stop-the-line and evidence rules that its benny automation pack implements. The pack itself needs Cursor automations and Slack, so only the rules are imported. Corrected upstream's GITHUB_TOKEN gotcha to note approval-required pull_request workflow runs."
+    "note": "The pstack overnight guide states the stop-the-line and evidence rules that its benny automation pack implements. The pack itself needs Cursor automations and Slack, so only the rules are imported. Upstream's GITHUB_TOKEN gotcha omitted GitHub's approval-required pull_request workflow runs."
   },
   "modernize": {
     "repository": "https://github.com/t3dotgg/tstack.git",
@@ -637,6 +637,6 @@
     "path": "skills/takeover",
     "commit": "b4260d887cf22bd26617cdf86847138577d46414",
     "license": "MIT, kept in skills/takeover/LICENSE",
-    "note": "astack does not install file-pr, babysit-pr, or leaving-pr-comments. Merging the continuation also needs authorization, because ship-pr merges. The modernize handoff is scoped to existing PRs, with local drift checks for branch-only takeovers."
+    "note": "astack does not install file-pr, babysit-pr, or leaving-pr-comments. Merging the continuation also needs authorization, because ship-pr merges. Upstream called modernize for every takeover, but modernize requires an existing PR."
   }
 }
