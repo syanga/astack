@@ -31,7 +31,7 @@ For a requested pause or transfer to another session, read [handoff](../handoff/
 7. End with these steps, for every change, however small. When the task's delivery scope includes a PR, use [open-pr](../open-pr/SKILL.md) instead, which runs all three steps below.
    1. Apply [no-comments](../no-comments/SKILL.md) to the code diff.
    2. Run the covering suites picked under [test results](../open-pr/test-results.md#pick-the-suites).
-   3. Run [review-pr](../review-pr/SKILL.md) in fix-and-review mode against the revision the work started from. Its reviewers are independent of you, so reviewing the diff yourself does not replace it. For explicitly requested adversarial hardening, run [harden-pr](../harden-pr/SKILL.md) instead.
+   3. Run [review-pr](../review-pr/SKILL.md) in fix-and-review mode against the revision the work started from. Its reviewer is independent of you, so reviewing the diff yourself does not replace it.
 
    Merging and deployment are separate actions.
 

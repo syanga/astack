@@ -4,7 +4,7 @@ The base branch is the PR's target, which is the parent branch for a stack child
 
 ## Reuse a published result
 
-When the PR exists, list its published results before running tests, with `python3 "<harden-pr directory>/scripts/pr.py" tests --pr <n>`. The output's `latest_by_suite` gives each suite's newest result with its tested and base commits. Check whether the results still cover the current code. List the files changed since a result ran:
+When the PR exists, list its published results before running tests, with `python3 "<ship-pr directory>/scripts/pr.py" tests --pr <n>`. The output's `latest_by_suite` gives each suite's newest result with its tested and base commits. Check whether the results still cover the current code. List the files changed since a result ran:
 
 - On the branch: `git diff --name-only --no-renames <tested commit> HEAD`
 - On the base, when HEAD does not contain `origin/<base branch>`: `git diff --name-only --no-renames <result's base commit> origin/<base branch>`
@@ -13,7 +13,7 @@ A covering suite keeps a `pass` or `fail` result when that result includes it an
 
 ## Rebase before the published run
 
-Before a run you publish, list the files the base changed with `git diff --name-only --no-renames HEAD...origin/<base branch>`. Rebase onto `origin/<base branch>` when any of them affects a covering suite, following [pr-work's push rules](../harden-pr/pr-work.md#push-and-wait). When an orchestrate brief forbids rebasing, run on the current branch and say so in the result's `limits`.
+Before a run you publish, list the files the base changed with `git diff --name-only --no-renames HEAD...origin/<base branch>`. Rebase onto `origin/<base branch>` when any of them affects a covering suite, following [pr-work's push rules](../ship-pr/pr-work.md#push-and-wait). When an orchestrate brief forbids rebasing, run on the current branch and say so in the result's `limits`.
 
 ## Pick the suites
 
@@ -32,7 +32,7 @@ Run the other checks that repository instructions require, such as lint or typec
 When the user limited publication, such as to the conversation only, report results there instead of publishing them. Otherwise, when you or a delegated reviewer runs tests for a PR, publish each result with the PR helper. It posts a PR comment and sets one `astack/tests/<suite>` commit status per suite on the PR commit you name:
 
 ```bash
-python3 "<harden-pr directory>/scripts/pr.py" post-tests --pr <n> --commit <PR head SHA> --result-file <file> --model <your model id>
+python3 "<ship-pr directory>/scripts/pr.py" post-tests --pr <n> --commit <PR head SHA> --result-file <file> --model <model name>
 ```
 
 Write the result file as JSON:
@@ -63,4 +63,4 @@ When a covering suite fails, fix the cause within the task's scope. Then publish
 
 `post-tests` needs push access. If it stops before posting, put the full result in the description. Report why it stopped. If `post-tests` reports `status_error`, the helper posted the comment, but the suites that `status_error` names got no status. Other agents ignore a comment that has none of its statuses. Report the missing statuses without posting the result again.
 
-Then summarize the results under `## Verification` in the PR description and link each result comment. A merge-time run from [pr-work](../harden-pr/pr-work.md#finish-or-merge) needs no description update. When no test ran, say so there and give the reason. Describe runs on uncommitted changes there too, marked as uncommitted. Confirm the results are visible on the PR before finishing.
+Then summarize the results under `## Verification` in the PR description and link each result comment. A merge-time run from [pr-work](../ship-pr/pr-work.md#finish-or-merge) needs no description update. When no test ran, say so there and give the reason. Describe runs on uncommitted changes there too, marked as uncommitted. Confirm the results are visible on the PR before finishing.

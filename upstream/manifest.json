@@ -21,18 +21,36 @@
     "note": "The 23 principle skills present at c1c0a32 as plain files under one model-invoked index. This entry does not cover Explain the Number, which upstream added later. Frontmatter removed, applicability retained in the bodies, links adapted to local files, and unavailable skill references removed. Headings use sentence case and duplicate applicability statements are removed. Adaptations put migration preconditions before the rule, bound root-cause fixes to the task's scope, preserve external-constraint explanations, clarify boundary guarantees, and consolidate the mechanism hierarchy. Autonomy follows the user's authorization and approval preferences; context guidance follows writing-for-agents. Other edits group failing-test and fix commits into one verified unit, allow reuse of a concrete tool, and narrow attack-the-premise to actor imbalances without treating an even census as proof. Earlier astack-added completion tests and one-off reply notes are removed. Upstream examples for pure functions, idempotency, and the reader-load/context-window cross-reference are retained. Minimize Reader Load links to Deep Modules, whose Matt Pocock provenance is recorded under codebase-design. Replaces the upstream cuts in 00b14f1, 08bd59b, 99743e9, b0b9c7a, and 70b2dc8 with astack's own trim, which keeps every rule. Several upstream cuts, in 08bd59b and 99743e9, leave a rule only in the frontmatter description astack removed. Against e5136d8, keeps the five assertion shapes as an inspection list, the idempotency pattern list with a lock bullet safe from PID reuse, the attack-the-premise actor narrowing, and the fix-root-causes scope bound."
   },
   "open-pr": {
-    "repository": "https://github.com/cursor/plugins.git",
-    "path": "pstack/skills/poteto-mode/playbooks/opening-a-pr.md",
-    "commit": "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
-    "license": "MIT, kept in skills/open-pr/LICENSE",
-    "note": "Adapted under the global Pull Requests policy. Keeps narrow PRs, stack relationships, coherent commits, no-comments, technical-writing, unslop, title guidance, and default description sections. Cursor forge and deslop removed; Gitleaks hook install and T3 Code PR linking added. Links shared astack guidance for reusing, scoping, and publishing PR test results, including delegated runs and the tested commit. Runs review-pr after the PR exists, so its review record posts on GitHub."
+    "repository": [
+      "https://github.com/cursor/plugins.git",
+      "https://github.com/t3dotgg/tstack.git"
+    ],
+    "path": [
+      "pstack/skills/poteto-mode/playbooks/opening-a-pr.md",
+      "skills/file-pr"
+    ],
+    "commit": [
+      "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
+      "b4260d887cf22bd26617cdf86847138577d46414"
+    ],
+    "license": "MIT, kept in skills/open-pr/LICENSE (pstack) and LICENSE-tstack",
+    "note": "Keeps narrow PRs, stack relationships, coherent commits, no-comments, technical-writing, title guidance, Gitleaks hook install, T3 Code PR linking, astack test-result reuse and publishing, and a review-pr run after the PR exists. From tstack file-pr: a problem-first description, `Tests kept: none` with direct proof, harness-reported model names (680a65b), real PRs for review bots, and the REST fallback when GraphQL is rate limited."
   },
   "review-pr": {
-    "repository": "https://github.com/mattpocock/skills.git",
-    "path": "skills/engineering/code-review",
-    "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
-    "license": "MIT, kept in skills/review-pr/LICENSE-mattpocock",
-    "note": "Preserves the independent Standards and Spec axes and Fowler smell baseline. Parent-owned repairs address implementation handoffs that previously stopped after reporting findings. An outside-provider Correctness axis gives delegated implementations cross-model bug review without full hardening. Posting the review record is its own step because agents often skipped a closing pointer to posting.md. The pass limit exists because a fix-and-review run that keeps finding problems may need a different direction. The Standards axis also compares screenshots of a visual change with the shipped page, because reviewers that read only code passed off-brand pages.",
+    "repository": [
+      "https://github.com/t3dotgg/tstack.git",
+      "https://github.com/mattpocock/skills.git"
+    ],
+    "path": [
+      "skills/sol-loop",
+      "skills/engineering/code-review"
+    ],
+    "commit": [
+      "b4260d887cf22bd26617cdf86847138577d46414",
+      "665a2d04a818b88e57e5f535f958794134857c25"
+    ],
+    "license": "MIT, kept in skills/review-pr/LICENSE-tstack and LICENSE-mattpocock",
+    "note": "The sol-loop review loop replaces the Standards, Spec, and outside Correctness axes, because three reviewers per pass cost more than they found. Keeps report-only and fix-and-review modes, spec and standards inputs in the brief, and the screenshot comparison for visual changes, because code-only reviewers passed off-brand pages. The reviewer is any outside provider, with a disclosed native fallback, instead of sol-loop's fixed GPT model. The shortstat circuit breaker uses a fixed threshold so the stop is checkable. Matt 793bb19 reviews uncommitted work and 665a2d0 drops the report word cap. The pass limit stays because a run that keeps finding problems may need a new direction; on a PR it leaves a verdict line or a pass-limit alert in place of a signed review.",
     "files": {
       "SKILL.md": "skills/review-pr/SKILL.md"
     }
@@ -53,26 +71,6 @@
     "commit": "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
     "license": "MIT, kept in skills/no-comments/LICENSE",
     "note": "The Comment Sicko subagent is gone; its keep list and flag rules are the skill body, applied by the agent itself. The /how, /why, and /architect calls became read-the-history and sketch-the-shape instructions; principle references point at ../principles files. Keeps a suppression that the repository's agent rule table approves for that file and rule, with an approver and an unexpired date, so no-comments does not undo an exception that correct recorded. Applies only the keep list to comments written during other work, because its description and the global instructions send agents here whenever they add or change a comment."
-  },
-  "harden-pr": {
-    "repository": [
-      "https://github.com/cursor/plugins.git",
-      "https://github.com/mattpocock/skills.git",
-      "https://github.com/garrytan/gstack.git"
-    ],
-    "path": [
-      "pstack/skills/poteto-mode/playbooks/babysit.md",
-      "pstack/skills/poteto-mode/references/bugbot-triage.md",
-      "skills/engineering/resolving-merge-conflicts",
-      "review/"
-    ],
-    "commit": [
-      "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
-      "153fc1b93de6584562765cdce299324e1ff9e661",
-      "a6b3a57512ca6d5c6aa5b68f74f736195021f96e"
-    ],
-    "license": "MIT, kept in skills/harden-pr/LICENSE-pstack, LICENSE-mattpocock, and LICENSE-gstack",
-    "note": "Uses generated gstack review Markdown without its generator or global runtime. Scope follows current user requirements. Findings require evidence rather than numerical scores. PR transport retains earlier pstack and Matt material. Keeps the merge-authorization rules that upstream 08bd59b cut. The Matt element pins 153fc1b (daa01d8^), the last commit with resolving-merge-conflicts; its substance lives in pr-work.md."
   },
   "grilling": {
     "repository": "https://github.com/mattpocock/skills.git",
@@ -131,11 +129,32 @@
     "note": "Adapted for model invocation on cleanup, resource audits, and lane closeout. Checks unfinished work first and reports blockers before cleanup or handoff writes. Uses Git inventory, T3 thread ownership, and task resource evidence instead of Cursor-specific auditing. Covers processes, Docker storage, disposable test databases, and t3-preview HTML and quick tunnels. Preserves shared resources and the daily-driver T3 connection. Adds preview ownership records; simulator and cache cleanup remains optional. Prose trimmed to task-specific rules and teardown hazards."
   },
   "ship-pr": {
-    "repository": "https://github.com/cursor/plugins.git",
-    "path": "pstack/skills/poteto-mode/playbooks/shipping.md",
-    "commit": "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
-    "license": "MIT, kept in skills/ship-pr/LICENSE",
-    "note": "Adapted as ship-pr, a model-invoked entry point for landing an existing PR or stack. Reuses the shared PR follow-through procedure and existing review evidence. Removes the mandatory independent verification pass and separate verdict protocol; refreshes verification when evidence is missing or changes invalidate it. Retains safeguards against merging unverified head changes."
+    "repository": [
+      "https://github.com/cursor/plugins.git",
+      "https://github.com/cursor/plugins.git",
+      "https://github.com/cursor/plugins.git",
+      "https://github.com/mattpocock/skills.git",
+      "https://github.com/t3dotgg/tstack.git",
+      "https://github.com/t3dotgg/tstack.git"
+    ],
+    "path": [
+      "pstack/skills/poteto-mode/playbooks/shipping.md",
+      "pstack/skills/poteto-mode/playbooks/babysit.md",
+      "pstack/skills/poteto-mode/references/bugbot-triage.md",
+      "skills/engineering/resolving-merge-conflicts",
+      "skills/babysit-pr",
+      "skills/leaving-pr-comments"
+    ],
+    "commit": [
+      "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
+      "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
+      "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
+      "153fc1b93de6584562765cdce299324e1ff9e661",
+      "b4260d887cf22bd26617cdf86847138577d46414",
+      "b4260d887cf22bd26617cdf86847138577d46414"
+    ],
+    "license": "MIT, kept in skills/ship-pr/LICENSE (pstack), LICENSE-mattpocock, and LICENSE-tstack",
+    "note": "Owns the PR follow-through procedure, posting rules, and scripts/pr.py that harden-pr held before it was removed. The Matt element pins 153fc1b (daa01d8^), the last commit with resolving-merge-conflicts; its substance lives in pr-work.md. From tstack babysit-pr: one PR watcher instead of polling, the GraphQL-to-REST fallback, CodeRabbit as advisory, Macroscope check-run agents, the explicit behind-base check, and direct fix proof over permanent tests (1a1d7b0). From leaving-pr-comments: harness-reported model names in attribution (680a65b), keeping astack's one-line header because pr.py recognizes its own replies by it. Signed review records are retired; the merge gate checks the head's CI and change requests instead, and review-pr leaves a verdict line in the PR description. Keeps the merge-authorization rules that pstack 08bd59b cut."
   },
   "how": {
     "repository": "https://github.com/cursor/plugins.git",

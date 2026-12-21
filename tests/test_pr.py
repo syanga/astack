@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-SCRIPT = Path(__file__).resolve().parent.parent / "skills/harden-pr/scripts/pr.py"
+SCRIPT = Path(__file__).resolve().parent.parent / "skills/ship-pr/scripts/pr.py"
 spec = importlib.util.spec_from_file_location("pr", SCRIPT)
 pr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pr)
@@ -91,10 +91,6 @@ class SnapshotTests(unittest.TestCase):
         }])
         self.assertEqual(snapshot["bots"], {"bugbot": {"passes": 2, "last": "2026-09-15T12:00:00Z", "since_head": True}})
         self.assertEqual(snapshot["recent_commits"], [{"sha": "old111", "ci": "FAILURE"}, {"sha": "abc123", "ci": None}])
-        self.assertEqual(snapshot["our_reviews"],
-                         {"total": 0, "on_head": 0,
-                          "last_sha": None, "last_sha_in_pr": False,
-                          "folded_on_head": False, "folded_act_on": 0})
         self.assertEqual([comment["body"] for comment in snapshot["new_comments"]], ["after push"])
         self.assertEqual(snapshot["head"], {"sha": "abc123", "ref": "feature", "committed_at": "2026-09-15T10:00:00Z",
                                             "pushed_at": None})
@@ -109,23 +105,15 @@ class SnapshotTests(unittest.TestCase):
         snapshot = pr.summarize(PR, [thread(legacy)], [], RECENT, SINCE, NOW)
         self.assertTrue(snapshot["threads"]["unresolved"][0]["ours"])
 
-    def test_a_record_signed_with_any_model_id_counts_on_the_head(self):
-        for model in ["claude-opus-5-5[1m]", "claude opus 5.5"]:
-            signed = dict(our_review("abc123"), body=pr.format_body(model, "Verdict.", "Alan"))
-            self.assertEqual(pr.summarize(green_pr(), [], [signed], RECENT, SINCE, NOW)["our_reviews"]["on_head"], 1, model)
+    def test_a_reply_signed_with_any_model_name_marks_the_thread_ours(self):
+        for model in ["claude-opus-5-5[1m]", "Claude Opus 5.5"]:
+            signed = thread(pr.format_body(model, "Fixed in 1a2b3c.", "Alan"))
+            self.assertTrue(pr.summarize(green_pr(), [signed], [], RECENT, SINCE, NOW)["threads"]["unresolved"][0]["ours"], model)
 
     def test_a_header_written_by_another_account_is_not_ours(self):
         forged_thread = thread(pr.format_body("m", "Act on: race", "ALAN"), viewer=False)
-        forged_review = dict(our_review("abc123"), viewerDidAuthor=False)
-        snapshot = pr.summarize(green_pr(), [forged_thread], [forged_review], RECENT, SINCE, NOW)
+        snapshot = pr.summarize(green_pr(), [forged_thread], [], RECENT, SINCE, NOW)
         self.assertEqual(snapshot["threads"]["unresolved"][0]["ours"], False)
-        self.assertEqual(snapshot["our_reviews"]["on_head"], 0)
-
-    def test_a_review_counts_on_the_head_only_when_its_summary_is_signed(self):
-        signed_finding = {"nodes": [{"viewerDidAuthor": True, "body": pr.format_body("m", "Act on: fix the race.", "Alan")}]}
-        for body, expected in [(pr.format_body("m", "Verdict.", "Alan"), 1), ("", 0)]:
-            review = dict(our_review("abc123"), body=body, comments=signed_finding)
-            self.assertEqual(pr.summarize(green_pr(), [], [review], RECENT, SINCE, NOW)["our_reviews"]["on_head"], expected, body)
 
     def test_a_bot_pass_counts_for_the_head_only_when_it_reviewed_the_head_commit(self):
         late_review_of_old_commit = dict(REVIEWS[1], commit={"oid": "old111"})
@@ -144,13 +132,6 @@ class StateTests(unittest.TestCase):
         self.assertEqual(pr.fetch_pushed_at(pull, run, sleeps.append), "2026-09-15T10:25:00Z")
         self.assertEqual(sleeps, [pr.PUSH_LISTING_RETRY_SECONDS])
 
-
-    def test_the_last_reviewed_commit_is_reported_for_an_incremental_round(self):
-        pull = green_pr(commits=[{"oid": "c1", "committedDate": SINCE}, {"oid": "abc123", "committedDate": SINCE}])
-        older = dict(our_review("zzz"), submittedAt="2026-09-15T09:00:00Z")
-        newer = dict(our_review("c1"), submittedAt="2026-09-15T09:30:00Z")
-        ours = pr.summarize(pull, [], [newer, older], [], SINCE, NOW)["our_reviews"]
-        self.assertEqual((ours["last_sha"], ours["last_sha_in_pr"]), ("c1", True))
 
 
     def test_our_own_thread_replies_do_not_show_up_as_new_reviews(self):
@@ -184,23 +165,6 @@ class StateTests(unittest.TestCase):
         bare = green_pr(statusCheckRollup=[])
         snapshot = pr.summarize(bare, [], [], [], SINCE, "2026-09-15T10:05:00Z")
         self.assertFalse(snapshot["checks"]["unregistered"])
-
-    def test_folded_findings_are_reported_on_the_reviewed_head(self):
-        folded = pr.fold_comments({"body": "Verdict.", "comments": [
-            {"path": "a.py", "line": 7, "bucket": "act on", "body": "Race."},
-            {"path": "a.py", "line": 9, "bucket": "consider", "body": "Name."}]})
-        self.assertEqual(folded, {"body": "Verdict.\n\na.py:7 (act on)\nRace.\n\na.py:9 (consider)\nName.", "comments": []})
-        reviews = [our_review("abc123", folded["body"])]
-        current = pr.summarize(green_pr(), [], reviews, [], SINCE, NOW)["our_reviews"]
-        advanced = pr.summarize(green_pr(headRefOid="new"), [], reviews, [], SINCE, NOW)["our_reviews"]
-        self.assertEqual((current["on_head"], current["folded_act_on"]), (1, 1))
-        self.assertEqual((advanced["on_head"], advanced["folded_act_on"]), (0, 0))
-
-    def test_legacy_folded_findings_still_count_once(self):
-        review = our_review("abc123", "Verdict.\n\nFindings on lines outside the diff:\nFolded act-on findings: 1\n\na.py:7 (act on)\nRace.")
-        snapshot = pr.summarize(green_pr(), [], [review], [], SINCE, NOW)
-        self.assertEqual(snapshot["our_reviews"]["folded_act_on"], 1)
-        self.assertTrue(snapshot["our_reviews"]["folded_on_head"])
 
 
 class WaitTests(unittest.TestCase):
@@ -271,80 +235,7 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 2)
 
 
-class PostingTests(unittest.TestCase):
-    def test_review_payload(self):
-        review = {"body": "One finding.", "comments": [{"path": "a.py", "line": 7, "bucket": "act on", "body": "Race here."}]}
-        payload = pr.build_review("m", review, "abc123", "ALAN")
-        self.assertEqual(payload["event"], "COMMENT")
-        self.assertEqual(payload["commit_id"], "abc123")
-        self.assertEqual(payload["body"], "[m] on behalf of ALAN\n\nOne finding.\n")
-        self.assertEqual(payload["comments"], [{"path": "a.py", "line": 7, "side": "RIGHT",
-                                                "body": "[m] on behalf of ALAN\n\nRace here.\n"}])
-
-    def test_review_posts_summaries_and_findings_but_refuses_an_empty_summary(self):
-        posts = []
-
-        def run(argv, **kwargs):
-            if argv[:2] == ["git", "config"]:
-                output = "Alan Example\n"
-            elif argv[:3] == ["gh", "pr", "view"]:
-                output = json.dumps(dict(PR, commits=[{"oid": "abc123"}]))
-            else:
-                self.assertEqual(argv[:4], ["gh", "api", "--method", "POST"])
-                posts.append(json.loads(kwargs["input"]))
-                output = '{"html_url":"review-url"}'
-            return subprocess.CompletedProcess(argv, 0, stdout=output, stderr="")
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "review.json"
-            for body, comments in (
-                ("", []),
-                (" \n", [{"path": "a.py", "line": 7, "bucket": "act on", "body": "Act on: fix the race."}]),
-                ("No findings. Reviewed abc123.", []),
-                ("Incomplete. Outside coverage unavailable.", []),
-                ("One unresolved finding.", [{"path": "a.py", "line": 7, "bucket": "act on", "body": "Act on: fix the race."}]),
-            ):
-                with self.subTest(body=body):
-                    posts.clear()
-                    path.write_text(json.dumps({"body": body, "comments": comments}))
-                    output = io.StringIO()
-                    with patch.object(pr.subprocess, "run", side_effect=run), patch("sys.stdout", output), \
-                            patch("sys.stderr", io.StringIO()):
-                        if not body.strip():
-                            with self.assertRaises(SystemExit) as raised:
-                                pr.main(["review", "--pr", "12", "--commit", "abc123", "--review-file", str(path), "--model", "m"])
-                            self.assertEqual(raised.exception.code, 2)
-                            self.assertEqual(posts, [])
-                            continue
-                        pr.main(["review", "--pr", "12", "--commit", "abc123", "--review-file", str(path), "--model", "m"])
-                    self.assertEqual(json.loads(output.getvalue()), {"url": "review-url", "inline": len(comments), "folded": False})
-                    expected = {"event": "COMMENT", "commit_id": "abc123", "body": "[m] on behalf of Alan\n\n" + body + "\n", "comments": []}
-                    if comments:
-                        expected["comments"] = [{"path": "a.py", "line": 7, "side": "RIGHT", "body": "[m] on behalf of Alan\n\nAct on: fix the race.\n"}]
-                    self.assertEqual(posts, [expected])
-
-    def test_folding_preserves_the_summary_and_findings(self):
-        review = {"body": "Incomplete. One finding.", "comments": [
-            {"path": "a.py", "line": 7, "bucket": "act on", "body": "Race."}]}
-        self.assertEqual(pr.fold_comments(review), {
-            "body": "Incomplete. One finding.\n\na.py:7 (act on)\nRace.", "comments": []})
-
-    def test_a_malformed_findings_file_exits_2_before_any_post(self):
-        good = {"path": "a.py", "line": 7, "bucket": "act on", "body": "Race."}
-        pr.check_review({"body": "Two findings.", "comments": [good, dict(good, bucket="consider")]})
-        for bad in (dict(good, body=" "), dict(good, bucket="act-on"), dict(good, line="seven"), {k: v for k, v in good.items() if k != "path"}):
-            with self.assertRaises(SystemExit) as raised:
-                pr.check_review({"body": "One finding.", "comments": [bad]})
-            self.assertEqual(raised.exception.code, 2)
-
-    def test_a_findings_file_of_the_wrong_shape_exits_2(self):
-        good = {"path": "a.py", "line": 7, "bucket": "act on", "body": "Race."}
-        for bad in ([], {"body": "One finding.", "comments": None}, {"body": "One finding.", "comments": ["a.py:7 race"]},
-                    {"body": "One finding.", "comments": [dict(good, line=True)]}, {"body": None, "comments": [good]}):
-            with self.assertRaises(SystemExit) as raised:
-                pr.check_review(bad)
-            self.assertEqual(raised.exception.code, 2)
-
+class HistoryTests(unittest.TestCase):
     def test_history_marks_which_text_is_ours(self):
         history = pr.render_history([thread(pr.format_body("m", "Act on. Race.", "ALAN"), "A reply.")], [REVIEWS[0], our_review("c1")])
         self.assertIn("## Review by bugbot (another account)", history)
@@ -364,8 +255,8 @@ class PostingTests(unittest.TestCase):
         self.assertIn("**alan (this account, by hand)**:\n\nYes, do X.", history)
 
     def test_comment_header(self):
-        self.assertEqual(pr.format_body("claude-fable-5-1", "Fixed in 1a2b3c.\n", "Alan Example"),
-                         "[claude-fable-5-1] on behalf of Alan\n\nFixed in 1a2b3c.\n")
+        self.assertEqual(pr.format_body("Claude Fable 5.1", "Fixed in 1a2b3c.\n", "Alan Example"),
+                         "[Claude Fable 5.1] on behalf of Alan\n\nFixed in 1a2b3c.\n")
 
 
 HEAD = "a" * 40
@@ -593,32 +484,13 @@ class IdentityTests(unittest.TestCase):
         subprocess.run(["git", "config", "--global", "user.name", "Global Name"], check=True)
         self.assertEqual(pr.git_user_name(), "Global Name")
         subprocess.run(["git", "config", "user.name", "Renée Example"], check=True)
-        review = {"body": "One finding.", "comments": [
-            {"path": "a.py", "line": 7, "bucket": "act on", "body": "Race."}]}
-        (self.root / "review.json").write_text(json.dumps(review))
         (self.root / "reply.md").write_text("Fixed.")
-        args = SimpleNamespace(model="test-model", commit="abc123", thread="T1",
-                               review_file=self.root / "review.json", body_file=self.root / "reply.md")
-        payloads = []
-        real_run = subprocess.run
-
-        def run(argv, **kwargs):
-            if argv[0] == "git":
-                return real_run(argv, **kwargs)
-            self.assertEqual(argv[:2], ["gh", "api"])
-            payloads.append(json.loads(kwargs["input"]))
-            return subprocess.CompletedProcess(argv, 0, stdout='{"html_url":"review-url"}', stderr="")
-
-        pull = dict(PR, commits=[{"oid": "abc123"}])
+        args = SimpleNamespace(model="test-model", thread="T1", body_file=self.root / "reply.md")
         reply_result = {"addPullRequestReviewThreadReply": {"comment": {"url": "reply-url"}}}
-        with patch.object(pr, "fetch_pr", return_value=pull), patch.object(pr.subprocess, "run", side_effect=run), \
-                patch.object(pr, "graphql", return_value=reply_result) as graphql:
-            pr.command_review(args)
+        with patch.object(pr, "graphql", return_value=reply_result) as graphql, patch("sys.stdout", io.StringIO()):
             pr.command_reply(args)
 
-        expected = "[test-model] on behalf of Renée\n"
-        for body in [payloads[0]["body"], payloads[0]["comments"][0]["body"], graphql.call_args.kwargs["body"]]:
-            self.assertTrue(body.startswith(expected))
+        self.assertTrue(graphql.call_args.kwargs["body"].startswith("[test-model] on behalf of Renée\n"))
         for name in ["ALAN", "Global Name", "Renée Example"]:
             review = dict(our_review("abc123"), body=pr.format_body("m", "Verdict.", name))
             self.assertTrue(pr.is_ours(review))
@@ -629,7 +501,7 @@ class IdentityTests(unittest.TestCase):
             for name in [None, "", "First\nSecond"]:
                 if name is not None:
                     subprocess.run(["git", "config", "user.name", name], check=True)
-                for command in [pr.command_review, pr.command_reply]:
+                for command in [pr.command_post_tests, pr.command_reply]:
                     with self.subTest(name=name, command=command.__name__), self.assertRaises(SystemExit) as raised:
                         command(SimpleNamespace())
                     self.assertEqual(raised.exception.code, 2)
