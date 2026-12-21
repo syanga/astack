@@ -520,7 +520,7 @@
     "path": "skills/council",
     "commit": "b4260d887cf22bd26617cdf86847138577d46414",
     "license": "MIT, kept in skills/council/LICENSE",
-    "note": "Default members are the newest Claude, Codex, and Gemini flagships, with Claude and Codex at xhigh, at the user's choice. Outside T3 Code, dispatch follows arena's provider execution because a harness's own subagents cannot reach another provider. The Members and Review headings let hillclimb-council link to them. Upstream's review loop never ends when a delegate keeps requesting out-of-scope work, so declined requests can end it. Keeps the round, no-score, and no-PR reporting rules that upstream b4260d8 cut, because they define the table hillclimb-council extends."
+    "note": "Default members are the newest Claude, Codex, and Gemini flagships, with Claude and Codex at xhigh, at the user's choice. Outside T3 Code, dispatch follows arena's provider execution because a harness's own subagents cannot reach another provider. The Members and Review headings let hillclimb-council link to them. Upstream's review loop never ends when a delegate keeps requesting out-of-scope work, so declined requests can end it. Keeps the round-counting rule that upstream b4260d8 cut, because it defines the table hillclimb-council extends. A non-blocking delegate gets its own checkout, because upstream both forbids edits during review and skips waiting for it."
   },
   "static-ads": {
     "repository": [
@@ -582,14 +582,14 @@
       "pstack/skills/no-prose/SKILL.md": "skills/no-prose/SKILL.md",
       "pstack/skills/poteto-mode/playbooks/eval.md": "skills/no-prose/EVAL.md"
     },
-    "note": "Model-invoked with an explicit-ask trigger, because a run deletes docs and starts paid ablation runs. EVAL.md drops Cursor's agent-transcripts path and model routing, so transcript reads stay within the runs the agent started in any harness."
+    "note": "Model-invoked with an explicit-ask trigger, because a run deletes docs and starts paid ablation runs. Cursor's agent-transcripts path and model routing do not exist in other harnesses."
   },
   "setup-ts-deep-modules": {
     "repository": "https://github.com/mattpocock/skills.git",
     "path": "skills/in-progress/setup-ts-deep-modules",
     "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
     "license": "MIT, copied from repository-root LICENSE to skills/setup-ts-deep-modules/LICENSE-mattpocock",
-    "note": "The codebase-design vocabulary lives in principles/deep-modules.md. The Notes back-reference line avoids a literal dollar-digit, which Claude Code replaces with slash-command arguments. The context-pointer example is described rather than written as a Markdown link, because the installer checks every link target. Steps 1 and 3 no longer say four forbidden rules, because the config has five. agents/openai.yaml drops its implicit-invocation policy."
+    "note": "The codebase-design vocabulary lives in principles/deep-modules.md. Claude Code replaces a dollar-digit in SKILL.md with slash-command arguments, and the installer checks every Markdown link target, so the Notes back-reference line and the context-pointer example are reworded. Upstream's rule count, intra-package rule, and step 4 completion criterion disagreed with the config and the no-umbrella branch."
   },
   "create-formal-verification-skill": {
     "repository": "https://github.com/cursor/plugins.git",
@@ -603,7 +603,7 @@
       "pstack/skills/create-formal-verification-skill/SKILL.md": "skills/create-formal-verification-skill/SKILL.md",
       "pstack/skills/maintain-formal-verification-skill/SKILL.md": "skills/create-formal-verification-skill/references/maintenance.md"
     },
-    "note": "Create and maintain share one entry point, as in create-verification-skill. astack does not install statechart, so TLA+ results are read from TLC's breadth-first shortest counterexample, told in plain words."
+    "note": "Create and maintain share one entry point, as in create-verification-skill. astack does not install statechart, so TLA+ results are read from TLC's shortest counterexample. Upstream's maintenance outcomes required one outcome per check yet allowed updated and bug together."
   },
   "software-factory": {
     "repository": [
@@ -623,20 +623,20 @@
       "skills/in-progress/software-factory/SKILL.md": "skills/software-factory/SKILL.md",
       "pstack/docs/guide/07-overnight.md": "skills/software-factory/SKILL.md"
     },
-    "note": "Adds the stop-the-line and hand-over-evidence rules from the pstack overnight guide under Start slow, worded in the skill's run vocabulary, and links the astack skills that build each brake."
+    "note": "The pstack overnight guide states the stop-the-line and evidence rules that its benny automation pack implements. The pack itself needs Cursor automations and Slack, so only the rules are imported."
   },
   "modernize": {
     "repository": "https://github.com/t3dotgg/tstack.git",
     "path": "skills/modernize",
     "commit": "b4260d887cf22bd26617cdf86847138577d46414",
     "license": "MIT, kept in skills/modernize/LICENSE",
-    "note": "Replaces leaving-pr-comments with posting.md and unslop, because astack does not install it. Installs open-pr's Gitleaks hook before the force-push, as catch-up does."
+    "note": "astack does not install leaving-pr-comments. The Gitleaks hook step matches catch-up's force-push."
   },
   "takeover": {
     "repository": "https://github.com/t3dotgg/tstack.git",
     "path": "skills/takeover",
     "commit": "b4260d887cf22bd26617cdf86847138577d46414",
     "license": "MIT, kept in skills/takeover/LICENSE",
-    "note": "Replaces file-pr, babysit-pr, and leaving-pr-comments with open-pr, ship-pr, posting.md, and unslop, because astack does not install them. Merging the continuation also needs authorization, because ship-pr merges."
+    "note": "astack does not install file-pr, babysit-pr, or leaving-pr-comments. Merging the continuation also needs authorization, because ship-pr merges."
   }
 }

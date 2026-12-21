@@ -34,9 +34,10 @@ exotic edge when the author provides verification proof.
 When a result arrives, check its findings against the code at once and decide
 what to fix while the other delegates run. Edit files only after every delegate
 finishes the round. If the user's instructions mark a delegate as non-blocking,
-do not wait for it; treat a late result as feedback and do not record its
-score. Summarize the useful findings, disagreements, and recommended next
-steps.
+start it on its own checkout, such as `isolation: "worktree"` in T3 Code, and
+leave it out of the round: do not wait for it, treat a late result as feedback,
+and do not record its score. Summarize the useful findings, disagreements, and
+recommended next steps.
 
 Count each full review pass as one round. If you agree with a recommendation,
 make the change, then start a fresh round. Continue until every delegate is

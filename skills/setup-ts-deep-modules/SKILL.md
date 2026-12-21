@@ -25,7 +25,7 @@ The public surface is the package's **root files**, not one designated `index.ts
 Four rules, all `error`:
 
 1. **Entry-point boundary**: code outside a package (app code or another package) may import only that package's entry points (its root files), never anything in its subfolders.
-2. **Intra-package freedom**: a package's own files import each other freely.
+2. **Intra-package freedom**: a package's own files import each other freely, except that only tests may import from `tests/`.
 3. **Tests through the entry points**: files under `<pkg>/tests/` may import any package's entry points and their own `tests/` fixtures, but never any package's subfolder internals (not even their own). Integration tests across packages are fine; deep imports are not.
 4. **No cycles**: no dependency cycles.
 
@@ -61,7 +61,7 @@ Copy [`dependency-cruiser.config.cjs`](./dependency-cruiser.config.cjs) to the r
 - Fold it into the repo's umbrella check command, the one that already runs typecheck (e.g. a `check` / `ci` / `validate` script). Do **not** touch `tsconfig` or add path aliases.
 - If there is no umbrella script, add `lint:boundaries` and tell the user to include it in CI.
 
-**Done when:** `lint:boundaries` exists and runs as part of the same command as typecheck.
+**Done when:** `lint:boundaries` exists and runs as part of the same command as typecheck, or, with no umbrella script, the user knows to add it to CI.
 
 ### 5. Scaffold the example package
 
