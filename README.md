@@ -64,6 +64,14 @@ only the entries it added.
 
 For contribution rules, see [AGENTS.md](AGENTS.md).
 
+### Trust Codex hooks
+
+astack installs Codex hooks from
+[settings/codex-hooks.json](settings/codex-hooks.json) into
+`$CODEX_HOME/hooks.json`. Codex skips a new or changed hook until you trust it.
+After an install that changes the hooks, start Codex, run `/hooks`, and trust
+the astack hooks.
+
 ## Install the optional Claude router
 
 [components/claude-router](components/claude-router/README.md) is an optional

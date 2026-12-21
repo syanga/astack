@@ -178,12 +178,13 @@ class ReminderTests(unittest.TestCase):
 
     def test_every_readme_link_names_a_readme_section(self):
         install_guard_as_earlier_versions_did(self.root, before=0)
-        output = self.pending() + "\n" + self.pending(self.installed_router("systemd"))
+        output = self.pending() + "\n" + self.pending(self.installed_router("systemd")) + "\n" + "\n".join(
+            astack_reminders.pending({"targets": {}}, self.host, codex_hooks_changed=True))
         headings = re.findall(r"^#+ (.+)$", (SOURCE / "README.md").read_text(encoding="utf-8"), re.MULTILINE)
         anchors = {re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-") for heading in headings}
         linked = set(re.findall(r"README\.md#([\w-]+)", output))
 
-        self.assertEqual(len(linked), 2)
+        self.assertEqual(len(linked), 3)
         self.assertLessEqual(linked, anchors)
 
 
@@ -228,6 +229,25 @@ class InterruptedRouterInstallTests(ComponentFixture):
         output = self.run_installer("--target", "claude", env=self.env).stdout
         self.assertIn(SETUP, output)
         self.assertNotIn("--component", output)
+
+
+class CodexHookReminderTests(InstallerFixture):
+    def test_codex_hook_trust_reminder_follows_only_installs_that_change_codex_hooks(self):
+        trust = "TODO Codex hook trust (README.md#trust-codex-hooks)"
+        self.assertNotIn(trust, self.run_installer("--target", "claude").stdout)
+        self.assertIn(trust, self.run_installer("--target", "codex", "--dry-run").stdout)
+        self.assertIn(trust, self.run_installer("--target", "codex").stdout)
+        self.assertNotIn(trust, self.run_installer("--target", "codex").stdout)
+        (self.repo / "settings/codex-hooks.json").write_text(json.dumps(
+            {"hooks": {"Stop": {"$entries": [{"hooks": [{"type": "command", "command": "true"}]}]}}}))
+        self.assertIn(trust, self.run_installer("--target", "codex").stdout)
+        hooks_file = self.home / ".codex/hooks.json"
+        existing = json.loads(hooks_file.read_text())
+        existing["hooks"]["Stop"].insert(0, {"hooks": [{"type": "command", "command": "mine"}]})
+        hooks_file.write_text(json.dumps(existing))
+        (self.repo / "settings/codex-hooks.json").write_text(json.dumps({}))
+        self.assertNotIn(trust, self.run_installer("--target", "codex").stdout)
+        self.assertNotIn(trust, self.run_installer("--target", "codex", command="uninstall").stdout)
 
 
 if __name__ == "__main__":

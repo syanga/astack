@@ -112,10 +112,11 @@ def build_config(root):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         path.chmod(mode)
-    source = manage.destination(harness["settings"], Path.home(), True)
+    settings_spec = next(spec for spec in harness["settings"] if spec["suffix"] == "settings.json")
+    source = manage.destination(settings_spec, Path.home(), True)
     settings = json.loads(source.read_text(encoding="utf-8")) if source.exists() else {}
     copied = {key: settings[key] for key in USER_SETTINGS if key in settings}
-    destination = manage.destination(harness["settings"], root, False)
+    destination = manage.destination(settings_spec, root, False)
     destination.write_text(json.dumps(copied), encoding="utf-8")
     return destination.parent
 

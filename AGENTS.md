@@ -23,10 +23,10 @@ The directly imported orchestration runtime retains Bun/TypeScript, and
 `skills/show-me-your-work/scripts/log.sh` retains Bash. These upstream imports
 are exceptions to the Python script convention. The scripts in
 `skills/run-job/`, `skills/claude-background-jobs/`,
-`skills/codex-background-jobs/`, `skills/claude-restore-skills/`,
-`skills/claude-full-send-guard/`, and `skills/claude-merge-gate/` also run on
-Python 3.9. Agents and Claude Code hooks run them with the system `python3`,
-which is 3.9 on stock macOS. `scripts/jobgate.py` and the vendored
+`skills/codex-background-jobs/`, `skills/restore-skills/`,
+`skills/long-run-guard/`, and `skills/claude-merge-gate/` also run on
+Python 3.9. Agents, Claude Code hooks, and Codex hooks run them with the
+system `python3`, which is 3.9 on stock macOS. `scripts/jobgate.py` and the vendored
 `scripts/_vendor/tomllib` also run on Python 3.9, because repositories' commands
 run jobgate with the `python3` on `PATH`. `scripts/memory_guard.py` also runs
 on Python 3.9, because the README tells users to run it with `python3`.

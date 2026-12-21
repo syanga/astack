@@ -9,7 +9,7 @@ Write the brief in this order:
 1. Begin with `$full-send` and a space. As of T3 Code 0.1.10 and Codex 0.169, this mention invokes the skill in Claude and Codex threads. In a Claude thread, T3 Code runs the last skill mention as that skill's command, with the text after it as arguments.
 2. Quote your question and the user's answer. Give the limits and authorizations from the user's request and answer, such as "no merge", labeled as the user's.
 3. Give your thread ID. Ask for replies through `t3_thread_send`.
-4. Give the task last. After compaction in a Claude thread, claude-restore-skills restores only the first 8,000 characters of the arguments, so steps 2 and 3 come first.
+4. Give the task last. After compaction, restore-skills restores only the first 8,000 characters of the arguments, so steps 2 and 3 come first.
 
 Send each brief to a new thread, or to a thread you launched that has never run full-send or been sent a `$full-send` brief. Start a new thread with `delegate_task` or `t3_thread_launch`. Send to such a thread with `t3_thread_send` in `queue` mode. Codex ignores a skill mention in a message steered into a running turn.
 
@@ -31,4 +31,4 @@ While a thread runs your `$full-send` brief, relay between it and the user:
 - When the user replaces the thread's task with another task, stop the thread instead, following "To stop a thread" in the global instructions. Give the reason "The user ended this task." Send the new task's brief to a new thread.
 - When the thread sends its final report, give the user the report's outcome and what remains.
 
-In everything you write, name the thread's store directory, not its `assumed-decisions.md` path. Otherwise claude-full-send-guard can mistake that store for yours.
+In everything you write, name the thread's store directory, not its `assumed-decisions.md` path. Otherwise long-run-guard can mistake that store for yours.

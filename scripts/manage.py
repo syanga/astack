@@ -138,19 +138,23 @@ def settings_operations(harnesses, selected, state, home, use_env, args):
     operations = []
     for target in selected:
         old = state.get("settings", {}).get(target, {})
-        spec = harnesses[target].get("settings")
+        specs = harnesses[target].get("settings", [])
         desired = {}
-        if args.command == "install" and spec:
-            source = REPO / "settings" / spec["source"]
-            if source.is_symlink():
-                raise ValueError("Settings source symlinks are unsupported: {}".format(source))
-            values = astack_settings.json_loads(source.read_text(encoding="utf-8"))
-            if target == "claude":
-                claude_router.check_harness_settings(values)
-            if list(astack_settings.leaves(values)):
-                desired[str(destination(spec, home, use_env))] = (spec["format"], values)
-            if old and str(destination(spec, home, use_env)) not in old:
+        if args.command == "install":
+            paths = [str(destination(spec, home, use_env)) for spec in specs]
+            if len(paths) != len(set(paths)):
+                raise ValueError("{} settings destinations must be distinct".format(target))
+            if set(old) - set(paths):
                 raise ValueError("{} settings destination changed; uninstall this target before reinstalling".format(target))
+            for spec, path in zip(specs, paths):
+                source = REPO / "settings" / spec["source"]
+                if source.is_symlink():
+                    raise ValueError("Settings source symlinks are unsupported: {}".format(source))
+                values = astack_settings.json_loads(source.read_text(encoding="utf-8"))
+                if target == "claude":
+                    claude_router.check_harness_settings(values)
+                if list(astack_settings.leaves(values)):
+                    desired[path] = (spec["format"], values)
         operations.extend(astack_settings.prepare(target, old, desired, args.force))
     return operations
 
@@ -195,7 +199,7 @@ def deploy(args, harnesses, selected, home, use_env, state_root, state_path, sta
     for target in agents:
         if target not in astack_plugins.CLIS:
             continue
-        spec = harnesses[target]["settings"]
+        spec = harnesses[target]["settings"][0]
         plugin_configs[target] = astack_plugins.ConfigDir(destination(spec, home, use_env).parent, spec["env"], home, use_env)
         astack_plugins.check_config(target, state, plugin_configs[target])
     component = None
@@ -303,6 +307,11 @@ def deploy(args, harnesses, selected, home, use_env, state_root, state_path, sta
     if astack_jobgate.NAME in selected:
         astack_jobgate.update_shell_and_library(args.command, state, home, use_env, jobgate_lib, args.dry_run,
                                                 lambda: files.save_manifest(state_path, state))
+    codex_hooks_changed = any(
+        change.target == "codex" and change.path.name == "hooks.json" and change.rendered is not None
+        and change.owned_keys
+        and change.rendered.encode() != (change.path.read_bytes() if change.path.exists() else b"")
+        for change in settings)
     for change in settings:
         change.apply(state, state_path, backup_root, dry_run=args.dry_run)
     for target in agents:
@@ -322,7 +331,7 @@ def deploy(args, harnesses, selected, home, use_env, state_root, state_path, sta
     print("{} complete for {}.".format("Preview" if args.dry_run else args.command.capitalize(),
                                        ", ".join(selected + (args.component or []))))
     if args.command == "install":
-        for line in astack_reminders.pending(state):
+        for line in astack_reminders.pending(state, codex_hooks_changed=codex_hooks_changed):
             print(line)
 
 

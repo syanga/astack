@@ -141,7 +141,7 @@ class InstallerLifecycleTests(InstallerFixture):
         self.run_with_config(module, env, "install", "--target", "all")
         expected = [
             custom / "claude/CLAUDE.md", custom / "claude/skills/test-skill/SKILL.md",
-            custom / "codex/AGENTS.md", self.home / ".agents/skills/test-skill/SKILL.md",
+            custom / "codex/AGENTS.md", custom / "codex/hooks.json", self.home / ".agents/skills/test-skill/SKILL.md",
             self.home / ".gemini/config/GEMINI.md", self.home / ".gemini/config/skills/test-skill/SKILL.md",
         ]
         self.assertTrue(all(path.is_file() for path in expected))
@@ -240,6 +240,23 @@ class InstallerLifecycleTests(InstallerFixture):
         self.assertTrue(settings.exists())
         self.run_with_config(module, env, "install", "--target", "claude")
         self.assertTrue((replacement / "CLAUDE.md").exists())
+
+    def test_changed_codex_home_moves_both_settings_files_only_through_uninstall(self):
+        (self.repo / "settings/codex.json").write_text('{"model_reasoning_effort": "high"}')
+        module = self.manager()
+        original, replacement = self.root / "original codex", self.root / "replacement codex"
+        env = {"CODEX_HOME": str(original)}
+        self.run_with_config(module, env, "install", "--target", "codex")
+        installed = [original / "config.toml", original / "hooks.json"]
+        self.assertTrue(all(path.exists() for path in installed))
+        env["CODEX_HOME"] = str(replacement)
+        with self.assertRaisesRegex(ValueError, "settings destination changed"):
+            self.run_with_config(module, env, "install", "--target", "codex")
+        self.assertFalse(replacement.exists())
+        self.run_with_config(module, env, "uninstall", "--target", "codex")
+        self.assertFalse(any(path.exists() for path in installed))
+        self.run_with_config(module, env, "install", "--target", "codex")
+        self.assertTrue((replacement / "hooks.json").exists())
 
     def test_invalid_state_does_not_change_installed_files(self):
         self.run_installer()

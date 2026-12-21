@@ -16,9 +16,9 @@ from typing import Literal, NamedTuple
 
 
 # Claude Code saves hook context over 10,000 characters to a file and shows the
-# model a 2 KB preview, and agents do not reliably read the file. So
-# settings/claude.json registers this hook once per part, and each part fits in
-# PART_BYTES.
+# model a 2 KB preview, and agents do not reliably read the file. Codex does the
+# same past about 2,500 tokens. So the settings register this hook once per
+# part, and each part fits in PART_BYTES.
 PARTS = 8
 PART_BYTES = 9000
 ARGS_LIMIT = 8000
@@ -38,6 +38,9 @@ PLACEHOLDER = re.compile(r'\$ARGUMENTS(?!\[\d+\])')
 ARGUMENTS_LINE = '\n\n\nARGUMENTS: '
 SKILL_OPEN = '<skill name="{}">'
 FRONTMATTER = re.compile(r'\A---\n.*?\n---\n', re.S)
+# Codex adds the text of each skill the user names with $name as a user message.
+CODEX_SKILL = re.compile(r'<skill>\n<name>([^<\n]+)</name>\n<path>([^<\n]+)</path>\n(.*?)(?:\n</skill>)?\s*\Z', re.S)
+CODEX_MARKER = b'<skill>\\n<name>'
 Source = Literal['resume', 'compact']
 
 
@@ -52,6 +55,7 @@ class Invocation(NamedTuple):
     args: str
     base: str
     text: str
+    sigil: str = '/'
 
     @property
     def skill_file(self) -> Path:
@@ -307,13 +311,13 @@ def skill_block(invocation: Invocation) -> str:
 
 
 def message(restored: list[Invocation], left_out: list[Invocation]) -> str:
-    named = ', '.join('`/{}`'.format(' '.join(filter(None, (item.name, ' '.join(item.args.split())[:HEADER_ARGS_LIMIT]))))
-                      for item in left_out + restored)
+    named = ', '.join('`{}{}`'.format(item.sigil, ' '.join(filter(None, (
+        item.name, ' '.join(item.args.split())[:HEADER_ARGS_LIMIT])))) for item in left_out + restored)
     lines = ['Earlier history of this session is no longer in context. Before it dropped out, the user invoked '
              'these skills, in this order: {}. The text of each {}follows. Continue each unfinished task from '
              'where its work stands, and skip steps already done.'.format(named, 'that fit ' if left_out else '')]
     for item in left_out:
-        lines.append('`/{}` did not fit. Read {} if its task is unfinished.'.format(item.name, item.skill_file)
+        lines.append('`{}{}` did not fit. Read {} if its task is unfinished.'.format(item.sigil, item.name, item.skill_file)
                      + ('\nARGUMENTS: ' + item.args[:LISTED_ARGS_LIMIT] if item.args else ''))
     lines += [skill_block(item) for item in restored]
     return '\n\n'.join(lines)
@@ -338,8 +342,67 @@ def split(text: str) -> list[str]:
     return parts
 
 
-def restoration(entries: list[dict], source: Source) -> list[str]:
-    restored, left_out = missing(entries, source), []
+def message_texts(item: dict) -> list[str]:
+    content = item.get('content') if item.get('type') == 'message' else None
+    return [block['text'] for block in content if isinstance(block, dict) and isinstance(block.get('text'), str)] \
+        if isinstance(content, list) else []
+
+
+def codex_missing(path: str, source: Source) -> list[Invocation]:
+    """Codex keeps every rollout line. A compacted line's replacement_history is the
+    context that replaced everything before it, and it never keeps a skill's text.
+    The compact hook may run before Codex writes that line, so on compact nothing
+    in the rollout is still in context."""
+    with open(path, 'rb') as handle:
+        data = handle.read()
+    if CODEX_MARKER not in data:
+        return []
+    items, context = [], []
+    for line in data.split(b'\n'):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        payload = record.get('payload') if isinstance(record, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        if record.get('type') == 'compacted':
+            history = payload.get('replacement_history')
+            context = [item for item in history if isinstance(item, dict)] if isinstance(history, list) else []
+        elif record.get('type') == 'response_item':
+            items.append(payload)
+            context.append(payload)
+    in_context = {id(item) for item in context} if source != 'compact' else set()
+    earlier_output = without_line_breaks(''.join(
+        text for item in context for text in message_texts(item))) if source != 'compact' else ''
+    latest, prompt = {}, ''
+    for item in items:
+        if item.get('type') != 'message' or item.get('role') != 'user':
+            continue
+        text = '\n'.join(message_texts(item))
+        found = CODEX_SKILL.match(text)
+        if found is None:
+            prompt = text
+            continue
+        name, skill_file, body = found.group(1), Path(found.group(2)), found.group(3)
+        args = prompt.strip() if '$' + name in prompt else ''
+        recorded = FRONTMATTER.sub('', body.strip() + '\n', count=1).strip()
+        base = str(skill_file.parent)
+        invocation = Invocation(str(id(item)), name, args, base, BASE + base + '\n\n' + recorded, '$')
+        invocation = invocation._replace(text=BASE + base + '\n\n' + expand(recorded, invocation))
+        latest.pop(name, None)
+        latest[name] = (item, invocation)
+    return [invocation for item, invocation in latest.values()
+            if id(item) not in in_context and not delivered(invocation, earlier_output)]
+
+
+def is_codex(path: str) -> bool:
+    with open(path, 'rb') as handle:
+        return b'"session_meta"' in handle.readline()
+
+
+def restoration(restored: list[Invocation]) -> list[str]:
+    left_out = []
     while len(restored) > 1 and len(split(message(restored, left_out))) > PARTS:
         left_out.append(restored.pop(0))
     if not restored:
@@ -357,7 +420,7 @@ class PartOrder:
     the processes exit. All parts of one run receive the same event."""
 
     def __init__(self, raw: bytes, part: int):
-        self.folder = Path(tempfile.gettempdir()) / 'claude-restore-skills-{}'.format(os.getuid())
+        self.folder = Path(tempfile.gettempdir()) / 'restore-skills-{}'.format(os.getuid())
         self.prefix = hashlib.sha256(raw).hexdigest()[:16]
         self.part = part
         try:
@@ -421,11 +484,13 @@ def main():
     part = int(sys.argv[1])
     raw = sys.stdin.buffer.read()
     event = json.loads(raw)
-    if event.get('source') not in ('resume', 'compact'):
+    path = event.get('transcript_path')
+    if event.get('source') not in ('resume', 'compact') or not isinstance(path, str):
         return
     order = PartOrder(raw, part)
     try:
-        parts = restoration(read_entries(event['transcript_path']), event['source'])
+        found = codex_missing(path, event['source']) if is_codex(path) else missing(read_entries(path), event['source'])
+        parts = restoration(found)
     except BaseException:
         order.finish(last=True)
         raise

@@ -12,6 +12,7 @@ import memory_guard
 INSTALLER = Path(__file__).resolve().parent.parent / "install.sh"
 GUARD_README = "README.md#remove-the-memory-guard"
 ROUTER_README = "README.md#install-the-optional-claude-router"
+CODEX_HOOKS_README = "README.md#trust-codex-hooks"
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,11 @@ def best_effort(step: Callable[[], list[str]]) -> list[str]:
         return []
 
 
-def pending(state: dict, host: Host | None = None) -> list[str]:
+def codex_hooks_step(changed: bool) -> list[str]:
+    return todo("Codex hook trust", CODEX_HOOKS_README, "/hooks (in Codex)") if changed else []
+
+
+def pending(state: dict, host: Host | None = None, codex_hooks_changed: bool = False) -> list[str]:
     machine = host or real_host()
-    return best_effort(lambda: guard_step(machine)) + best_effort(lambda: router_steps(state, machine))
+    return (codex_hooks_step(codex_hooks_changed) + best_effort(lambda: guard_step(machine))
+            + best_effort(lambda: router_steps(state, machine)))
