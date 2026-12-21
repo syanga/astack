@@ -52,7 +52,9 @@
     "license": "MIT, kept in skills/review-pr/LICENSE-tstack and LICENSE-mattpocock",
     "note": "The sol-loop review loop replaces the Standards, Spec, and outside Correctness axes, because three reviewers per pass cost more than they found. Keeps report-only and fix-and-review modes, spec and standards inputs in the brief, and the screenshot comparison for visual changes, because code-only reviewers passed off-brand pages. The reviewer is any outside provider, with a disclosed native fallback, instead of sol-loop's fixed GPT model. The shortstat circuit breaker uses a fixed threshold so the stop is checkable. Matt 793bb19 reviews uncommitted work and 665a2d0 drops the report word cap. The pass limit stays because a run that keeps finding problems may need a new direction; on a PR it leaves a verdict line or a pass-limit alert in place of a signed review.",
     "files": {
-      "SKILL.md": "skills/review-pr/SKILL.md"
+      "skills/sol-loop/SKILL.md": "skills/review-pr/SKILL.md",
+      "skills/engineering/code-review/SKILL.md": "skills/review-pr/SKILL.md",
+      "skills/engineering/code-review/agents/openai.yaml": "skills/review-pr/agents/openai.yaml"
     }
   },
   "technical-writing": {

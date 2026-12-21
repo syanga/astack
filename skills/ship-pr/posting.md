@@ -31,4 +31,4 @@ When a review-pr run stops at its pass limit on a PR, put this alert at the top 
 
 Post the run's report as a PR comment with the attribution above, and add `> Review: <comment url>` after the alert's text. If posting fails, omit that line. When a later run stops at its pass limit, replace the alert.
 
-A later run covers the stopped run when its diff includes everything the stopped run reviewed. A run against the PR's target branch covers it. Keep the alert until a later review-pr run converges, covers the stopped run, and meets the coverage rule for a verdict line above. Then read the PR description with `gh pr view <n> --json body` and replace the alert with that run's verdict line.
+A later run covers the stopped run when its diff includes everything the stopped run reviewed. A run against the PR's target branch covers it. Keep the alert until a later review-pr run converges, covers the stopped run, and meets the coverage rule for a verdict line above. Then read the PR description with `gh pr view <n> --json body`, remove the alert from the top, and write or replace the verdict line above the model attribution as [Review results](#review-results) describes.

@@ -22,7 +22,7 @@ Use **report-only** for standalone review requests. Use **fix-and-review** when 
 
 ## 2. Reviewer
 
-Use one reviewer at a time, from a provider different from the current host: Codex when you run in Claude, Claude when you run in Codex, and Claude or Codex when you run in Antigravity. [Provider execution](../arena/PROVIDERS.md) covers host identity, model choice, and captured output. The reviewer must not edit files or start subagents.
+Use one reviewer at a time, from a provider different from the current host: Codex when you run in Claude, Claude when you run in Codex, Claude or Codex when you run in Antigravity, or Antigravity from Claude or Codex when requested or when the preferred provider is unavailable. [Provider execution](../arena/PROVIDERS.md) covers host identity, model choice, and captured output. The reviewer must not edit files or start subagents.
 
 In T3 Code, start the reviewer with `delegate_task`, role `review`, on that provider. Elsewhere, run `codex exec --help`, `claude --help`, or `agy --help` as the help check, save the brief to a file, and run the matching command from the repository with a nine-minute timeout. On a host with shell sandboxing, request approval to run it outside the sandbox.
 
@@ -50,12 +50,12 @@ The outside reviewer is unavailable when the user disabled it, the host's identi
 
 ## 3. Brief
 
-Send this brief in the first pass. Embed the diff text for a CLI reviewer.
+Send this brief in the first pass. For a CLI reviewer, embed the diff text and list or embed any untracked files in the change.
 
 ```text
 Review only. Do not edit, commit, push, comment on PRs, or start subagents.
 Repo: <absolute path>
-Base: <sha>. The change is `git diff <base>` plus untracked files in `git status --short`.
+Base: <sha>. The change is `git diff <base>` plus these untracked files: <paths or "none">.
 Intent: <one or two sentences from the requirements>
 Spec: <path or fetched text, or "none">
 Standards: <standards files>
@@ -90,11 +90,11 @@ After the fixes, rerun the affected checks and measure the size again the same w
 
 Each reviewer response is one pass. Run another pass only while a `blocker` or `should` finding is open, or when behavior code changed after the last review. Skip it when the last pass found only nits, or when your edits since then only touch docs, comments, formatting, or redundant tests.
 
-Send a fresh reviewer, or follow up the same one, with the original brief, each fix or dispute with its evidence, and the diff since the last pass. Ask it to check only the open findings and the changed code, and to mark each earlier ID `resolved` or `still open: <reason>`. Reopen a declined finding only on new evidence.
+Send a fresh reviewer, or follow up the same one, with the original brief, each fix or dispute with its evidence, and the diff (plus any new untracked files) since the last pass. Ask it to check only the open findings and the changed code, and to mark each earlier ID `resolved` or `still open: <reason>`. Reopen a declined finding only on new evidence.
 
 ## 6. Finish
 
-The run **converges** when a pass reviewed the current behavior, no `blocker` or `should` finding is open, and required checks pass. A fix that changes behavior after the last allowed pass leaves the run unconverged. When the last allowed pass does not converge, the run **stops at its pass limit**. That is not approval. Assess the direction: whether the open findings share a cause, whether fixes reopened earlier findings, and whether the direction misses a requirement. Recommend keeping the direction with the repairs it still needs, or a new direction that you name. Then ask the user how to proceed, and start a new run only as they direct.
+In report-only mode, finish with the report below without a direction assessment or PR edits. In fix-and-review mode, the run **converges** when a pass reviewed the current behavior, no `blocker` or `should` finding is open, and required checks pass. A fix that changes behavior after the last allowed pass leaves the run unconverged. When the last allowed pass does not converge, the run **stops at its pass limit**. That is not approval. Assess the direction: whether the open findings share a cause, whether fixes reopened earlier findings, and whether the direction misses a requirement. Recommend keeping the direction with the repairs it still needs, or a new direction that you name. Then ask the user how to proceed, and start a new run only as they direct.
 
 In fix-and-review mode on an existing PR, [finalize the PR](../ship-pr/pr-work.md#finalize-reviewed-prs), including committing and pushing verified repairs. A fix made while finalizing, such as a CI fix, needs another pass when it changes behavior. Then add the verdict line or the pass-limit alert that [posting.md](../ship-pr/posting.md) describes, unless the user limited publication. Without a PR, return the reviewed changes to the caller's delivery workflow.
 
