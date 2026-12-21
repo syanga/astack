@@ -520,7 +520,7 @@
     "path": "skills/council",
     "commit": "b4260d887cf22bd26617cdf86847138577d46414",
     "license": "MIT, kept in skills/council/LICENSE",
-    "note": "Default members are the newest Claude, Codex, and Gemini flagships, with Claude and Codex at xhigh, at the user's choice. Outside T3 Code, dispatch follows arena's provider execution because a harness's own subagents cannot reach another provider. The Members and Review headings let hillclimb-council link to them. Upstream's review loop never ends when a delegate keeps requesting out-of-scope work, so declined requests can end it. Keeps the round-counting rule that upstream b4260d8 cut, because it defines the table hillclimb-council extends. A non-blocking delegate gets its own checkout, because upstream both forbids edits during review and skips waiting for it."
+    "note": "Default members are the newest Claude, Codex, and Gemini flagships, with Claude and Codex at xhigh, at the user's choice. Outside T3 Code, dispatch follows arena's provider execution because a harness's own subagents cannot reach another provider. The Members and Review headings let hillclimb-council link to them. Upstream's review loop never ends when a delegate keeps requesting out-of-scope work, so declined requests can end it. Keeps the round-counting rule that upstream b4260d8 cut, because it defines the table hillclimb-council extends. A non-blocking delegate gets its own checkout, because upstream 11e37a7 both forbids edits while a delegate reviews the checkout and skips waiting for a non-blocking one."
   },
   "static-ads": {
     "repository": [
@@ -589,7 +589,7 @@
     "path": "skills/in-progress/setup-ts-deep-modules",
     "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
     "license": "MIT, copied from repository-root LICENSE to skills/setup-ts-deep-modules/LICENSE-mattpocock",
-    "note": "The codebase-design vocabulary lives in principles/deep-modules.md. Claude Code replaces a dollar-digit in SKILL.md with slash-command arguments, and the installer checks every Markdown link target, so the Notes back-reference line and the context-pointer example are reworded. Upstream's rule count, intra-package rule, and step 4 completion criterion disagreed with the config and the no-umbrella branch."
+    "note": "The codebase-design vocabulary lives in principles/deep-modules.md. Claude Code replaces a dollar-digit in SKILL.md with slash-command arguments, and the installer checks every Markdown link target, so the Notes back-reference line and the context-pointer example are reworded. Upstream's rule list, existing-config branch, cruise root, README layout, and step 4 completion criterion disagreed with the config or with step 1's choices."
   },
   "create-formal-verification-skill": {
     "repository": "https://github.com/cursor/plugins.git",

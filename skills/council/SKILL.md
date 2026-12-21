@@ -45,9 +45,10 @@ satisfied, or you decline each remaining request as out of scope or mistaken.
 Report each declined request with your reason.
 
 Keep scope limited. Once real bugs are fixed, add no tests or helpers just to
-satisfy optional nits or raise a score. After each round's fixes, rerun checks
-and `git diff --shortstat <base>`. If review changes grew the diff
-meaningfully, stop and check with the user before doing more.
+satisfy optional nits or raise a score. Before the first round, record
+`git diff --shortstat <base>` and the untracked files in `git status --short`.
+After each round's fixes, rerun checks and both commands. If review changes
+grew the diff meaningfully, stop and check with the user before doing more.
 
 If the work ends in a pull request, put the results in the PR description,
 before the model and harness line at the end. If the PR is open, edit the
