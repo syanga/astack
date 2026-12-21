@@ -140,7 +140,7 @@ def apply_changes(state: dict, args):
             existing['state'] = unit['state']
 
 
-def command_init(args) -> dict:
+def command_init(args) -> tuple[Path, dict]:
     store = Path(args.store).expanduser().resolve()
     path = store / STATE_FILE
     if path.exists() and not args.force:
@@ -153,22 +153,21 @@ def command_init(args) -> dict:
     args.status = args.status or 'active'
     apply_changes(state, args)
     atomic_write_json(path, validate(state))
-    return state
+    return path, state
 
 
-def command_update(args) -> dict:
+def command_update(args) -> tuple[Path, dict]:
     path = resolve(args)
     state = read_state(path)
     apply_changes(state, args)
     state['updated_at'] = now()
     atomic_write_json(path, validate(state))
-    return state
+    return path, state
 
 
-def command_finish(args) -> dict:
+def command_finish(args) -> tuple[Path, dict]:
     args.status = 'done'
-    state = command_update(args)
-    return state
+    return command_update(args)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -234,11 +233,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'status':
             print(json.dumps(read_state(resolve(args)), indent=2))
             return 0
-        state = {'init': command_init, 'update': command_update, 'finish': command_finish}[args.command](args)
+        path, state = {'init': command_init, 'update': command_update, 'finish': command_finish}[args.command](args)
     except (RunStateError, OSError) as error:
         print('run_state.py: {}'.format(error), file=sys.stderr)
         return 1
-    path = Path(state['store_dir']) / STATE_FILE
     session_id = args.session_id or session_from_environment()
     if state['status'] == 'done':
         if session_id:

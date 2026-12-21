@@ -241,6 +241,12 @@ class CodexHookReminderTests(InstallerFixture):
         (self.repo / "settings/codex-hooks.json").write_text(json.dumps(
             {"hooks": {"Stop": {"$entries": [{"hooks": [{"type": "command", "command": "true"}]}]}}}))
         self.assertIn(trust, self.run_installer("--target", "codex").stdout)
+        hooks_file = self.home / ".codex/hooks.json"
+        existing = json.loads(hooks_file.read_text())
+        existing["hooks"]["Stop"].insert(0, {"hooks": [{"type": "command", "command": "mine"}]})
+        hooks_file.write_text(json.dumps(existing))
+        (self.repo / "settings/codex-hooks.json").write_text(json.dumps({}))
+        self.assertNotIn(trust, self.run_installer("--target", "codex").stdout)
         self.assertNotIn(trust, self.run_installer("--target", "codex", command="uninstall").stdout)
 
 

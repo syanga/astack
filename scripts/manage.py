@@ -309,6 +309,7 @@ def deploy(args, harnesses, selected, home, use_env, state_root, state_path, sta
                                                 lambda: files.save_manifest(state_path, state))
     codex_hooks_changed = any(
         change.target == "codex" and change.path.name == "hooks.json" and change.rendered is not None
+        and change.owned_keys
         and change.rendered.encode() != (change.path.read_bytes() if change.path.exists() else b"")
         for change in settings)
     for change in settings:

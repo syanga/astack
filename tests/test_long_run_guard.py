@@ -304,6 +304,21 @@ class RunStateGuardTests(unittest.TestCase):
         self.assertIsNone(self.stop())
         self.run_state('status', session='codex-thread', variable='CODEX_THREAD_ID')
 
+    def test_explicit_state_path_registers_and_clears_that_exact_file(self):
+        state = self.init('run', 'hillclimb', '--predicate', 'p', session='origin')
+        moved = self.root / 'elsewhere/custom-state.json'
+        moved.parent.mkdir(parents=True)
+        shutil.copy2(state, moved)
+        updated = self.run_state('update', '--state', str(moved), '--next-iteration', session='moved-session')
+        self.assertIn(str(moved.resolve()), updated.stdout)
+        pointer = self.home / '.cache/astack/active-runs/moved-session.json'
+        self.assertEqual(json.loads(pointer.read_text())['state'], str(moved.resolve()))
+        self.assertIn(str(moved.resolve()), self.stop('codex', session='moved-session'))
+        self.run_state('finish', '--state', str(moved), session='moved-session')
+        self.assertFalse(pointer.exists())
+        self.assertEqual(json.loads(moved.read_text())['status'], 'done')
+        self.assertEqual(json.loads(state.read_text())['status'], 'active')
+
     def test_cache_directory_override_holds_the_registration(self):
         cache = self.root / 'cache dir'
         self.env['ASTACK_CACHE_DIR'] = str(cache)
