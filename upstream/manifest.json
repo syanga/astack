@@ -518,9 +518,9 @@
   "council": {
     "repository": "https://github.com/t3dotgg/tstack.git",
     "path": "skills/council",
-    "commit": "1085050f3baed1ac724caa4a8166145fb2ac88af",
+    "commit": "b4260d887cf22bd26617cdf86847138577d46414",
     "license": "MIT, kept in skills/council/LICENSE",
-    "note": "Default members are Claude Opus 5.5 and GPT-6.1 Sol at xhigh, at the user's choice, because the user's providers are Claude and Codex. Outside T3 Code, dispatch follows arena's provider execution because a harness's own subagents cannot reach another provider. The Members and Review headings let hillclimb-council link to them. Upstream's review loop never ends when a delegate keeps requesting out-of-scope work, so declined requests can end it."
+    "note": "Default members are the newest Claude, Codex, and Gemini flagships, with Claude and Codex at xhigh, at the user's choice. Outside T3 Code, dispatch follows arena's provider execution because a harness's own subagents cannot reach another provider. The Members and Review headings let hillclimb-council link to them. Upstream's review loop never ends when a delegate keeps requesting out-of-scope work, so declined requests can end it. Keeps the round, no-score, and no-PR reporting rules that upstream b4260d8 cut, because they define the table hillclimb-council extends."
   },
   "static-ads": {
     "repository": [
@@ -569,5 +569,74 @@
     "commit": "2b470e969b7a34a56a1c602d30539fcecba0efa5",
     "license": "MIT, kept in skills/catch-up/LICENSE",
     "note": "Kept model-invoked with upstream's pre-authorization, at the user's choice. Replaces leaving-pr-comments with astack's posting.md attribution and unslop, because astack does not install leaving-pr-comments. Delegates Drop cleanup and settlement to worktree-cleanup so worktree retirement, program stores, previews, and holds follow one path. Keeps catch-up checks local instead of posting reviews or test results, so a quick triage does not publish unrequested GitHub records."
+  },
+  "no-prose": {
+    "repository": "https://github.com/cursor/plugins.git",
+    "path": [
+      "pstack/skills/no-prose/SKILL.md",
+      "pstack/skills/poteto-mode/playbooks/eval.md"
+    ],
+    "commit": "6e5454d3122958dd6a90e7299668a37cf2440ec3",
+    "license": "MIT, copied from pstack/LICENSE to skills/no-prose/LICENSE-pstack",
+    "files": {
+      "pstack/skills/no-prose/SKILL.md": "skills/no-prose/SKILL.md",
+      "pstack/skills/poteto-mode/playbooks/eval.md": "skills/no-prose/EVAL.md"
+    },
+    "note": "Model-invoked with an explicit-ask trigger, because a run deletes docs and starts paid ablation runs. EVAL.md drops Cursor's agent-transcripts path and model routing, so transcript reads stay within the runs the agent started in any harness."
+  },
+  "setup-ts-deep-modules": {
+    "repository": "https://github.com/mattpocock/skills.git",
+    "path": "skills/in-progress/setup-ts-deep-modules",
+    "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
+    "license": "MIT, copied from repository-root LICENSE to skills/setup-ts-deep-modules/LICENSE-mattpocock",
+    "note": "The codebase-design vocabulary lives in principles/deep-modules.md. The Notes back-reference line avoids a literal dollar-digit, which Claude Code replaces with slash-command arguments. The context-pointer example is described rather than written as a Markdown link, because the installer checks every link target. Steps 1 and 3 no longer say four forbidden rules, because the config has five. agents/openai.yaml drops its implicit-invocation policy."
+  },
+  "create-formal-verification-skill": {
+    "repository": "https://github.com/cursor/plugins.git",
+    "path": [
+      "pstack/skills/create-formal-verification-skill",
+      "pstack/skills/maintain-formal-verification-skill"
+    ],
+    "commit": "6e5454d3122958dd6a90e7299668a37cf2440ec3",
+    "license": "MIT, copied from pstack/LICENSE to skills/create-formal-verification-skill/LICENSE-pstack",
+    "files": {
+      "pstack/skills/create-formal-verification-skill/SKILL.md": "skills/create-formal-verification-skill/SKILL.md",
+      "pstack/skills/maintain-formal-verification-skill/SKILL.md": "skills/create-formal-verification-skill/references/maintenance.md"
+    },
+    "note": "Create and maintain share one entry point, as in create-verification-skill. astack does not install statechart, so TLA+ results are read from TLC's breadth-first shortest counterexample, told in plain words."
+  },
+  "software-factory": {
+    "repository": [
+      "https://github.com/mattpocock/skills.git",
+      "https://github.com/cursor/plugins.git"
+    ],
+    "path": [
+      "skills/in-progress/software-factory",
+      "pstack/docs/guide/07-overnight.md"
+    ],
+    "commit": [
+      "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
+      "6e5454d3122958dd6a90e7299668a37cf2440ec3"
+    ],
+    "license": "MIT, copied from the mattpocock/skills root LICENSE to skills/software-factory/LICENSE-mattpocock and from pstack/LICENSE to skills/software-factory/LICENSE-pstack",
+    "files": {
+      "skills/in-progress/software-factory/SKILL.md": "skills/software-factory/SKILL.md",
+      "pstack/docs/guide/07-overnight.md": "skills/software-factory/SKILL.md"
+    },
+    "note": "Adds the stop-the-line and hand-over-evidence rules from the pstack overnight guide under Start slow, worded in the skill's run vocabulary, and links the astack skills that build each brake."
+  },
+  "modernize": {
+    "repository": "https://github.com/t3dotgg/tstack.git",
+    "path": "skills/modernize",
+    "commit": "b4260d887cf22bd26617cdf86847138577d46414",
+    "license": "MIT, kept in skills/modernize/LICENSE",
+    "note": "Replaces leaving-pr-comments with posting.md and unslop, because astack does not install it. Installs open-pr's Gitleaks hook before the force-push, as catch-up does."
+  },
+  "takeover": {
+    "repository": "https://github.com/t3dotgg/tstack.git",
+    "path": "skills/takeover",
+    "commit": "b4260d887cf22bd26617cdf86847138577d46414",
+    "license": "MIT, kept in skills/takeover/LICENSE",
+    "note": "Replaces file-pr, babysit-pr, and leaving-pr-comments with open-pr, ship-pr, posting.md, and unslop, because astack does not install them. Merging the continuation also needs authorization, because ship-pr merges."
   }
 }
