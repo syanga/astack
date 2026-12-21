@@ -6,6 +6,7 @@ import mmap
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 from typing import NamedTuple
 
@@ -193,23 +194,18 @@ def mentions_any(path: Path, markers: tuple[bytes, ...]) -> bool:
             return False
 
 
-def pointed_run(session_id) -> tuple[Path, dict] | None:
+def pointed_path(session_id) -> Path | None:
     if not isinstance(session_id, str) or not session_id:
         return None
     try:
-        path = Path(json.loads(run_state.pointer_path(session_id).read_text(encoding='utf-8'))['state'])
-        return path, run_state.read_state(path)
+        return Path(json.loads(run_state.pointer_path(session_id).read_text(encoding='utf-8'))['state'])
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def mentioned_run(history: list[Entry]) -> tuple[Path, dict] | None:
-    for path in reversed([Path(found) for entry in history for found in entry.run_states]):
-        try:
-            return path, run_state.read_state(path)
-        except run_state.RunStateError:
-            continue
-    return None
+def latest_mentioned_path(history: list[Entry]) -> Path | None:
+    paths = [Path(found) for entry in history for found in entry.run_states]
+    return paths[-1] if paths else None
 
 
 def run_block_message(path: Path, state: dict, unfinished: list[dict]) -> str:
@@ -217,21 +213,29 @@ def run_block_message(path: Path, state: dict, unfinished: list[dict]) -> str:
     if len(unfinished) > LISTED_UNITS:
         listed += ', and {} more'.format(len(unfinished) - LISTED_UNITS)
     budget = state['budget']
+    budget_spent = budget is not None and state['iteration'] >= budget
     progress = 'Iteration {}{}.'.format(state['iteration'], '' if budget is None else ' of a budget of {}'.format(budget))
-    if budget is not None and state['iteration'] >= budget:
-        progress += ' The budget is spent: report the result, then finish the run or pause it.'
-    update = 'python3 {} update --state {}'.format(RUN_STATE, path)
+    quoted_script = shlex.quote(str(RUN_STATE))
+    quoted_path = shlex.quote(str(path))
+    update = 'python3 {} update --state {}'.format(quoted_script, quoted_path)
+    action = (
+        'The budget is spent: before you end the turn, report the result, then finish or pause the run instead of '
+        'starting another iteration.'
+        if budget_spent else
+        'Before you end the turn, continue the run: dispatch ready work, start the next iteration, or take the next '
+        'step toward the predicate.'
+    )
     return (
         'This session runs a {mode} run, and its state is active. The state file is {path}. Predicate: {predicate}. '
-        '{progress} PR: {pr}. Merging is {merge}. Unfinished units: {units}. Before you end the turn, continue the '
-        'run: dispatch ready work, start the next iteration, or take the next step toward the predicate. If a worker, '
+        '{progress} PR: {pr}. Merging is {merge}. Unfinished units: {units}. {action} If a worker, '
         'delegate, background job, or another thread will wake this session, record it with `{update} --unit '
         '<id>=running`, then end the turn. If the run waits on a decision from the user, run `{update} --status '
         'waiting_gate`. If the user asked to pause, run `{update} --status paused`. When the predicate holds, run '
-        '`python3 {script} finish --state {path}`.'
+        '`python3 {script} finish --state {quoted_path}`.'
     ).format(mode=state['mode'], path=path, predicate=state['predicate'] or 'none recorded', progress=progress,
              pr=state['pr'] or 'none recorded', merge='authorized' if state['merge_authorized'] else 'not authorized',
-             units=listed or 'none recorded', update=update, script=RUN_STATE)
+             units=listed or 'none recorded', action=action, update=update, script=quoted_script,
+             quoted_path=quoted_path)
 
 
 def run_block_reason(path: Path, state: dict) -> str | None:
@@ -243,9 +247,12 @@ def run_block_reason(path: Path, state: dict) -> str | None:
 def block_reason(event: dict) -> str | None:
     if event.get('stop_hook_active') or event.get('background_tasks') or event.get('session_crons'):
         return None
-    run = pointed_run(event.get('session_id'))
-    if run is not None:
-        return run_block_reason(*run)
+    registered = pointed_path(event.get('session_id'))
+    if registered is not None:
+        try:
+            return run_block_reason(registered, run_state.read_state(registered))
+        except run_state.RunStateError:
+            return None
     try:
         path = Path(event['transcript_path'])
         found = mentions_any(path, FULL_SEND_MARKERS + (RUN_STATE_MARKER,))
@@ -253,9 +260,12 @@ def block_reason(event: dict) -> str | None:
     except (KeyError, TypeError, OSError):
         return None
     history = active_history(read_entries(data)) if data is not None else []
-    run = mentioned_run(history)
-    if run is not None:
-        return run_block_reason(*run)
+    newest = latest_mentioned_path(history)
+    if newest is not None:
+        try:
+            return run_block_reason(newest, run_state.read_state(newest))
+        except run_state.RunStateError:
+            return None
     store = program_store(history)
     if store is None:
         return None

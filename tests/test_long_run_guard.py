@@ -275,11 +275,20 @@ class RunStateGuardTests(unittest.TestCase):
 
     def test_a_spent_budget_asks_for_the_result(self):
         self.init('climb', 'hillclimb', '--budget', '2')
-        self.assertIn('Iteration 0 of a budget of 2.', self.stop())
+        initial = self.stop()
+        self.assertIn('Iteration 0 of a budget of 2.', initial)
+        self.assertIn('start the next iteration', initial)
         self.run_state('update', '--next-iteration')
         self.run_state('update', '--next-iteration')
         reason = self.stop()
-        self.assertIn('Iteration 2 of a budget of 2. The budget is spent', reason)
+        self.assertIn('Iteration 2 of a budget of 2.', reason)
+        self.assertIn('The budget is spent', reason)
+        self.assertNotIn('start the next iteration', reason)
+
+    def test_block_commands_quote_paths_with_spaces(self):
+        state = self.init('my run', 'hillclimb')
+        reason = self.stop('codex')
+        self.assertIn("--state '{}'".format(state.resolve()), reason)
 
     def test_commands_find_the_run_through_the_session_registration(self):
         state = self.init('run', 'hillclimb', '--predicate', 'p')
@@ -353,6 +362,8 @@ class RunStateGuardTests(unittest.TestCase):
         self.run_state('finish', '--store', str(newer.parent), session='elsewhere')
         transcript = self.claude_transcript(('user', 'Climb.'), ('assistant', 'Run state: {}'.format(older)),
                                             ('assistant', 'Next run: {}'.format(newer)))
+        self.assertIsNone(self.stop('claude', session='new-session', transcript=transcript))
+        newer.unlink()
         self.assertIsNone(self.stop('claude', session='new-session', transcript=transcript))
         transcript = self.claude_transcript(('user', [{'type': 'tool_result', 'tool_use_id': 't1',
                                                        'content': 'Run state: {}'.format(older)}]))

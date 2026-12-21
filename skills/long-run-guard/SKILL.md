@@ -7,10 +7,12 @@ description: Long-run Stop hook docs for Claude Code and Codex. Use only when as
 
 `scripts/hook.py` is a `Stop` hook for Claude Code and Codex. It blocks the end of
 a turn while a `full-send`, `orchestrate`, `hillclimb`, or `hillclimb-council` run
-is active and nothing will wake the session. The block names the run's state file,
-its predicate and progress, and its unfinished units. Then the model either
-continues the run or records why it waits. Both harnesses mark the next stop with
-`stop_hook_active`, and the hook lets that stop end the turn.
+recorded with `scripts/run_state.py` (or a legacy `full-send` store with
+`units.tsv`) is active and nothing will wake the session. Runs that do not write
+`run-state.json` or a `units.tsv` store are not blocked. The block names the run's
+state file, its predicate and progress, and its unfinished units. Then the model
+either continues the run or records why it waits. Both harnesses mark the next stop
+with `stop_hook_active`, and the hook lets that stop end the turn.
 
 ## Run state
 
