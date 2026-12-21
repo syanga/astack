@@ -8,7 +8,7 @@ Write a handoff document summarising the current conversation so a fresh agent c
 
 ## Use the existing task record
 
-- **Execution store.** Follow [the shared execution-state convention](../orchestrate/STATE.md) to checkpoint the plan's existing store. The latest dated entry in `overview.md` is the handoff; regenerate `status.md`. A delegated worker returns its handoff to the coordinator, which owns shared writes.
+- **Execution store.** Follow [the shared execution-state convention](../orchestrate/STATE.md) to checkpoint the plan's existing store. The latest dated entry in `overview.md` is the handoff, and `run-state.json` stays current. A delegated worker returns its handoff to the coordinator, which owns shared writes.
 - **Decision map without an execution store.** Keep [Wayfinder's](../wayfinder/SKILL.md) map and tickets authoritative. Append the handoff to the current ticket, or the map's Notes if no ticket is selected, and link it from the map. Use the chosen tracker's operations and existing publication authorization. If a tracker update is unavailable or unauthorized, save a local handoff and name the pending update.
 - **Standalone task.** Save a uniquely named handoff file in the temporary directory of the user's OS, outside the current workspace. Use a user-specified destination when provided. A local temporary file does not transfer to another machine; arrange an authorized transfer when the receiving session is remote.
 

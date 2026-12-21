@@ -19,17 +19,15 @@ Run `python3 -m unittest discover -s tests -v`. Keep tests offline and confined
 to temporary directories. Use Python 3.10+, the standard library, and Git for
 scripts, with support for macOS and Linux.
 
-The directly imported orchestration runtime retains Bun/TypeScript, and
-`skills/show-me-your-work/scripts/log.sh` retains Bash. These upstream imports
-are exceptions to the Python script convention. The scripts in
+`skills/show-me-your-work/scripts/log.sh` retains Bash as an upstream import
+exception to the Python script convention. The scripts in
 `skills/run-job/`, `skills/claude-background-jobs/`,
 `skills/codex-background-jobs/`, `skills/restore-skills/`,
-`skills/long-run-guard/`, and `skills/claude-merge-gate/` also run on
-Python 3.9. Agents, Claude Code hooks, and Codex hooks run them with the
-system `python3`, which is 3.9 on stock macOS. `scripts/jobgate.py` and the vendored
-`scripts/_vendor/tomllib` also run on Python 3.9, because repositories' commands
-run jobgate with the `python3` on `PATH`. `scripts/memory_guard.py` also runs
-on Python 3.9, because the README tells users to run it with `python3`.
-Follow the verification steps in [CLI.md](skills/orchestrate/CLI.md) to run the
-orchestration tests offline in a temporary copy. The Python suite also tests the
-imported decision-log helper.
+`skills/long-run-guard/`, `skills/claude-merge-gate/`, and
+`skills/hillclimb-council/` also run on Python 3.9. Agents, Claude Code hooks,
+and Codex hooks run them with the system `python3`, which is 3.9 on stock macOS.
+`scripts/jobgate.py` and the vendored `scripts/_vendor/tomllib` also run on
+Python 3.9, because repositories' commands run jobgate with the `python3` on
+`PATH`. `scripts/memory_guard.py` also runs on Python 3.9, because the README
+tells users to run it with `python3`. The Python suite also tests the imported
+decision-log helper.

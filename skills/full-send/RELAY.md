@@ -31,4 +31,4 @@ While a thread runs your `$full-send` brief, relay between it and the user:
 - When the user replaces the thread's task with another task, stop the thread instead, following "To stop a thread" in the global instructions. Give the reason "The user ended this task." Send the new task's brief to a new thread.
 - When the thread sends its final report, give the user the report's outcome and what remains.
 
-In everything you write, name the thread's store directory, not its `assumed-decisions.md` path. Otherwise long-run-guard can mistake that store for yours.
+In everything you write, name the thread's store directory, not its `assumed-decisions.md` or `run-state.json` path. Otherwise long-run-guard can mistake that store for yours.

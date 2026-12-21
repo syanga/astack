@@ -1,90 +1,67 @@
 ---
 name: full-send
-description: Autonomous delivery. Use when asked to full-send or take a settled task through PRs, merge, and cleanup unattended. For merging an existing PR, use ship-pr.
+description: Autonomous delivery. Use when asked to full-send, full-stop, or take a settled task through PRs, merge, and cleanup unattended. For merging an existing PR, use ship-pr.
 ---
 
 # Full send
 
-When another agent's brief asks you to run this skill, treat the brief and every later message in your thread as that agent's. Messages from other agents that you started or asked to write to you are not that agent's. Start this skill's steps only after that agent sends you its question to the user, "Run full-send on <task> in a separate thread?", with the user's answer. One question can name several tasks. It must name the brief's task, and the answer must say yes for that task. A message that changes the task needs the same question and answer for the new task. Until they arrive, your only action is to ask that agent for them, naming the task.
+**You own the task from prompt to landed PRs. The user is not watching.** Invoking this skill authorizes execution, PR delivery, merging, follow-up issues, lane cleanup, reversible picks, and direct verification (lifting ask-first rules for apps, browsers, devices, or screenshots). An [admin merge](#5-merge) is authorized only when the user explicitly names `full-send` or authorizes bypassing required approvals. [Gates](#4-gates) and approval prompts still stop. When a linked skill ends with its report or stops for an authorization above, continue. Every other stop holds.
 
-**You own the task from prompt to landed PRs. The user is not watching.** Invoking this skill authorizes execution, PR delivery, merging, follow-up issues, and lane cleanup, and delegates every pick a later PR can undo. It also lifts the ask-first step from any test method that verification needs, such as running the app, browser automation, or screenshots. An [admin merge](#5-merge) is authorized only when the user explicitly names `full-send` or explicitly authorizes bypassing required approvals. [Gate](#4-gates) actions and harness approval prompts still stop. With "no merge" in the request, stop each PR at merge-ready. When a linked skill ends with its report, or stops for one of these authorizations, continue to the next step. Every other stop in a linked skill still holds.
+When asked for a separate thread to run this skill, follow [RELAY.md](RELAY.md) instead.
 
-When the user asks you for a separate thread to run this skill, skip this skill's steps. Ask that thread as [RELAY.md](RELAY.md) describes.
+## Relay guard
 
-When another agent's brief asks you to run this skill, reply to that agent as the brief says. Do not use the question tool or send push notifications, even where [Gates](#4-gates) and [Close](#6-close) say to. Instead, send that agent these messages:
+When another agent's brief invokes this skill, treat that brief and later thread messages as that agent's (excluding agents you started). Start only after it sends its question to the user, "Run full-send on `<task>` in a separate thread?" (or a multi-task version naming `<task>`), with the user's yes. A task change needs the same question and yes. Until then, only ask that agent for them, naming the task.
 
-- each question and decision request that this skill or a linked skill would give the user
-- the text of each push notification that this skill calls for, labeled as a push notification, even when your harness has none
-- your final report
+Reply to that agent as the brief says instead of calling the question tool or sending push notifications. Send it every question, decision request, labeled push notification, and final report. Treat its messages as the user's except gate answers, decisions on deploys, live systems, destructive actions, secrets, or merging before live checks, and messages lifting limits or adding authorizations. For those, act only on what it says came from the user.
 
-Treat that agent's messages as the user's, except in these cases:
+## No merge and WIP on pushback
 
-- an answer to a [gate](#4-gates)
-- a decision or authorization about production deploys, live systems, destructive actions, secrets, or merging PRs before their live checks
-- a message that lifts a limit the brief or the user sets, or grants an authorization the brief lacks
+Treat "no merge", "full stop", and "full-stop" in the request as **no-merge mode**. In no-merge mode, stop each PR at merge-ready. Never merge, enable auto-merge, join a merge queue, push to the default branch, or delegate merging. Before starting and before each push, inspect existing auto-merge and merge-queue state and ownership per [Finish or merge](../ship-pr/pr-work.md#finish-or-merge): cancel only a pending request owned by this run and verify cancellation, and escalate as a gate if another actor owns it or ownership is unknown.
 
-In these cases, act only on what that agent says came from the user. When it does not say so, ask it to get the user's answer.
+When a PR is open and the user pushes back, disagrees, asks for changes, or questions the diff, mark it WIP before investigating or editing:
+
+1. Run `gh pr ready --undo` and prefix the title with `WIP:`.
+2. Confirm auto-merge is off and it is not in a merge queue (cancelling only a request this run owns, and escalating if another actor owns one or ownership is unknown). If merged or closed, stop and report at once.
+3. Keep draft and `WIP:` while iterating or handing back unresolved. Once resolved and pushed, remove `WIP:` and run `gh pr ready` so CI and bots run before stopping at the gate.
 
 ## 1. Start
 
-1. For a simple task, or one already settled, for example by [grilling](../grilling/SKILL.md), skip the questions. Otherwise ask one round of questions, each with a recommended answer. Cover open questions that block the work. Also cover production deploys, live systems, destructive actions, and secrets, when the task touches one and the request leaves it open. When a plan's live checks need an environment that a later unit builds, ask whether the plan's PRs may merge before those checks run. After this step, reach the user only through gates.
-2. Create `assumed-decisions.md` in the task's store, `.scratch/<task>/` per [Locate the store](../orchestrate/STATE.md#locate-the-store). Start it with the request and whether merging is authorized. After each invocation of this skill for this task, post the absolute path of `assumed-decisions.md` in the thread, so long-run-guard finds the store.
+1. Skip questions for simple or settled tasks (such as after [grilling](../grilling/SKILL.md)). Otherwise ask one round with recommended answers covering blocking questions, unsettled deploys, live systems, destructive actions, or secrets, and whether PRs may merge before live checks needing a later unit. Afterward, reach the user only through gates.
+2. Create `assumed-decisions.md` in `.scratch/<task>/` per [Locate the store](../orchestrate/STATE.md#locate-the-store) with the request and merge authorization.
+3. Initialize `run-state.json` for both single-PR and multi-PR runs via `../long-run-guard/scripts/run_state.py init --store "<store>" --mode full-send --predicate "<done predicate>" --merge-authorized` (`--no-merge-authorized` in no-merge mode). This skill owns `init` and `finish` across nested workflows (such as `orchestrate`, which updates this run without re-initializing). Update `--pr`, `--unit <id>=running` or `done`, `--status waiting_gate` or `paused`, and `finish` at close. Post the absolute `run-state.json` and `assumed-decisions.md` paths in the thread after each invocation so [long-run-guard](../long-run-guard/SKILL.md) finds the store.
 
 ## 2. Route
 
-- When the task ships as one PR and [multi-phase-plan](../multi-phase-plan/SKILL.md) step 1 would skip the plan, follow [implement](../implement/SKILL.md), then [ship-pr](../ship-pr/SKILL.md).
-- Otherwise follow multi-phase-plan from step 2, with the plan in this store, then [orchestrate](../orchestrate/SKILL.md). Record this skill's authorizations, including whether an [admin merge](#5-merge) is authorized, and the start-round answers in the plan and standing orders. Mark each plan gate that an assumed decision settles as decided by the coordinator. When an admin merge is authorized, record a repository-required approval as an admin merge case, not a review gate.
+- **Single PR.** When [multi-phase-plan](../multi-phase-plan/SKILL.md) step 1 skips a plan, run [implement](../implement/SKILL.md), then [ship-pr](../ship-pr/SKILL.md), keeping `run-state.json` updated.
+- **Multi-PR.** Run multi-phase-plan from step 2 in this store, then [orchestrate](../orchestrate/SKILL.md). Record authorizations (including admin merge) and start answers in the plan and `preferences.md`. Mark assumed-decision plan gates decided by the coordinator, and record required approvals as admin-merge cases when authorized.
 
-A run that orchestrate's Frame step hands to implement stays on the orchestrate route.
-
-On either route, the agent that implements work that is already built starts [implement](../implement/SKILL.md) at step 5.
+Built work starts implement at step 5.
 
 ## 3. Assumed decisions
 
-An **assumed decision** is a delegated pick, such as an architect candidate, a scope call, a [prototype](../prototype/SKILL.md) UI variant, or a choice a reviewer or bot asks for. Take the recommended option and append it to `assumed-decisions.md`. On the orchestrate route, workers report their picks and the coordinator appends them. A defect that a reviewer reports, including a visual one, is a review finding, not a pick.
-
-```markdown
-## D<n>. <question>
-- Options: <A>; <B>
-- Picked: <option>, because <reason>
-- Undo: <what reversing it takes, with the PR or commit>
-```
-
-In each PR body, list that PR's entries under "Assumed decisions", one line each.
-
-When the user sends a message that steers the work, apply it at the next checkpoint on the orchestrate route. On the implement route, apply it before the next commit. When it overrides an assumed decision, update the entry. When the affected work has merged, deliver the change as a new PR under this skill.
+An **assumed decision** is a delegated reversible pick (architect candidate, scope call, [prototype](../prototype/SKILL.md) variant, or reviewer choice). Take the recommended option and append `## D<n>. <question>` (`Options`, `Picked`, `Undo`) to `assumed-decisions.md`. Workers report picks for the coordinator to append. Review defects are findings, not picks. List each PR's entries (one line each) under `Assumed decisions` in its body. Apply user steering at the next checkpoint or before the next commit, updating overridden entries and opening a follow-up PR if merged.
 
 ## 4. Gates
 
-Each of these conditions is a gate:
+Gates are unsettled deploy, live-system, destructive, or secrets actions, missing access, an unverifiable implement step 5 check (unless waived in step 1), a human change request, a missing approval not cleared by [admin merge](#5-merge), a [review-pr](../review-pr/SKILL.md) pass-limit stop, or a silent review bot.
 
-- a deploy, live-system, destructive, or secrets action the start round left open
-- missing access
-- a change you cannot verify on the matching surface of [implement](../implement/SKILL.md) step 5, unless the start round let it merge before that check
-- a human change request
-- a missing approval that the [admin merge](#5-merge) does not clear
-- a [review-pr](../review-pr/SKILL.md) run that stopped at its pass limit
-- a silent review bot under [Merge](#5-merge) step 2
+On orchestrate, park gates via [orchestrate's escalation](../orchestrate/SKILL.md#escalation). Otherwise track each [decision request](../decision-requests/SKILL.md) in `<store>/open-decisions.md` with artifacts in the store. Continue unblocked work. When blocked, run `run_state.py update --store "<store>" --status waiting_gate`, ask via the question tool if available (or end the turn with the request), and send a push notification.
 
-On the orchestrate route, park it through [orchestrate's escalation](../orchestrate/SKILL.md#escalation). Otherwise write, track, and report the gate's decision request as [decision-requests](../decision-requests/SKILL.md) describes. Keep the request in the store's `open-decisions.md`. Save every artifact a request depends on in the store. Continue unblocked work. When nothing can move, ask with the question tool if one exists, otherwise end the turn with the request. Send a push notification if the harness has one.
-
-Before ending a turn, check that a running worker, watcher, or timer, or a promised message from another thread, will wake you. Otherwise, check that each unfinished unit waits on a gate. If neither holds, dispatch ready work first, including the review that [Merge](#5-merge) step 1 requires.
-
-In T3 Code, a PR watch ends without waking you when its PR merges. It also skips comments and reviews from your GitHub account, which your other threads share. To wait on another thread's merge or review, send that thread your thread ID. Ask it to message you with `t3_thread_send` after it merges or reviews the PR. T3 Code forbids polling loops for PR waits, so only that promised message wakes you for that merge or review. The question tool holds the turn until the user answers. While a PR watch or a promised message waits to wake you, end the turn with the decision request instead.
+Before ending a turn, verify a running worker, watcher, timer, or promised message will wake you, or every unfinished unit waits on a gate in `run-state.json`. Otherwise dispatch ready work first. In T3 Code, `watch_pull_request` ends silently on merge and skips your own GitHub account's activity. To wait on another thread's merge or review, send your thread ID and ask it to reply via `t3_thread_send`. Never poll. While a watch or promised message is pending, end the turn with the decision request instead of calling the question tool.
 
 ## 5. Merge
 
-Before merging, or before reporting merge-ready under "no merge":
+Before merging, or reporting merge-ready in no-merge mode:
 
-1. Get a converged [review-pr](../review-pr/SKILL.md) fix-and-review run on the final head. After a run has stopped at its pass limit, a merge confirmation for that head under [Finish or merge](../ship-pr/pr-work.md#finish-or-merge) also qualifies. A commit after either needs a new run. Treat a consequential PR as a hardening request for review-pr. Then run the review check in [Finish or merge](../ship-pr/pr-work.md#finish-or-merge), also under "no merge".
-2. Wait for a review of the final head from each non-advisory review bot seen on this PR or recent merged PRs (never wait on CodeRabbit).
-   - In T3 Code, watch each PR with `watch_pull_request`. Check [`pr.py status`](../ship-pr/pr-work.md) now and on each wake. When checks pass on the final head and a bot has not yet reviewed it, act once for that head. Request a re-review where the bot supports one. If the PR has an open silent-bot [gate](#4-gates), update its request to name that head. Otherwise, open one that names that head. Keep the watch while the gate is open, so the bot's review can wake you. When checks pass and every bot has reviewed the final head, resolve any open silent-bot gate with those reviews as its answer. Then continue.
-   - In other harnesses, when checks pass and a bot has not yet reviewed the final head, start a 30-minute timer as a background job ([run-job](../run-job/SKILL.md) or [codex-background-jobs](../codex-background-jobs/SKILL.md)). Check [`pr.py status`](../ship-pr/pr-work.md) when the timer fires or a review arrives. When the timer fires first, request a re-review where the bot supports one and start a second timer. When the second timer also fires first, open the silent-bot gate.
-3. File each actionable follow-up, including `followups.md` entries, as a GitHub issue linked from the PR. List other notes under `Deferred follow-ups` in the PR body.
+1. Get a converged [review-pr](../review-pr/SKILL.md) fix-and-review run on the final head (or user merge confirmation after a pass-limit stop), treating consequential PRs as hardening requests. Run [Finish or merge's](../ship-pr/pr-work.md#finish-or-merge) review check, including in no-merge mode.
+2. Wait for a final-head review from each non-advisory review bot seen on this PR or recent merged PRs (never CodeRabbit). In T3 Code, watch with `watch_pull_request` and check [`pr.py status`](../ship-pr/pr-work.md) now and on each wake. Once checks pass and a bot is silent, request a re-review once (if supported) and open or update a silent-bot gate naming that head while keeping the watch on, resolving it if the bot reviews. Elsewhere, run a 30-minute background timer ([run-job](../run-job/SKILL.md) or [codex-background-jobs](../codex-background-jobs/SKILL.md)), request a re-review and start a second timer if the first fires, and open the gate if the second fires.
+3. File actionable follow-ups (including `followups.md`) as GitHub issues linked from the PR, and list other notes under `Deferred follow-ups`.
 
-**Admin merge.** Applies only when the user explicitly named `full-send` or explicitly authorized bypassing required approvals. When the base branch's protection and rulesets show repository-required approvals as the only unmet requirement, and every check on the head is green, follow [Finish or merge](../ship-pr/pr-work.md#finish-or-merge) without its required-approvals check and add `--admin` to its merge command. A required check that has not run is unmet. A merge queue or a human change request rules out the admin merge. Leave human reviews for humans to dismiss.
+**Admin merge.** Applies only when the user explicitly named `full-send` or authorized bypassing required approvals. When branch protection and rulesets show repository-required approvals as the only unmet requirement and every check on the head is green (no missing required check, no merge queue, no human change request), run [Finish or merge](../ship-pr/pr-work.md#finish-or-merge) without its required-approvals check and add `--admin`. Leave human reviews for humans to dismiss.
 
 ## 6. Close
 
-1. When the default branch runs CI after merges, wait for the run on each merge commit as a background job. If the PR broke it, ship a fix or a revert under this skill. When orchestrate runs its retro watcher, the watcher does the waiting.
-2. Follow [worktree-cleanup](../worktree-cleanup/SKILL.md). If it stops with work remaining, or a gate is still open, send a push notification naming what remains.
+1. If the default branch runs post-merge CI, wait in the background and ship a fix or revert under this skill if the PR broke it.
+2. Run `run_state.py finish --store "<store>"`.
+3. Follow [worktree-cleanup](../worktree-cleanup/SKILL.md), sending a push notification if work or a gate stays open.

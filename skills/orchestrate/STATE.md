@@ -1,211 +1,59 @@
 # Maintain shared execution state
 
-Use this convention for every multi-phase plan, whether implement runs its units
-sequentially or orchestrate coordinates several owners. Keep one store when
-switching execution skills. The current execution owner writes its shared files.
-With several agents, that owner is the coordinator; workers return reports
-instead of editing the shared tables. A track coordinator may own a separate
-track store, but sends rollups instead of writing the parent's files.
+Use this flat store for every multi-phase plan, whether [implement](../implement/SKILL.md) runs units sequentially or [orchestrate](SKILL.md) coordinates several owners. Keep one store when switching execution skills. The current execution owner writes the shared files. Workers return reports instead of editing shared files. A sub-coordinator may keep a track store and send rollups upward.
 
 ## Locate the store
 
-Use the plan's directory, `<project repo>/.scratch/<program>/` by default. Resolve
-it from the project checkout hosting the plan. Workers use that same path.
-If an existing effort already has a store elsewhere, reuse it.
-When the store is inside a Git checkout, keep it out of commits. From that checkout,
-run `git check-ignore -q <store>`. On exit 1, add the store's path relative to the
-checkout root, such as `/.scratch/<program>/`, to the file that
-`git rev-parse --git-path info/exclude` prints. If Git already tracks files in the
-store, leave them and report it. Record the absolute
-store and plan paths in the plan and every session handoff. Keep the store outside disposable worker
-worktrees and preserve it through worker cleanup. Whole-program teardown follows
-[program closeout](../worktree-cleanup/PROGRAM.md). For another machine or a
-remote session, explicitly transfer the current store or publish it to an
-authorized shared location. Local files alone do not synchronize across machines.
+Use the plan's directory, `<project repo>/.scratch/<program>/` by default, resolved from the checkout hosting the plan. Reuse an existing store if the effort already has one. Keep the store out of commits. From the checkout, run `git check-ignore -q <store>`. On exit 1, append the path relative to the checkout root (such as `/.scratch/<program>/`) to the file printed by `git rev-parse --git-path info/exclude`. If Git already tracks files there, leave them and report it. Record the absolute store and plan paths in the plan and every handoff. Keep the store outside disposable worker worktrees. Whole-program teardown follows [program closeout](../worktree-cleanup/PROGRAM.md).
 
 ## Initialize
 
-When execution starts, read [CLI.md](CLI.md) and run `orch init` against this
-store. Here `orch` means `bun "$ORCH_CLI"` with `ORCH_STORE` set as documented
-there. Init creates missing unit, ledger, inbox, gate, standing-order, and
-frontier files while preserving existing data. Create `overview.md` and record
-the owner's session identity, repository, plan path, execution authorization,
-merge authorization, and done predicate. Seed one unit per planned PR with
-`orch unit add`, using the plan's stable IDs. Keep dependencies and acceptance
-criteria in the plan; link them from state.
+Create `<store>/` and `<store>/reports/`, plus `<store>/briefs/` when workers need saved briefs. Create `overview.md` with the owner's session identity, repository, plan path, execution authorization, merge authorization, and done predicate. Create `preferences.md` for numbered standing orders, `gates.md` for human decisions, and `followups.md` for out-of-scope findings. Open `<store>/decisions.tsv` through [show-me-your-work](../show-me-your-work/SKILL.md).
 
-A sequential run uses track `main`, the current session as `agent`, and an empty
-`brief` field unless a separate brief is needed. Leave unknown branch, PR, and
-SHA fields empty until assigned. Create `reports/` for verification receipts.
-Before a PR exists, keep receipts keyed by unit and head SHA there. Once the PR
-exists, append a ledger row only if its current head matches the receipt.
+Register the run and seed each planned unit in `run-state.json` through `../long-run-guard/scripts/run_state.py`. If an outer workflow (such as [full-send](../full-send/SKILL.md)) already initialized `<store>/run-state.json`, update that run with `run_state.py update --store "<store>" --unit ...` instead of calling `init`, keeping the outer mode and merge authorization, and let that outer workflow call `finish`.
 
-Use `orch standing add` for standing orders and `orch gate park` for human
-decisions that block an action. Open the decision trail through
-[show-me-your-work](../show-me-your-work/SKILL.md), which owns its format, helper,
-history, and audit procedure. Use `<store>/decisions.tsv`; the execution owner
-writes it. Follow that skill's transition procedure for an older log. Create
-`briefs/` when workers need separate briefs. The CLI maintains the completion
-queue, archived drain batches, and merge frontier; use its commands instead of rewriting tables.
+```bash
+python3 "<long-run-guard dir>/scripts/run_state.py" init \
+  --store "<store>" --mode orchestrate --predicate "<done predicate>" \
+  --merge-authorized --unit U1=pending --unit U2=pending
+```
 
-The CLI owns the unit and ledger formats. Use `--json` for complete records.
-[CLI.md](CLI.md#compatibility-and-boundaries) describes older table compatibility.
+Pass `--no-merge-authorized` when merging is not authorized. When no session ID is in the environment, post the absolute path of `<store>/run-state.json` in the thread so [long-run-guard](../long-run-guard/SKILL.md) finds the run.
 
-New units start `pending` (`planned` in older manual stores). Execution states
-are `running`, `blocked`, `needs-verify`, `merge-ready`, `done`,
-`failed`, `abandoned`, and `zombie-reconciled`. Use `done` only when the unit's
-acceptance criteria and authorized delivery step are complete. Required reviews
-are part of acceptance. If a hold prevents a required review, keep the unit
-`needs-verify` and record the pending review. Delivery permission alone does not
-waive that review. A PR awaiting merge remains `merge-ready`.
-Abandonment records its reason and the replacement
-or remaining gap in `overview.md`; it does not satisfy the original predicate.
+Unit states in `run-state.json` are `pending`, `running`, `blocked`, `needs-verify`, `merge-ready`, `done`, `failed`, `abandoned`, and `zombie-reconciled`. Use `done` only when acceptance criteria, required reviews, and the authorized delivery step are complete. A PR awaiting merge stays `merge-ready`. Record abandonment and its remaining gap in `overview.md`.
 
 ## Accept verification
 
-Record each receipt with `orch ledger record` in receipt order. Omit `--verifier`
-for worker claims; name the verifier for independent receipts. Use
-`orch --json ledger check <pr> <sha>` to read the effective verdict. The CLI
-retains every row and selects the latest verifier receipt for that PR and SHA,
-or the latest worker receipt when no verifier exists. A new SHA needs a new receipt.
-When the change from a verified SHA touches nothing a check exercises, the new
-receipt may carry that check forward. It saves the diff from the verified SHA to
-the new one as its evidence and links the earlier receipt. For published test
-suites, decide which results carry forward with open-pr's
-[Reuse a published result](../open-pr/test-results.md#reuse-a-published-result).
-Record a carry-forward as a verifier receipt only when a verifier checked the
-diff and the earlier receipt was a verifier receipt. Otherwise record it as a
-worker receipt. A failure of trunk behavior in a plan's Regression lane against
-trunk, outside what the PR changes or claims to fix and reproduced by a saved run
-at a named trunk SHA, is recorded against trunk in the receipt and does not fail
-the verdict.
+Save each verification receipt under `<store>/reports/` (for example `reports/<unit>-<sha>.md`) naming the unit, PR, exact head SHA, verifier identity, verdict, commands, and links to saved files holding raw output, exit status, and any screenshots or artifacts. A CI result needs only its run URL. CI alone does not establish a verdict.
 
-Verdicts are `live-ui-verified`, `unit-test-verified`, `type-check-only`,
-`verifier-blocked`, and `verifier-failed`. Inspect the evidence and compare its SHA,
-or a carry-forward receipt's saved diff, with the current PR head before
-accepting the result. Treat a receipt as
-evidence only when it links saved files that hold the raw output and exit
-status of every verification command it reports, and the saved artifact, such
-as a screenshot, of every other check. A CI result needs only a link to its
-run. CI success contributes evidence but does not establish a verdict.
-Behavioral work needs more than `type-check-only`. A blocked check resumes when
-its environment is available; a failed check not recorded against trunk needs a
-fix before new verification. Neither satisfies acceptance.
+Verdicts are `live-ui-verified`, `unit-test-verified`, `type-check-only`, `verifier-blocked`, and `verifier-failed`. An independent verifier's receipt for a PR and SHA supersedes a worker's self-claim. Behavioral work needs more than `type-check-only`. Neither `verifier-blocked` nor `verifier-failed` satisfies acceptance.
 
-The CLI records claims. It rejects evidence that is neither an http(s) URL nor
-an existing path, but it does not run verification, read evidence contents, or
-enforce unit transitions. Check the recorded acceptance criteria yourself.
+A new head SHA needs a new receipt. When the diff from a verified SHA touches nothing a check exercises, a new receipt may carry that check forward by saving the diff from the verified SHA and linking the earlier receipt. For published suites, follow [Reuse a published result](../open-pr/test-results.md#reuse-a-published-result). Record a carry-forward as an independent verifier receipt only when an independent verifier checked the diff and the earlier receipt was independent. A trunk failure reproduced by a saved run at a named trunk SHA in the plan's Regression lane, outside what the PR changes or claims to fix, is recorded against trunk in the receipt and does not fail the verdict.
 
 ## Checkpoint progress
 
-Use the CLI to update state after a unit changes state, verification completes,
-a PR head or base changes, or a blocking decision arrives. Save partial progress
-before ending a session. Sequential owners record their own results directly;
-coordinators drain worker completions first using the procedure below.
+Update shared state after a unit changes state, verification completes, a PR head or base changes, or a gate opens or resolves. Save partial progress before ending a session.
 
-1. Save the receipt under `reports/`, including the unit, head SHA, commands,
-   results, and artifact paths. Save any raw output and exit status that exist
-   only in the session to a file. Link the files that
-   [Accept verification](#accept-verification) requires.
-   Update the unit row and append any ledger verdict.
-   Log decisions and checkpoints through show-me-your-work.
-2. Check plan boxes only when their evidence exists. Link that evidence from the
-   box. The unit table owns execution state; a stale checkbox cannot override
-   current Git state or a missing verdict at the current SHA.
-3. Append a dated handoff to `overview.md` with each active unit, its worktree,
-   branch and PR, head SHA, any uncommitted work, blockers, and the exact next
-   action or command. Include remaining approvals and active worker identities.
-   Use `## Handoff <date/time>` headings and explicit `none` entries when these
-   do not apply. The latest handoff is the resume entry point. Keep earlier entries.
-4. Run `orch status` to generate `status.md` from the saved tables and latest
-   handoff. It includes state counts, recorded heads, effective verdicts, and gates;
-   the handoff supplies blockers and the next action.
-   Keep `status.md` derived; do not maintain a separate `progress.md` or chat-only
-   task list as another source of truth.
+1. Save any new receipt under `reports/` with the raw output and exit status required by [Accept verification](#accept-verification).
+2. Update `run-state.json` with `run_state.py update --store "<store>" --unit <id>=<state>` (and `--pr <url>` for single-PR focus). Set `--status waiting_gate` when nothing can move without a user decision, and `--status active` once work resumes.
+3. Log decisions and checkpoints in `decisions.tsv` through show-me-your-work.
+4. Check plan boxes only when their linked evidence exists.
+5. Append a dated `## Handoff <date/time>` section to `overview.md` with each active unit, its worktree, branch, PR, head SHA, uncommitted changes, blockers, active worker IDs, and the exact next action. Use explicit `none` entries when a field is empty. Keep earlier handoffs. The latest handoff is the resume entry point.
 
-The last human-facing message links the plan and store so a new session can find
-them. A session that stops mid-unit leaves that unit unfinished and records its
-partial result. Session termination alone never marks work done.
+Link the plan and store in your last message to the user. Session termination alone never marks a unit done.
 
-## Drain completions
+## Pause and resume
 
-1. Save each completion with `orch inbox push`, including agent, unit, reported
-   status, and a durable report path. Reports include the head SHA, commands,
-   results, artifacts, and links to the saved files that
-   [Accept verification](#accept-verification) requires. Retain the source event
-   ID in the report when available.
-2. Read `orch --json inbox drain`. It rotates the pending queue and retains the
-   drained batch under `processed/` before returning its pointers. Reconcile those
-   reports against current PRs, heads, and existing rows before accepting claims.
-   Replayed events must not create duplicate units or replace newer evidence.
-3. Update units with `orch unit set`, append verdicts with `orch ledger record`,
-   and record decisions. Recompute the frontier after a merge or stack mutation.
-   Each CLI mutation holds the store lock and atomically replaces its file; a
-   checkpoint spanning commands still needs recovery after interruption.
-4. Recompute ready work from dependencies and current state. Record acceptance
-   and the next action in the overview handoff, then run `orch status`.
-
-After accepting a completed worker, reconcile
-[worker checkouts](../worktree-cleanup/PROGRAM.md#account-for-worker-checkouts).
-
-After interruption, run `orch init`, inspect `orch --json inbox history`, and
-reconcile any unrecorded receipts. Reconcile
-[worker checkouts](../worktree-cleanup/PROGRAM.md#account-for-worker-checkouts)
-before dispatching more work. History includes
-interrupted and archived batches. A drained pointer is not proof of acceptance.
-Arrivals after queue rotation remain in `inbox/` for the next drain.
-
-## Recompute the merge frontier
-
-Fetch current Git refs and reconcile them with the forge and the stack owner's
-confirmed order. Use `orch frontier set --repo <repo>` for Graphite, or
-`orch frontier set --source github --repo <repo> --prs <ordered-pr-list>` for
-GitHub. [CLI.md](CLI.md) defines each adapter's checks and limits. Each store holds
-one ordered frontier with a generation, PRs, branches, SHAs, states, and the
-lowest unmerged PR. Separate track stores send rollups to their
-parent coordinator.
-
-Only admit a merge when all plan dependencies are satisfied, the current SHA
-meets the verification criteria above, and its human gates and merge authorization
-are satisfied. A frontier refresh does not enforce these conditions. If refresh
-fails or refs disagree during a restack, treat the saved frontier as stale until the stack owner
-confirms the graph and refresh succeeds. Re-read the candidate PR's head before
-merging and use the exact-head protection required by ship-pr.
+Keep standing orders in `preferences.md` consecutively numbered. To pause dispatch, append `<n>. Dispatch paused: <reason>`, stating whether in-flight workers may finish and what releases the hold, and run `run_state.py update --store "<store>" --status paused`. Append `<n+1>. Dispatch resumed: <evidence>` and run `run_state.py update --store "<store>" --status active` only when the release condition holds and resumption is authorized. An operator hold requires the operator's release unless the order states another condition. A session change alone does not release a hold.
 
 ## Resume
 
-Read the plan, latest overview handoff, unit rows, ledger, and any standing
-orders, the decision trail, and pending completions. Confirm that the previous
-execution owner is inactive or has transferred ownership before writing shared state.
+Read the plan, `run-state.json`, the latest handoff in `overview.md`, `preferences.md`, `gates.md`, `open-decisions.md`, and `decisions.tsv`. Confirm the prior execution owner is inactive or handed off before writing shared state. Honor any active pause order in `preferences.md`.
 
-Apply [the CLI's pause and resume orders](CLI.md#completions-and-recovery).
-Honor the hold's scope during verification, checkpoint writes, and execution.
+Reconcile recorded worktrees, uncommitted changes, branches, live PR state via [`pr.py status`](../ship-pr/pr-work.md), and saved receipts. Preserve partial work and probe surviving workers read-only before reassigning scope. Reconcile worker checkouts per [account for worker checkouts](../worktree-cleanup/PROGRAM.md#account-for-worker-checkouts). Update stale unit states in `run-state.json` and plan checkboxes against live facts. Reuse receipts only when they cover the current SHA (directly or via a valid carry-forward diff) and unchanged acceptance criteria.
 
-Check the recorded worktrees, uncommitted changes, branch heads, PR states, and
-verification receipts. Preserve partial work. Probe surviving workers through
-read-only harness status and durable artifacts before reassigning their scope.
-Reconcile stale rows and plan checkboxes with these facts; a changed SHA requires
-a new receipt. Evaluate receipts under [Accept verification](#accept-verification).
-Reuse them only when they identify the current artifact, directly or through a
-carry-forward diff, and remain applicable to
-its environment and acceptance criteria. When those inputs changed or supporting
-evidence is missing, run the necessary checks if the hold permits them. Otherwise
-report them as pending. Reconcile these results before selecting work. An
-interrupted checkpoint is evidence to reconcile, not permission to repeat an
-already completed action.
-
-Refresh the frontier only when the store tracks PRs. The empty frontier created
-by `orch init` needs no forge lookup. Regenerate the status summary within any
-restrictions on checkpoint writes. Select the next unfinished unit whose
-dependencies and approvals are satisfied and whose work the current hold permits.
-If the hold prevents all execution, report the saved
-resume point and its release condition. Otherwise continue from the recorded next
-action, either directly with implement or through orchestrate's drain cycle.
-Reuse the same store when execution changes between these modes.
+If an active hold blocks all execution, register the store with `run_state.py update --store "<store>" --status paused` (or initialize it paused for a legacy store lacking `run-state.json`) and report the saved resume point and release condition. Otherwise register the run for this session with `run_state.py update --store "<store>" --status active` (or `run_state.py init --store "<store>" --mode orchestrate ...` from the reconciled units when resuming a legacy store lacking `run-state.json`), select ready units whose dependencies and gates are met, and continue with implement or orchestrate.
 
 ## Close
 
-Audit the decision trail through show-me-your-work before handing back. Include
-its review findings with the plan and store links. When cleanup is authorized,
-follow [program closeout](../worktree-cleanup/PROGRAM.md) to archive final records
-and remove disposable artifacts. Otherwise preserve the store and its receipts.
+Audit `decisions.tsv` through show-me-your-work and include its Attention findings in the final report. If this skill owns `run-state.json` (no outer workflow initialized it), run `run_state.py finish --store "<store>"` once the done predicate holds or the program is explicitly abandoned. When cleanup is authorized, follow [program closeout](../worktree-cleanup/PROGRAM.md). Otherwise keep the store and receipts intact.

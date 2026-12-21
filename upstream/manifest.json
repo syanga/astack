@@ -315,25 +315,15 @@
   "orchestrate": {
     "repository": "https://github.com/cursor/plugins.git",
     "path": [
-      "pstack/skills/poteto-mode/playbooks/orchestrate.md",
-      "pstack/skills/poteto-mode/scripts/orch/orch.ts",
-      "pstack/skills/poteto-mode/scripts/orch/store.ts",
-      "pstack/skills/poteto-mode/scripts/orch/orch.test.ts",
-      "pstack/skills/poteto-mode/scripts/bootstrap.ts",
-      "pstack/skills/poteto-mode/scripts/package.json",
-      "pstack/skills/poteto-mode/scripts/bun.lock"
+      "pstack/skills/poteto-mode/worker.md",
+      "pstack/skills/poteto-mode/playbooks/autopilot-full.md"
     ],
-    "commit": "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
+    "commit": "6e5454d3122958dd6a90e7299668a37cf2440ec3",
     "license": "MIT, kept in skills/orchestrate/LICENSE-pstack",
-    "note": "Retains the original Bun runtime and lockfile as an exception to astack's Python convention. Keeps Graphite, which upstream ce649c0 removed, and adds a GitHub adapter beside it. Shared ownership, retained drain batches, and verifier precedence support recovery across sessions without losing evidence. The CLI records claims. The coordinator still judges them. Declines upstream c742dd6, which removed the CLI and rewrote the playbook without it, because the adaptations above live in the CLI. Ahead of this pin, carries the c742dd6 rule to read a PR's state live before reporting it. Skips the c742dd6 rule to read the diff or the artifact, not only the worker's summary, because that rule contradicts \"Never deep-review inline.\" Keeps agent status as a liveness signal, which c742dd6 removed, because a worker that is investigating shows no pushes or PR activity.",
+    "note": "Adopts pstack's lightweight agentic model (one PR owner per PR, independent verification, and the shared worker.md preamble) without Cursor cloud agents, Origin, or the retired Bun orch CLI. Stores shared records in a flat .scratch/<program>/ directory under STATE.md and tracks active runs and units in long-run-guard's run_state.py so Claude and Codex stop hooks guard the session. Routes PR delivery and cross-model review through ship-pr and review-pr, keeps stack safety for stacked plans, and retains live pr.py status checks and read-only agent status liveness.",
     "files": {
-      "pstack/skills/poteto-mode/playbooks/orchestrate.md": "skills/orchestrate/SKILL.md",
-      "pstack/skills/poteto-mode/scripts/orch/orch.ts": "skills/orchestrate/scripts/orch/orch.ts",
-      "pstack/skills/poteto-mode/scripts/orch/store.ts": "skills/orchestrate/scripts/orch/store.ts",
-      "pstack/skills/poteto-mode/scripts/orch/orch.test.ts": "skills/orchestrate/scripts/orch/orch.test.ts",
-      "pstack/skills/poteto-mode/scripts/bootstrap.ts": "skills/orchestrate/scripts/bootstrap.ts",
-      "pstack/skills/poteto-mode/scripts/package.json": "skills/orchestrate/scripts/package.json",
-      "pstack/skills/poteto-mode/scripts/bun.lock": "skills/orchestrate/scripts/bun.lock"
+      "pstack/skills/poteto-mode/worker.md": "skills/orchestrate/worker.md",
+      "pstack/skills/poteto-mode/playbooks/autopilot-full.md": "skills/orchestrate/SKILL.md"
     }
   },
   "multi-phase-plan": {
@@ -461,12 +451,12 @@
   "hillclimb": {
     "repository": "https://github.com/cursor/plugins.git",
     "path": "pstack/skills/poteto-mode/playbooks/hillclimb.md",
-    "commit": "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
+    "commit": "6e5454d3122958dd6a90e7299668a37cf2440ec3",
     "license": "MIT, kept in skills/hillclimb/LICENSE-pstack",
     "files": {
       "pstack/skills/poteto-mode/playbooks/hillclimb.md": "skills/hillclimb/SKILL.md"
     },
-    "note": "Minimum attempts apply when requested. Repeated confirmation guards early wins otherwise. Existing logs and handoffs preserve progress without promising automatic wake. Remeasuring a moved base keeps base changes from counting as the run's gains. The accept step applies the checklist's questions 4 and 7 to the harness counts, which upstream states only in the checklist, and skips them when the harness prints no counts, as under hillclimb-council's vote. A harness for a metric other than performance is vetted with Explain the Number, because the benchmark checklist assumes a timing benchmark. Step 1 reuses a traced model the caller supplies, because perf-issue may already hold one from how."
+    "note": "Tracks loop iterations, budget, and gates through long-run-guard's run_state.py instead of pstack's autonomous-run wake loop. Keeps astack's diagnosis-only and read-only scope bounds, minimum-attempt or repeated-confirmation guards, moved-base recheck, show-me-your-work decision trail, Explain the Number for non-performance metrics, and benchmark-checklist questions 4 and 7 when counts are printed."
   },
   "benchmark-checklist": {
     "repository": "https://github.com/cursor/plugins.git",
@@ -513,10 +503,17 @@
   },
   "full-send": {
     "repository": "https://github.com/t3dotgg/tstack.git",
-    "path": "skills/full-send",
-    "commit": "1085050f3baed1ac724caa4a8166145fb2ac88af",
+    "path": [
+      "skills/full-send",
+      "skills/full-stop"
+    ],
+    "commit": "b4260d887cf22bd26617cdf86847138577d46414",
     "license": "MIT, kept in skills/full-send/LICENSE",
-    "note": "astack-authored skill. Omits tstack's proof and scope rules because prove-it-works, implement, bug-fix, and laziness-protocol cover them. Allows --admin, which tstack bans, at the user's choice."
+    "files": {
+      "skills/full-send/SKILL.md": "skills/full-send/SKILL.md",
+      "skills/full-stop/SKILL.md": "skills/full-send/SKILL.md"
+    },
+    "note": "Folds tstack full-stop's no-merge guardrails (disabling auto-merge and leaving merge queues, plus converting open PRs to draft with a WIP: prefix on user pushback) into full-send. Wires both single-PR and multi-PR runs into long-run-guard's run_state.py, keeps astack's relay guard, assumed-decisions log, T3 Code watch and thread-message rules, and explicit --admin merge authorization."
   },
   "council": {
     "repository": "https://github.com/t3dotgg/tstack.git",
