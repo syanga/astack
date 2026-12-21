@@ -29,7 +29,7 @@ Run the other checks that repository instructions require, such as lint or typec
 
 ## Publish the result
 
-When the user limited publication, such as to the conversation only, report results there instead of publishing them. Otherwise, when you or a delegated reviewer runs tests for a PR, publish each result with the PR helper. It posts a PR comment and sets one `astack/tests/<suite>` commit status per suite on the PR commit you name:
+When the user limited publication, such as to the conversation only, report results there instead of publishing them. Publish only runs on a committed tree, and name that commit as `tested`. Report a run on uncommitted changes in the PR description, marked as uncommitted, and publish it after the tested tree is committed and pushed. Without a publication limit, when you or a delegated reviewer runs tests for a PR, publish each result with the PR helper. It posts a PR comment and sets one `astack/tests/<suite>` commit status per suite on the PR commit you name:
 
 ```bash
 python3 "<ship-pr directory>/scripts/pr.py" post-tests --pr <n> --commit <PR head SHA> --result-file <file> --model <model name>
