@@ -42,6 +42,10 @@ class SettingsTests(InstallerFixture):
                          {"autoMemoryEnabled": False, "hooks": installed("claude.json")})
         self.assertEqual(json.loads((self.home / ".codex/hooks.json").read_text()),
                          {"hooks": installed("codex-hooks.json")})
+        for event, groups in installed("codex-hooks.json").items():
+            labels = [hook.get("statusMessage") for group in groups for hook in group["hooks"]]
+            self.assertTrue(all(isinstance(label, str) and label.strip() for label in labels), event)
+            self.assertEqual(len(labels), len(set(labels)), event)
         self.assertEqual(before, (codex.read_bytes(), codex.stat().st_mtime_ns))
         self.assertEqual(self.manifest()["version"], 3)
         self.assertEqual(list(self.manifest()["settings"]["codex"]), [str(self.home.resolve() / ".codex/hooks.json")])
