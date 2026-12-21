@@ -175,7 +175,7 @@
   "teach": {
     "repository": "https://github.com/cursor/plugins.git",
     "path": "pstack/skills/teach",
-    "commit": "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
+    "commit": "6e5454d3122958dd6a90e7299668a37cf2440ec3",
     "license": "MIT, copied from pstack/LICENSE to skills/teach/LICENSE",
     "note": "Preserves the upstream teaching directive, five-step conversational workflow, progressive diagrams, and concrete examples. Shortens the description, reads how and why by sibling paths, scopes investigation before dispatch, and returns findings for a single teaching explanation. Adapts image generation to available tools and the user's requested colors. Links the existing unslop skill."
   },
@@ -249,7 +249,7 @@
     "path": [
       "pstack/skills/tdd",
       "skills/engineering/tdd",
-      "skills"
+      "skills/full-send/SKILL.md"
     ],
     "commit": [
       "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
@@ -257,6 +257,11 @@
       "1a1d7b076a633d31a33b2f3b984b7f9a9351246d"
     ],
     "license": "MIT, kept in skills/tdd/LICENSE-pstack, skills/tdd/LICENSE-mattpocock, and skills/tdd/LICENSE-tstack",
+    "files": {
+      "pstack/skills/tdd/SKILL.md": "skills/tdd/BUG-FIX.md",
+      "skills/engineering/tdd": "skills/tdd",
+      "skills/full-send/SKILL.md": "skills/tdd/BUG-FIX.md"
+    },
     "note": "Matt supplies the main skill and test-quality references. Pstack supplies BUG-FIX.md. The description leaves bug fixes to bug-fix, which links BUG-FIX.md, so every fix request takes one path. The description names the task, feature work, because agents given a feature request skipped a description that named only the method. Existing agreed test boundaries carry forward. Refactoring after green is allowed when it simplifies code without changing behavior. Replaces the upstream cuts in b0b9c7a and 70b2dc8 with astack's own trim, which keeps every rule. BUG-FIX.md takes tstack 1a1d7b0's rule that a failing-before test is proof, not automatically a permanent CI test, so it stays only when it clears the repository's testing bar."
   },
   "to-spec": {
