@@ -83,7 +83,7 @@ STATUS_BY_OUTCOME = {"fail": "failure", "incomplete": "error", "pass": "success"
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 STATUS_DESCRIPTION_LIMIT = 140
 
-PASSED = {"SUCCESS", "NEUTRAL"}
+PASSED = {"SUCCESS"}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", None}
 
 
@@ -154,7 +154,7 @@ def classify_check(check):
         state = check.get("conclusion") if check.get("status") == "COMPLETED" else check.get("status")
     if state in PASSED:
         kind = "passed"
-    elif state == "SKIPPED":
+    elif state in ("SKIPPED", "NEUTRAL"):
         kind = "skipped"
     elif state in PENDING:
         kind = "pending"

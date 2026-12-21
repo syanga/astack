@@ -12,7 +12,7 @@ Give every other GitHub comment you post for the user the same first line. Befor
 
 review-pr reports its findings in the conversation. Its findings never become signed GitHub reviews. Publish test results under [Publish the result](../open-pr/test-results.md#publish-the-result).
 
-When a fix-and-review run converges on a PR, add its verdict line to the PR description, above the model attribution:
+When a fix-and-review run converges on a PR, add its verdict line to the PR description, above the model attribution. Add it only when the run's base is the PR's merge base with its target, or a commit that an earlier verdict line on this PR names, so the line covers every commit in the PR:
 
 ```markdown
 Reviewed with review-pr at <head SHA>: <n> passes with <reviewer model name>. Verdict: approved.

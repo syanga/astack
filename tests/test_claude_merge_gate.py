@@ -19,7 +19,7 @@ HEAD = 'a' * 40
 OLD = 'b' * 40
 URL = 'https://github.com/o/r/pull/5'
 VIEW_FIELDS = ['--json', 'url,headRefOid,statusCheckRollup']
-REVIEWS_CALL = ['api', '--paginate', 'repos/o/r/pulls/5/reviews',
+REVIEWS_CALL = ['api', '--hostname', 'github.com', '--paginate', 'repos/o/r/pulls/5/reviews',
                 '--jq', '.[] | {login: .user.login, type: .user.type, state: .state}']
 CODEX_LAUNCHER = LAUNCHER.replace('hook.py"', 'hook.py" --codex').replace(' || exit 1', '')
 
@@ -193,6 +193,8 @@ class MergeGateTests(unittest.TestCase):
             'flag': (bash(chained), CODEX_LAUNCHER),
             'codex event': (dict(bash(chained), turn_id='t1', model='gpt-5'), LAUNCHER.replace(' || exit 1', '')),
             'argv command': (dict(bash(''), tool_input={'command': ['bash', '-lc', chained]}), CODEX_LAUNCHER),
+            'argv with a spaced value': (dict(bash(''), tool_input={
+                'command': ['gh', 'pr', 'merge', '5', '--subject', 'fix --help']}), CODEX_LAUNCHER),
         }
         for name, (event, launcher) in events.items():
             with self.subTest(name):

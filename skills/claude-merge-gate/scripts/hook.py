@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -121,9 +122,9 @@ def refusal(request: MergeRequest, cwd: str) -> str | None:
         url = pr.get('url') or label
         if request.head != head:
             return UNPINNED.format(head=head, url=url)
-        owner, name, _, number = url.split('/')[3:7]
+        host, owner, name, _, number = url.split('/')[2:7]
         reviews = [json.loads(line) for line in gh(
-            ['api', '--paginate', 'repos/{}/{}/pulls/{}/reviews'.format(owner, name, number),
+            ['api', '--hostname', host, '--paginate', 'repos/{}/{}/pulls/{}/reviews'.format(owner, name, number),
              '--jq', '.[] | {login: .user.login, type: .user.type, state: .state}'], cwd, deadline).splitlines()
             if line.strip()]
         found = problems(pr.get('statusCheckRollup') or [], reviews)
@@ -139,7 +140,7 @@ def command_text(tool_input: dict) -> str:
     command = tool_input.get('command') or ''
     if isinstance(command, list):
         shell_script = len(command) == 3 and command[1] in ('-c', '-lc')
-        return command[2] if shell_script else ' '.join(command)
+        return command[2] if shell_script else shlex.join(command)
     return command
 
 
