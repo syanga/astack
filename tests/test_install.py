@@ -93,8 +93,11 @@ class InstallerTests(InstallerFixture):
             "SessionStart": {"source": "resume"},
             "Stop": {"stop_hook_active": False},
         }
-        env = {key: value for key, value in os.environ.items() if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME")}
-        env.update(HOME=str(self.home), ASTACK_CACHE_DIR=str(self.root / "cache"))
+        temp = self.root / "tmp"
+        temp.mkdir()
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "TEMP", "TMP")}
+        env.update(HOME=str(self.home), ASTACK_CACHE_DIR=str(self.root / "cache"), TMPDIR=str(temp))
         for settings in (".claude/settings.json", ".codex/hooks.json"):
             hooks = json.loads((self.home / settings).read_text())["hooks"]
             self.assertEqual(set(hooks), set(events))
