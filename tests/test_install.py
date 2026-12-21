@@ -81,6 +81,33 @@ class InstallerTests(InstallerFixture):
         self.assertFalse(list(self.home.rglob("replace-with-skill-name")))
         self.assertEqual(set(self.manifest()["targets"]), {"claude", "codex", "antigravity", "jobgate"})
 
+    def test_installed_hooks_of_both_harnesses_run_from_installed_skills(self):
+        shutil.rmtree(self.repo / "skills")
+        shutil.copytree(SOURCE / "skills", self.repo / "skills",
+                        ignore=shutil.ignore_patterns(".*", "__pycache__", "node_modules"))
+        self.run_installer("--target", "claude", "--target", "codex")
+        transcript = self.root / "session.jsonl"
+        transcript.write_text("")
+        events = {
+            "PreToolUse": {"tool_name": "Bash", "tool_input": {"command": "ls"}},
+            "SessionStart": {"source": "resume"},
+            "Stop": {"stop_hook_active": False},
+        }
+        env = {key: value for key, value in os.environ.items() if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME")}
+        env.update(HOME=str(self.home), ASTACK_CACHE_DIR=str(self.root / "cache"))
+        for settings in (".claude/settings.json", ".codex/hooks.json"):
+            hooks = json.loads((self.home / settings).read_text())["hooks"]
+            self.assertEqual(set(hooks), set(events))
+            for event, groups in hooks.items():
+                for handler in (handler for group in groups for handler in group["hooks"]):
+                    with self.subTest(settings=settings, command=handler["command"]):
+                        payload = dict(events[event], session_id="s", transcript_path=str(transcript),
+                                       cwd=str(self.root), hook_event_name=event)
+                        result = subprocess.run(["sh", "-c", handler["command"]], input=json.dumps(payload),
+                                                capture_output=True, text=True, env=env, cwd=str(self.root),
+                                                timeout=60)
+                        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
     def test_dependency_cache_is_not_installed_or_validated_as_skill_source(self):
         cache = self.skill / "scripts/node_modules"
         cache.mkdir()

@@ -3,16 +3,23 @@ from __future__ import annotations
 
 import json
 import mmap
+import os
 from pathlib import Path
 import re
 import sys
 from typing import NamedTuple
 
+import run_state
 
-FULL_SEND_MARKER = b'full-send</command-name>'
+
+RUN_STATE = Path(os.path.abspath(__file__)).parent / 'run_state.py'
+FULL_SEND_MARKERS = (b'full-send</command-name>', b'<name>full-send</name>')
+RUN_STATE_MARKER = run_state.STATE_FILE.encode()
+CODEX_FULL_SEND = '<skill>\n<name>full-send</name>\n'
 FULL_SEND = re.compile(r'<command-message>[^<]*</command-message>\n<command-name>/?full-send</command-name>'
                        r'(?:\n<command-args>.*</command-args>)?', re.S)
 STORE = re.compile(r'`(/[^`\n]+)/assumed-decisions\.md`|(?<![\w`])(/[^\s`\'"()<>\[\]{}\\*]+)/assumed-decisions\.md')
+RUN_STATE_PATH = re.compile(r'`(/[^`\n]+/run-state\.json)`|(?<![\w`])(/[^\s`\'"()<>\[\]{}\\*]+/run-state\.json)')
 DISPATCH = re.compile(r'^\d+\.\s+Dispatch (paused|resumed)', re.M)
 OPEN_GATE = re.compile(r'^## (\S+)\n+- Status: open$', re.M)
 FINISHED = ('done', 'abandoned', 'zombie-reconciled')
@@ -26,6 +33,7 @@ class Entry(NamedTuple):
     snapshot: bool
     full_send: bool
     stores: list[str]
+    run_states: list[str]
 
 
 class Unit(NamedTuple):
@@ -46,7 +54,13 @@ def texts_of(entry: dict) -> list[str]:
             if isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str)]
 
 
+def paths_in(pattern: re.Pattern, texts: list[str]) -> list[str]:
+    return [match.group(1) or match.group(2) for text in texts for match in pattern.finditer(text)]
+
+
 def read_entries(data: bytes) -> list[Entry]:
+    if b'"session_meta"' in data.split(b'\n', 1)[0]:
+        return read_codex_entries(data)
     entries = []
     for line in data.split(b'\n'):
         if b'"uuid"' not in line:
@@ -60,15 +74,42 @@ def read_entries(data: bytes) -> list[Entry]:
         parent = entry.get('parentUuid') or entry.get('logicalParentUuid')
         content = content_of(entry)
         sidechain = bool(entry.get('isSidechain'))
-        stores = [match.group(1) or match.group(2)
-                  for text in (texts_of(entry) if entry.get('type') == 'assistant' else [])
-                  for match in STORE.finditer(text)]
+        said = texts_of(entry) if entry.get('type') == 'assistant' else []
         entries.append(Entry(
             uuid=entry['uuid'], parent=parent if isinstance(parent, str) else None, sidechain=sidechain,
             snapshot=entry.get('type') == 'system' and entry.get('subtype') == 'file_snapshot',
             full_send=(entry.get('type') == 'user' and not sidechain and isinstance(content, str)
                        and FULL_SEND.fullmatch(content.strip()) is not None),
-            stores=stores))
+            stores=paths_in(STORE, said), run_states=paths_in(RUN_STATE_PATH, said)))
+    return entries
+
+
+def read_codex_entries(data: bytes) -> list[Entry]:
+    """Codex appends each message to its rollout in order, and compaction keeps the earlier lines."""
+    entries, previous = [], None
+    for number, line in enumerate(data.split(b'\n')):
+        if b'"response_item"' not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        payload = record.get('payload')
+        if (record.get('type') != 'response_item' or not isinstance(payload, dict)
+                or payload.get('type') != 'message'):
+            continue
+        content = payload.get('content')
+        texts = [block['text'] for block in content if isinstance(block, dict) and isinstance(block.get('text'), str)
+                 and block.get('type') in ('input_text', 'output_text')] if isinstance(content, list) else []
+        said = texts if payload.get('role') == 'assistant' else []
+        uuid = 'line-{}'.format(number)
+        entries.append(Entry(
+            uuid=uuid, parent=previous, sidechain=False, snapshot=False,
+            full_send=payload.get('role') == 'user' and any(text.startswith(CODEX_FULL_SEND) for text in texts),
+            stores=paths_in(STORE, said), run_states=paths_in(RUN_STATE_PATH, said)))
+        previous = uuid
     return entries
 
 
@@ -143,24 +184,79 @@ def block_message(store: Path, unfinished: list[Unit], gates: list[str]) -> str:
     ).format(store=store, units=listed, gates=', '.join(gates) or 'none')
 
 
-def mentions_full_send(path: Path) -> bool:
+def mentions_any(path: Path, markers: tuple[bytes, ...]) -> bool:
     with open(path, 'rb') as handle:
         try:
             with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                return data.find(FULL_SEND_MARKER) >= 0
+                return any(data.find(marker) >= 0 for marker in markers)
         except ValueError:
             return False
+
+
+def pointed_run(session_id) -> tuple[Path, dict] | None:
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    try:
+        path = Path(json.loads(run_state.pointer_path(session_id).read_text(encoding='utf-8'))['state'])
+        return path, run_state.read_state(path)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def mentioned_run(history: list[Entry]) -> tuple[Path, dict] | None:
+    for path in reversed([Path(found) for entry in history for found in entry.run_states]):
+        try:
+            return path, run_state.read_state(path)
+        except run_state.RunStateError:
+            continue
+    return None
+
+
+def run_block_message(path: Path, state: dict, unfinished: list[dict]) -> str:
+    listed = ', '.join('{} ({})'.format(unit['id'], unit['state']) for unit in unfinished[:LISTED_UNITS])
+    if len(unfinished) > LISTED_UNITS:
+        listed += ', and {} more'.format(len(unfinished) - LISTED_UNITS)
+    budget = state['budget']
+    progress = 'Iteration {}{}.'.format(state['iteration'], '' if budget is None else ' of a budget of {}'.format(budget))
+    if budget is not None and state['iteration'] >= budget:
+        progress += ' The budget is spent: report the result, then finish the run or pause it.'
+    update = 'python3 {} update --state {}'.format(RUN_STATE, path)
+    return (
+        'This session runs a {mode} run, and its state is active. The state file is {path}. Predicate: {predicate}. '
+        '{progress} PR: {pr}. Merging is {merge}. Unfinished units: {units}. Before you end the turn, continue the '
+        'run: dispatch ready work, start the next iteration, or take the next step toward the predicate. If a worker, '
+        'delegate, background job, or another thread will wake this session, record it with `{update} --unit '
+        '<id>=running`, then end the turn. If the run waits on a decision from the user, run `{update} --status '
+        'waiting_gate`. If the user asked to pause, run `{update} --status paused`. When the predicate holds, run '
+        '`python3 {script} finish --state {path}`.'
+    ).format(mode=state['mode'], path=path, predicate=state['predicate'] or 'none recorded', progress=progress,
+             pr=state['pr'] or 'none recorded', merge='authorized' if state['merge_authorized'] else 'not authorized',
+             units=listed or 'none recorded', update=update, script=RUN_STATE)
+
+
+def run_block_reason(path: Path, state: dict) -> str | None:
+    if state['status'] != 'active' or any(unit['state'] == 'running' for unit in state['units']):
+        return None
+    return run_block_message(path, state, [unit for unit in state['units'] if unit['state'] not in FINISHED])
 
 
 def block_reason(event: dict) -> str | None:
     if event.get('stop_hook_active') or event.get('background_tasks') or event.get('session_crons'):
         return None
+    run = pointed_run(event.get('session_id'))
+    if run is not None:
+        return run_block_reason(*run)
     try:
         path = Path(event['transcript_path'])
-        data = path.read_bytes() if mentions_full_send(path) else None
+        found = mentions_any(path, FULL_SEND_MARKERS + (RUN_STATE_MARKER,))
+        data = path.read_bytes() if found else None
     except (KeyError, TypeError, OSError):
         return None
-    store = program_store(active_history(read_entries(data))) if data is not None else None
+    history = active_history(read_entries(data)) if data is not None else []
+    run = mentioned_run(history)
+    if run is not None:
+        return run_block_reason(*run)
+    store = program_store(history)
     if store is None:
         return None
     try:

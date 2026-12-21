@@ -11,9 +11,11 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
-HOOK = REPO / 'skills/claude-restore-skills/scripts/hook.py'
+HOOK = REPO / 'skills/restore-skills/scripts/hook.py'
 ENTRY = json.loads((REPO / 'settings/claude.json').read_text())['hooks']['SessionStart']['$entries'][0]
 LAUNCHERS = [hook['command'] for hook in ENTRY['hooks']]
+CODEX_ENTRY = json.loads((REPO / 'settings/codex-hooks.json').read_text())['hooks']['SessionStart']['$entries'][0]
+CODEX_LAUNCHERS = [hook['command'] for hook in CODEX_ENTRY['hooks']]
 HEADER = ('Earlier history of this session is no longer in context. Before it dropped out, the user invoked '
           'these skills, in this order: {}. The text of each follows. Continue each unfinished task from '
           'where its work stands, and skip steps already done.')
@@ -76,7 +78,7 @@ class RestoreSkillsHookTests(unittest.TestCase):
         self.home = self.root / 'home'
         self.temp = self.root / 'tmp'
         self.temp.mkdir()
-        shutil.copytree(REPO / 'skills/claude-restore-skills', self.home / '.claude/skills/claude-restore-skills',
+        shutil.copytree(REPO / 'skills/restore-skills', self.home / '.claude/skills/restore-skills',
                         ignore=shutil.ignore_patterns('__pycache__'))
         self.env = {key: value for key, value in os.environ.items() if key != 'CLAUDE_CONFIG_DIR'}
         self.env.update(HOME=str(self.home), TMPDIR=str(self.temp))
@@ -319,6 +321,154 @@ class RestoreSkillsHookTests(unittest.TestCase):
         self.assertEqual(len(parts), len(LAUNCHERS))
         self.assertEqual(restored, kept + notice)
         self.assertTrue(kept.endswith('z' * 99))
+
+
+
+class CodexRollout:
+    def __init__(self, home):
+        self.home = home
+        self.lines = [{'type': 'session_meta', 'payload': {'id': 'thread', 'cwd': str(home)}}]
+
+    def message(self, role, text):
+        kind = 'output_text' if role == 'assistant' else 'input_text'
+        self.lines.append({'type': 'response_item',
+                           'payload': {'type': 'message', 'role': role, 'content': [{'type': kind, 'text': text}]}})
+        self.lines.append({'type': 'event_msg', 'payload': {'type': 'token_count'}})
+
+    def invoke(self, name, prompt, recorded='Recorded text.'):
+        self.message('user', prompt)
+        self.message('user', '<skill>\n<name>{0}</name>\n<path>{1}/.agents/skills/{0}/SKILL.md</path>\n---\n'
+                             'name: {0}\ndescription: test\n---\n\n{2}\n</skill>'.format(name, self.home, recorded))
+        self.message('assistant', 'Working.')
+
+    def compact(self):
+        kept = [line['payload'] for line in self.lines if line['type'] == 'response_item'
+                and line['payload']['role'] == 'user' and not line['payload']['content'][0]['text'].startswith('<skill>')]
+        self.lines.append({'type': 'compacted', 'payload': {'message': '', 'replacement_history': kept + [
+            {'type': 'compaction', 'encrypted_content': 'summary'}]}})
+
+    def write(self, path):
+        path.write_text(''.join(json.dumps(line) + '\n' for line in self.lines))
+
+
+class CodexRestoreSkillsTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.home = self.root / 'home'
+        self.temp = self.root / 'tmp'
+        self.temp.mkdir()
+        shutil.copytree(REPO / 'skills/restore-skills', self.home / '.agents/skills/restore-skills',
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        self.env = {key: value for key, value in os.environ.items() if key != 'CODEX_HOME'}
+        self.env.update(HOME=str(self.home), TMPDIR=str(self.temp))
+        self.rollout = CodexRollout(self.home)
+
+    def skill(self, name, body):
+        folder = self.home / '.agents/skills' / name
+        folder.mkdir(parents=True)
+        (folder / 'SKILL.md').write_text('---\nname: {}\ndescription: test\n---\n\n{}\n'.format(name, body))
+
+    def context(self, source='resume', transcript='write'):
+        path = self.root / 'rollout.jsonl'
+        self.rollout.write(path)
+        event = json.dumps({'session_id': 'thread', 'transcript_path': str(path) if transcript else None,
+                            'cwd': str(self.root), 'hook_event_name': 'SessionStart', 'model': 'gpt',
+                            'permission_mode': 'default', 'source': source})
+        outputs = []
+        for launcher in CODEX_LAUNCHERS:
+            completed = subprocess.run(['sh', '-c', launcher], input=event, capture_output=True, text=True,
+                                       env=self.env, timeout=30)
+            self.assertEqual((completed.returncode, completed.stderr), (0, ''))
+            if completed.stdout:
+                output = json.loads(completed.stdout)
+                self.assertEqual(set(output), {'hookSpecificOutput'})
+                self.assertEqual(set(output['hookSpecificOutput']), {'hookEventName', 'additionalContext'})
+                self.assertEqual(output['hookSpecificOutput']['hookEventName'], 'SessionStart')
+                self.assertLess(len(output['hookSpecificOutput']['additionalContext']), 10000)
+                outputs.append(output['hookSpecificOutput']['additionalContext'])
+        return '\n'.join(outputs)
+
+    def block(self, name, text, prompt):
+        return ('<skill name="{0}">\nBase directory for this skill: {1}/.agents/skills/{0}\n\n{2}\n\n\n'
+                'ARGUMENTS: {3}\n</skill>').format(name, self.home, text, prompt)
+
+    def test_codex_settings_register_each_part_for_resume_and_compact(self):
+        self.assertEqual(CODEX_ENTRY['matcher'], 'resume|compact')
+        self.assertEqual([re.sub(r'\$HOME/\.agents', '', launcher) for launcher in CODEX_LAUNCHERS],
+                         [re.sub(r'\$\{CLAUDE_CONFIG_DIR:-\$HOME/\.claude\}', '', launcher) for launcher in LAUNCHERS])
+
+    def test_compact_restores_each_skill_the_user_named_with_its_current_text_and_prompt(self):
+        self.skill('council', 'Current council.')
+        self.skill('hillclimb', 'Current hillclimb.')
+        self.rollout.invoke('council', 'Review this with $council please.')
+        self.rollout.invoke('hillclimb', 'Then $hillclimb the p95.')
+        self.rollout.message('user', 'Keep going.')
+        self.assertEqual(self.context('compact'), '\n\n'.join([
+            HEADER.format('`$council Review this with $council please.`, `$hillclimb Then $hillclimb the p95.`'),
+            self.block('council', 'Current council.', 'Review this with $council please.'),
+            self.block('hillclimb', 'Current hillclimb.', 'Then $hillclimb the p95.')]))
+        self.rollout.compact()
+        self.assertIn('Current hillclimb.', self.context('compact'))
+
+    def test_resume_restores_only_skills_the_last_compaction_dropped(self):
+        self.skill('council', 'Current council.')
+        self.skill('hillclimb', 'Current hillclimb.')
+        self.assertEqual(self.context('resume'), '')
+        self.rollout.invoke('council', 'Use $council.')
+        self.assertEqual(self.context('resume'), '')
+        self.rollout.compact()
+        self.rollout.invoke('hillclimb', 'Use $hillclimb.')
+        context = self.context('resume')
+        self.assertIn(self.block('council', 'Current council.', 'Use $council.'), context)
+        self.assertNotIn('Current hillclimb.', context)
+
+    def test_an_earlier_restoration_still_in_context_is_not_repeated(self):
+        self.skill('council', 'Current council.')
+        self.rollout.invoke('council', 'Use $council.')
+        self.rollout.compact()
+        restored = self.context('compact')
+        self.rollout.message('developer', restored)
+        self.assertEqual(self.context('resume'), '')
+        self.rollout.compact()
+        self.assertEqual(self.context('resume'), restored)
+
+    def test_the_newest_invocation_of_a_skill_wins(self):
+        self.skill('council', 'Current council.')
+        self.rollout.invoke('council', 'First $council.')
+        self.rollout.invoke('council', 'Second $council.')
+        context = self.context('compact')
+        self.assertIn(HEADER.format('`$council Second $council.`'), context)
+        self.assertEqual(context.count('<skill name="council">'), 1)
+
+    def test_a_deleted_skill_falls_back_to_the_text_recorded_without_frontmatter(self):
+        self.rollout.invoke('gone', 'Use $gone now.', recorded='# Gone\n\nRecorded steps.')
+        self.assertIn(self.block('gone', '# Gone\n\nRecorded steps.', 'Use $gone now.'), self.context('compact'))
+
+    def test_skills_the_model_read_itself_and_bare_mentions_are_not_restored(self):
+        self.skill('council', 'Current council.')
+        self.rollout.message('user', 'What does $council do?')
+        self.rollout.lines.append({'type': 'response_item', 'payload': {
+            'type': 'function_call_output', 'call_id': 'c1',
+            'output': '<skill>\n<name>council</name>\n<path>{}/.agents/skills/council/SKILL.md</path>\n'
+                      'text\n</skill>'.format(self.home)}})
+        self.assertEqual(self.context('compact'), '')
+
+    def test_a_prompt_that_does_not_name_the_skill_is_not_its_arguments(self):
+        self.skill('council', 'Current council.')
+        self.rollout.message('user', 'Unrelated message.')
+        self.rollout.message('user', '<skill>\n<name>council</name>\n<path>{}/.agents/skills/council/SKILL.md'
+                                     '</path>\ntext\n</skill>'.format(self.home))
+        context = self.context('compact')
+        self.assertIn(HEADER.format('`$council`'), context)
+        self.assertNotIn('ARGUMENTS', context)
+
+    def test_startup_and_a_missing_transcript_restore_nothing(self):
+        self.skill('council', 'Current council.')
+        self.rollout.invoke('council', 'Use $council.')
+        self.assertEqual(self.context('startup'), '')
+        self.assertEqual(self.context('compact', transcript=None), '')
 
 
 if __name__ == '__main__':

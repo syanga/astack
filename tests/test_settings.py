@@ -22,26 +22,77 @@ class SettingsTests(InstallerFixture):
         (self.repo / "settings" / (target + ".json")).write_text(json.dumps(values))
 
     def config(self, target, content):
-        path = self.home / (".claude/settings.json" if target == "claude" else ".codex/config.toml")
+        path = self.home / {"claude": ".claude/settings.json", "codex": ".codex/config.toml",
+                            "codex-hooks": ".codex/hooks.json"}[target]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content.encode())
         path.chmod(0o640)
         return path
 
-    def test_defaults_disable_claude_memory_and_never_read_codex_config(self):
+    def test_defaults_install_both_harnesses_hooks_and_never_read_codex_config(self):
         codex = self.config("codex", "not even valid TOML; leave untouched\n")
         before = codex.read_bytes(), codex.stat().st_mtime_ns
         self.run_installer()
-        hooks = json.loads((self.repo / "settings/claude.json").read_text())["hooks"]
+
+        def installed(source):
+            hooks = json.loads((self.repo / "settings" / source).read_text())["hooks"]
+            return {event: entries["$entries"] for event, entries in hooks.items()}
+
         self.assertEqual(json.loads((self.home / ".claude/settings.json").read_text()),
-                         {"autoMemoryEnabled": False,
-                          "hooks": {event: entries["$entries"] for event, entries in hooks.items()}})
+                         {"autoMemoryEnabled": False, "hooks": installed("claude.json")})
+        self.assertEqual(json.loads((self.home / ".codex/hooks.json").read_text()),
+                         {"hooks": installed("codex-hooks.json")})
         self.assertEqual(before, (codex.read_bytes(), codex.stat().st_mtime_ns))
         self.assertEqual(self.manifest()["version"], 3)
-        self.assertNotIn("codex", self.manifest()["settings"])
+        self.assertEqual(list(self.manifest()["settings"]["codex"]), [str(self.home.resolve() / ".codex/hooks.json")])
         self.run_installer(command="uninstall")
         self.assertFalse((self.home / ".claude/settings.json").exists())
+        self.assertFalse((self.home / ".codex/hooks.json").exists())
         self.assertEqual(codex.read_bytes(), before[0])
+
+    def test_codex_hooks_join_user_hooks_beside_config_toml_and_restore_both_exactly(self):
+        self.source("codex", {"model_reasoning_effort": "high"})
+        self.source("codex-hooks", {"hooks": {"PreToolUse": {"$entries": [HOOK]}, "Stop": {"$entries": [OTHER]}}})
+        originals = {
+            "codex": 'model_reasoning_effort = "low"\n',
+            "codex-hooks": '{"description": "mine", "hooks": {"PreToolUse": [%s]}}\n' % json.dumps(MINE),
+        }
+        paths = {name: self.config(name, text) for name, text in originals.items()}
+        self.run_installer("--target", "codex")
+        self.assertEqual(json.loads(paths["codex-hooks"].read_text()),
+                         {"description": "mine", "hooks": {"PreToolUse": [MINE, HOOK], "Stop": [OTHER]}})
+        self.assertIn(b'model_reasoning_effort = "high"', paths["codex"].read_bytes())
+        self.assertEqual(set(self.manifest()["settings"]["codex"]), {str(path.resolve()) for path in paths.values()})
+
+        user = json.loads(paths["codex-hooks"].read_text())
+        user["hooks"]["Stop"].insert(0, MINE)
+        paths["codex-hooks"].write_text(json.dumps(user))
+        self.source("codex-hooks", {"hooks": {"Stop": {"$entries": [HOOK]}}})
+        self.run_installer("--target", "codex")
+        self.assertEqual(json.loads(paths["codex-hooks"].read_text())["hooks"],
+                         {"PreToolUse": [MINE], "Stop": [MINE, HOOK]})
+
+        self.run_installer("--target", "codex", command="uninstall")
+        self.assertEqual(paths["codex"].read_text(), originals["codex"])
+        self.assertEqual(json.loads(paths["codex-hooks"].read_text()),
+                         {"description": "mine", "hooks": {"PreToolUse": [MINE], "Stop": [MINE]}})
+        self.assertNotIn("codex", self.manifest()["settings"])
+
+    def test_a_settings_file_added_to_an_installed_harness_installs_without_uninstalling(self):
+        registry = self.repo / "harnesses.json"
+        current = registry.read_text()
+        config = json.loads(current)
+        config["codex"]["settings"] = config["codex"]["settings"][:1]
+        registry.write_text(json.dumps(config))
+        self.source("codex", {"model_reasoning_effort": "high"})
+        self.run_installer("--target", "codex")
+        self.assertFalse((self.home / ".codex/hooks.json").exists())
+        registry.write_text(current)
+        self.run_installer("--target", "codex")
+        self.assertTrue((self.home / ".codex/hooks.json").exists())
+        self.run_installer("--target", "codex", command="uninstall")
+        self.assertFalse((self.home / ".codex/hooks.json").exists())
+        self.assertFalse((self.home / ".codex/config.toml").exists())
 
     def test_both_harnesses_install_update_and_exact_restore(self):
         self.source("codex", {"model_reasoning_effort": "high", "features": {"memories": False}})
@@ -231,7 +282,7 @@ class SettingsTests(InstallerFixture):
     def test_settings_cannot_overlap_payload_or_other_harness(self):
         registry = self.repo / "harnesses.json"
         config = json.loads(registry.read_text())
-        config["claude"]["settings"]["suffix"] = "CLAUDE.md"
+        config["claude"]["settings"][0]["suffix"] = "CLAUDE.md"
         registry.write_text(json.dumps(config))
         result = self.run_installer(success=False)
         self.assertIn("distinct destinations", result.stderr)
@@ -240,7 +291,7 @@ class SettingsTests(InstallerFixture):
     def test_two_harnesses_cannot_share_a_settings_file_across_runs(self):
         registry = self.repo / "harnesses.json"
         config = json.loads(registry.read_text())
-        config["codex"]["settings"] = dict(config["claude"]["settings"], source="codex.json")
+        config["codex"]["settings"] = [dict(config["claude"]["settings"][0], source="codex.json")]
         registry.write_text(json.dumps(config))
         self.source("codex", {"model": "gpt-5"})
         self.run_installer("--target", "claude")
@@ -254,7 +305,8 @@ class SettingsTests(InstallerFixture):
         module = self.manager()
         env = {"CLAUDE_CONFIG_DIR": str(self.root / "custom claude"), "CODEX_HOME": str(self.root / "custom codex")}
         self.run_with_config(module, env, "install")
-        paths = [Path(env["CLAUDE_CONFIG_DIR"]) / "settings.json", Path(env["CODEX_HOME"]) / "config.toml"]
+        paths = [Path(env["CLAUDE_CONFIG_DIR"]) / "settings.json", Path(env["CODEX_HOME"]) / "config.toml",
+                 Path(env["CODEX_HOME"]) / "hooks.json"]
         self.assertTrue(all(p.exists() for p in paths))
         self.assertTrue(all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in paths))
         self.run_with_config(module, {}, "uninstall")

@@ -1,0 +1,374 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+REPO = Path(__file__).resolve().parents[1]
+COMMANDS = {harness: json.loads((REPO / 'settings' / source).read_text())['hooks']['Stop']['$entries'][0]['hooks'][0]
+            ['command'] for harness, source in (('claude', 'claude.json'), ('codex', 'codex-hooks.json'))}
+COMMAND = COMMANDS['claude']
+RUN_STATE = REPO / 'skills/long-run-guard/scripts/run_state.py'
+# Codex parses Stop output strictly: it rejects keys outside stop.command.output in codex-cli 0.179.0.
+CODEX_STOP_KEYS = {'continue', 'decision', 'reason', 'stopReason', 'suppressOutput', 'systemMessage'}
+HEADER = 'id\ttrack\tstate\tbranch\tpr\tsha\tbrief\tagent\n'
+FULL_SEND = ('<command-message>full-send</command-message>\n<command-name>/full-send</command-name>\n'
+             '<command-args>the plan</command-args>')
+OPEN_GATE = '# Gates\n\n## G1\n\n- Status: open\n- Question: Ship?\n'
+
+
+class FullSendGuardTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.home = self.root / 'home'
+        for skills in ('.claude/skills', '.agents/skills'):
+            shutil.copytree(REPO / 'skills/long-run-guard', self.home / skills / 'long-run-guard',
+                            ignore=shutil.ignore_patterns('__pycache__'))
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ASTACK_CACHE_DIR')}
+        self.env.update(HOME=str(self.home))
+        self.store = self.make_store('program', ('api', 'done'), ('ui', 'pending'))
+        self.entries = []
+        self.add('user', FULL_SEND)
+        self.say('Store: `{}/assumed-decisions.md`'.format(self.store))
+
+    def make_store(self, name, *units):
+        store = self.root / 'project/.scratch' / name
+        store.mkdir(parents=True)
+        self.units(store, *units)
+        return store
+
+    def units(self, store, *rows):
+        (store / 'units.tsv').write_text(HEADER + ''.join('{}\tmain\t{}\t\t\t\t\t\n'.format(*row) for row in rows))
+
+    def add(self, kind, content, parent='last', **extra):
+        uuid = 'u{}'.format(len(self.entries))
+        if parent == 'last':
+            parent = self.entries[-1]['uuid'] if self.entries else None
+        self.entries.append({'type': kind, 'uuid': uuid, 'parentUuid': parent, 'isSidechain': False,
+                             'message': {'role': kind, 'content': content}, **extra})
+        return uuid
+
+    def say(self, text, parent='last'):
+        return self.add('assistant', [{'type': 'text', 'text': text}], parent=parent)
+
+    def stop(self, **event):
+        path = self.root / 'session.jsonl'
+        path.write_text(''.join(json.dumps(entry) + '\n' for entry in self.entries))
+        payload = {'session_id': 's', 'transcript_path': str(path), 'hook_event_name': 'Stop',
+                   'stop_hook_active': False, 'background_tasks': [], 'session_crons': [], **event}
+        result = subprocess.run(['sh', '-c', COMMAND], input=json.dumps(payload), capture_output=True, text=True,
+                                env=self.env, timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        if not result.stdout:
+            return None
+        output = json.loads(result.stdout)
+        self.assertEqual(output['decision'], 'block')
+        return output['reason']
+
+    def test_blocks_each_idle_turn_end_once(self):
+        self.units(self.store, ('api', 'done'), ('ui', 'pending'), ('db', 'merge-ready'))
+        (self.store / 'gates.md').write_text(OPEN_GATE + '\n## G2\n\n- Status: resolved\n- Question: Name?\n'
+                                                         '- Answer: ui\n')
+        reason = self.stop()
+        self.assertIn(str(self.store), reason)
+        self.assertIn('ui (pending), db (merge-ready)', reason)
+        self.assertIn('G1', reason)
+        self.assertNotIn('G2', reason)
+        self.assertIsNone(self.stop(stop_hook_active=True))
+        self.add('user', 'status?')
+        self.say('Nothing is running.')
+        self.assertIn('ui (pending), db (merge-ready)', self.stop())
+
+    def test_work_that_will_wake_the_session_lets_the_turn_end(self):
+        task = {'id': 'b1', 'type': 'shell', 'status': 'running', 'description': 'tests'}
+        cron = {'id': 'c1', 'schedule': '*/5 * * * *', 'recurring': True, 'prompt': 'check'}
+        self.assertIsNone(self.stop(background_tasks=[task]))
+        self.assertIsNone(self.stop(session_crons=[cron]))
+        self.units(self.store, ('api', 'running'), ('ui', 'pending'))
+        self.assertIsNone(self.stop())
+        self.units(self.store, ('api', 'done'), ('ui', 'needs-verify'))
+        self.assertIn('ui (needs-verify)', self.stop())
+
+    def test_blocked_units_wait_only_while_a_gate_is_open(self):
+        self.units(self.store, ('api', 'done'), ('ui', 'abandoned'), ('db', 'blocked'), ('ops', 'zombie-reconciled'))
+        (self.store / 'gates.md').write_text(OPEN_GATE)
+        self.assertIsNone(self.stop())
+        (self.store / 'gates.md').write_text(OPEN_GATE.replace('open', 'resolved') + '- Answer: yes\n')
+        self.assertIn('db (blocked)', self.stop())
+
+    def test_a_dispatch_pause_lets_the_turn_end_until_it_is_released(self):
+        orders = '1. Use the plan.\n2. Dispatch paused: the user is away. Release when they return.\n'
+        (self.store / 'preferences.md').write_text(orders)
+        self.assertIsNone(self.stop())
+        (self.store / 'preferences.md').write_text(orders + '3. Dispatch resumed: the user returned.\n')
+        self.assertIn('ui (pending)', self.stop())
+
+    def test_only_a_full_send_command_on_the_active_history_counts(self):
+        self.entries[0]['message']['content'] = 'Why did ' + FULL_SEND + ' stop?'
+        self.assertIsNone(self.stop())
+        self.entries[0]['message']['content'] = [{'type': 'tool_result', 'tool_use_id': 't1', 'content': FULL_SEND}]
+        self.assertIsNone(self.stop())
+        self.entries[0]['message']['content'] = FULL_SEND
+        self.entries[0]['isSidechain'] = True
+        self.assertIsNone(self.stop())
+        self.entries[0]['isSidechain'] = False
+        self.entries.insert(0, ['uuid', FULL_SEND])
+        self.assertIn('ui (pending)', self.stop())
+        del self.entries[0]
+        start = self.say('Ready.', parent=None)
+        self.entries[0]['parentUuid'] = start
+        self.add('user', 'Never mind; write the docs instead.', parent=start)
+        self.assertIsNone(self.stop())
+
+    def test_history_a_broken_resume_dropped_still_counts(self):
+        self.add('user', 'Continue.', parent='never-written')
+        self.say('Nothing is running.')
+        self.assertIn('ui (pending)', self.stop())
+
+    def test_file_snapshots_are_not_part_of_the_history(self):
+        snapshot = {'type': 'system', 'subtype': 'file_snapshot', 'parentUuid': None, 'isSidechain': False}
+        self.entries.append(dict(snapshot, uuid='before-break'))
+        self.add('user', 'Continue.', parent='never-written')
+        self.say('Nothing is running.')
+        self.entries.append(dict(snapshot, uuid='newest'))
+        self.assertIn('ui (pending)', self.stop())
+
+    def test_the_store_is_the_first_one_the_coordinator_names_after_the_command(self):
+        earlier = self.make_store('earlier', ('old', 'pending'))
+        spaced = self.make_store('my program', ('new', 'pending'))
+        named = self.entries[1]['message']['content'][0]
+        named['text'] = 'Store: `{}/assumed-decisions.md`. Earlier: {}/assumed-decisions.md'.format(spaced, earlier)
+        self.entries.insert(0, {'type': 'assistant', 'uuid': 'before', 'parentUuid': None, 'isSidechain': False,
+                                'message': {'role': 'assistant', 'content': [
+                                    {'type': 'text', 'text': '{}/assumed-decisions.md'.format(earlier)}]}})
+        self.entries[1]['parentUuid'] = 'before'
+        self.add('user', [{'type': 'tool_result', 'tool_use_id': 't1',
+                           'content': '{}/assumed-decisions.md'.format(self.store)}])
+        self.say('Later I may also read {}/assumed-decisions.md.'.format(self.store))
+        self.assertIn('new (pending)', self.stop())
+        named['text'] = 'Store: {}/assumed-decisions.md. Earlier: `{}/assumed-decisions.md`'.format(self.store, earlier)
+        self.assertIn('ui (pending)', self.stop())
+        named['text'] = 'Store: {}/assumed-decisions.md.'.format(self.root / 'project/.scratch/single')
+        self.assertIsNone(self.stop())
+
+
+
+class RunStateGuardTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.home = self.root / 'home'
+        for skills in ('.claude/skills', '.agents/skills'):
+            shutil.copytree(REPO / 'skills/long-run-guard', self.home / skills / 'long-run-guard',
+                            ignore=shutil.ignore_patterns('__pycache__'))
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ASTACK_CACHE_DIR')}
+        self.env.update(HOME=str(self.home))
+        self.transcript = self.root / 'empty.jsonl'
+        self.transcript.write_text('')
+
+    def run_state(self, *arguments, session='s1', variable='CLAUDE_CODE_SESSION_ID', success=True, **extra):
+        env = dict(self.env, **extra)
+        if session:
+            env[variable] = session
+        result = subprocess.run([sys.executable, str(RUN_STATE), *arguments], env=env, cwd=str(self.root),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        return result
+
+    def init(self, name, mode='hillclimb', *arguments, session='s1'):
+        store = self.root / 'project/.scratch' / name
+        self.run_state('init', '--store', str(store), '--mode', mode, *arguments, session=session)
+        return store / 'run-state.json'
+
+    def stop(self, harness='claude', session='s1', transcript=None, **event):
+        common = {'session_id': session, 'transcript_path': str(transcript or self.transcript),
+                  'hook_event_name': 'Stop', 'stop_hook_active': False}
+        if harness == 'claude':
+            payload = dict(common, background_tasks=[], session_crons=[])
+        else:
+            payload = dict(common, cwd=str(self.root), model='gpt', permission_mode='default',
+                           last_assistant_message=None, turn_id='t1')
+        payload.update(event)
+        result = subprocess.run(['sh', '-c', COMMANDS[harness]], input=json.dumps(payload), capture_output=True,
+                                text=True, env=self.env, cwd=str(self.root), timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        if not result.stdout:
+            return None
+        output = json.loads(result.stdout)
+        self.assertEqual(set(output), {'decision', 'reason'})
+        self.assertLessEqual(set(output), CODEX_STOP_KEYS)
+        self.assertEqual(output['decision'], 'block')
+        self.assertIsInstance(output['reason'], str)
+        return output['reason']
+
+    def claude_transcript(self, *messages):
+        entries, parent = [], None
+        for number, (kind, content) in enumerate(messages):
+            if kind == 'assistant':
+                content = [{'type': 'text', 'text': content}]
+            entries.append({'type': kind, 'uuid': 'u{}'.format(number), 'parentUuid': parent, 'isSidechain': False,
+                            'message': {'role': kind, 'content': content}})
+            parent = 'u{}'.format(number)
+        path = self.root / 'claude.jsonl'
+        path.write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
+        return path
+
+    def codex_rollout(self, *messages):
+        lines = [{'type': 'session_meta', 'payload': {'id': 'thread', 'cwd': str(self.root)}}]
+        for role, text in messages:
+            kind = 'output_text' if role == 'assistant' else 'input_text'
+            lines.append({'type': 'response_item',
+                          'payload': {'type': 'message', 'role': role, 'content': [{'type': kind, 'text': text}]}})
+            lines.append({'type': 'event_msg', 'payload': {'type': 'token_count'}})
+        path = self.root / 'rollout.jsonl'
+        path.write_text(''.join(json.dumps(line) + '\n' for line in lines))
+        return path
+
+    def test_an_active_run_blocks_each_mode_in_both_harnesses_until_its_status_lets_the_turn_end(self):
+        for mode in ('full-send', 'orchestrate', 'hillclimb', 'hillclimb-council'):
+            with self.subTest(mode=mode):
+                state = self.init(mode, mode, '--predicate', 'p95 under 200 ms', session=mode)
+                for harness in ('claude', 'codex'):
+                    reason = self.stop(harness, session=mode)
+                    for text in (mode + ' run', str(state), 'p95 under 200 ms', str(RUN_STATE).split('/skills/')[1]):
+                        self.assertIn(text, reason.replace(str(self.home), ''))
+                for status in ('waiting_gate', 'paused'):
+                    self.run_state('update', '--status', status, session=mode)
+                    self.assertIsNone(self.stop('claude', session=mode))
+                    self.assertIsNone(self.stop('codex', session=mode))
+                self.run_state('update', '--status', 'active', session=mode)
+                self.assertIsNotNone(self.stop('codex', session=mode))
+                self.run_state('finish', session=mode)
+                self.assertIsNone(self.stop('claude', session=mode))
+                self.assertIsNone(self.stop('codex', session=mode))
+                self.assertEqual(json.loads(state.read_text())['status'], 'done')
+
+    def test_a_second_stop_and_claude_background_work_let_the_turn_end(self):
+        self.init('run')
+        self.assertIsNone(self.stop('claude', stop_hook_active=True))
+        self.assertIsNone(self.stop('codex', stop_hook_active=True))
+        self.assertIsNone(self.stop('claude', background_tasks=[{'id': 'b1', 'status': 'running'}]))
+        self.assertIsNone(self.stop('claude', session_crons=[{'id': 'c1'}]))
+        self.assertIsNotNone(self.stop('claude'))
+
+    def test_a_running_unit_lets_the_turn_end_and_unfinished_units_are_named(self):
+        self.init('program', 'orchestrate', '--unit', 'api=done', '--unit', 'ui=pending', '--pr', 'https://pr/1',
+                  '--merge-authorized')
+        reason = self.stop('codex')
+        self.assertIn('Unfinished units: ui (pending).', reason)
+        self.assertIn('PR: https://pr/1. Merging is authorized.', reason)
+        self.run_state('update', '--unit', 'reviewer=running')
+        self.assertIsNone(self.stop('codex'))
+        self.run_state('update', '--unit', 'reviewer=done', '--unit', 'ui=abandoned', '--no-merge-authorized')
+        reason = self.stop('claude')
+        self.assertIn('Unfinished units: none recorded.', reason)
+        self.assertIn('Merging is not authorized.', reason)
+
+    def test_a_spent_budget_asks_for_the_result(self):
+        self.init('climb', 'hillclimb', '--budget', '2')
+        self.assertIn('Iteration 0 of a budget of 2.', self.stop())
+        self.run_state('update', '--next-iteration')
+        self.run_state('update', '--next-iteration')
+        reason = self.stop()
+        self.assertIn('Iteration 2 of a budget of 2. The budget is spent', reason)
+
+    def test_commands_find_the_run_through_the_session_registration(self):
+        state = self.init('run', 'hillclimb', '--predicate', 'p')
+        pointer = self.home / '.cache/astack/active-runs/s1.json'
+        self.assertEqual(json.loads(pointer.read_text())['state'], str(state.resolve()))
+        self.run_state('update', '--iteration', '3', '--predicate', 'q')
+        status = json.loads(self.run_state('status').stdout)
+        self.assertEqual({key: status[key] for key in ('mode', 'status', 'iteration', 'predicate', 'store_dir')},
+                         {'mode': 'hillclimb', 'status': 'active', 'iteration': 3, 'predicate': 'q',
+                          'store_dir': str(state.parent.resolve())})
+        self.run_state('update', '--next-iteration', session='codex-thread', variable='CODEX_THREAD_ID',
+                       success=False)
+        self.run_state('update', '--next-iteration', '--store', str(state.parent), session='codex-thread',
+                       variable='CODEX_THREAD_ID')
+        self.run_state('update', '--next-iteration', '--session-id', 'codex-thread', session=None)
+        self.assertEqual(json.loads(state.read_text())['iteration'], 5)
+        self.assertIn('no session id', self.run_state('status', session=None, success=False).stderr)
+        self.run_state('clear')
+        self.assertFalse(pointer.exists())
+        self.assertTrue(state.exists())
+        self.run_state('status', success=False)
+        self.assertIsNone(self.stop())
+        self.run_state('status', session='codex-thread', variable='CODEX_THREAD_ID')
+
+    def test_cache_directory_override_holds_the_registration(self):
+        cache = self.root / 'cache dir'
+        self.env['ASTACK_CACHE_DIR'] = str(cache)
+        self.init('run')
+        self.assertTrue((cache / 'active-runs/s1.json').exists())
+        self.assertFalse((self.home / '.cache').exists())
+        self.assertIsNotNone(self.stop())
+
+    def test_init_refuses_to_replace_an_unfinished_run(self):
+        self.init('run')
+        result = self.run_state('init', '--store', str(self.root / 'project/.scratch/run'), '--mode', 'orchestrate',
+                                success=False)
+        self.assertIn('already holds a run that is active', result.stderr)
+        self.run_state('init', '--store', str(self.root / 'project/.scratch/run'), '--mode', 'orchestrate', '--force')
+        self.run_state('finish')
+        self.init('run', 'full-send')
+        self.assertIn('full-send run', self.stop())
+
+    def test_invalid_input_and_unreadable_state_are_refused_and_let_the_turn_end(self):
+        self.run_state('init', '--store', str(self.root / 'bad'), '--mode', 'hillclimb', '--unit', 'no-state',
+                       success=False)
+        state = self.init('run')
+        state.write_text('{"mode": "hillclimb", "status": "active"}')
+        self.assertIn('invalid', self.run_state('status', success=False).stderr)
+        self.assertIsNone(self.stop())
+
+    def test_without_a_registration_the_newest_run_state_path_the_assistant_wrote_counts(self):
+        older = self.init('older', session='elsewhere')
+        newer = self.init('newer', session='elsewhere')
+        transcript = self.claude_transcript(('user', 'Climb.'), ('assistant', 'Run state: `{}`'.format(older)))
+        self.assertIn(str(older), self.stop('claude', session='new-session', transcript=transcript))
+        self.run_state('finish', '--store', str(newer.parent), session='elsewhere')
+        transcript = self.claude_transcript(('user', 'Climb.'), ('assistant', 'Run state: {}'.format(older)),
+                                            ('assistant', 'Next run: {}'.format(newer)))
+        self.assertIsNone(self.stop('claude', session='new-session', transcript=transcript))
+        transcript = self.claude_transcript(('user', [{'type': 'tool_result', 'tool_use_id': 't1',
+                                                       'content': 'Run state: {}'.format(older)}]))
+        self.assertIsNone(self.stop('claude', session='new-session', transcript=transcript))
+        rollout = self.codex_rollout(('user', 'Climb.'), ('assistant', 'Run state: {}.'.format(older)))
+        self.assertIn(str(older), self.stop('codex', session='new-thread', transcript=rollout))
+        rollout = self.codex_rollout(('user', 'Read {}'.format(older)))
+        self.assertIsNone(self.stop('codex', session='new-thread', transcript=rollout))
+
+    def test_a_registered_run_takes_precedence_over_a_legacy_full_send_store(self):
+        store = self.root / 'project/.scratch/program'
+        store.mkdir(parents=True)
+        (store / 'units.tsv').write_text(HEADER + 'ui\tmain\tpending\t\t\t\t\t\n')
+        transcript = self.claude_transcript(('user', FULL_SEND),
+                                            ('assistant', 'Store: `{}/assumed-decisions.md`'.format(store)))
+        self.assertIn('ui (pending)', self.stop('claude', transcript=transcript))
+        self.init('run', 'full-send')
+        self.run_state('update', '--status', 'waiting_gate')
+        self.assertIsNone(self.stop('claude', transcript=transcript))
+
+    def test_codex_legacy_full_send_store_counts_only_after_the_user_names_the_skill(self):
+        store = self.root / 'project/.scratch/program'
+        store.mkdir(parents=True)
+        (store / 'units.tsv').write_text(HEADER + 'ui\tmain\tpending\t\t\t\t\t\n')
+        skill = '<skill>\n<name>full-send</name>\n<path>/skills/full-send/SKILL.md</path>\n# Full send\n</skill>'
+        said = 'Store: `{}/assumed-decisions.md`'.format(store)
+        rollout = self.codex_rollout(('user', '$full-send the plan'), ('user', skill), ('assistant', said))
+        self.assertIn('ui (pending)', self.stop('codex', transcript=rollout))
+        rollout = self.codex_rollout(('user', 'Read the full-send skill and run it.'), ('assistant', said))
+        self.assertIsNone(self.stop('codex', transcript=rollout))
+
+
+if __name__ == '__main__':
+    unittest.main()
