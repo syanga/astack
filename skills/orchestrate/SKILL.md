@@ -60,7 +60,7 @@ Collapse this template to a short paragraph for a trivial unit, keeping goal, sc
 4. **Scale.** Dispatch a rolling window of ready units up to available slots, marking each `running` in `run-state.json`. Relay upstream reports downstream and keep sibling communication upward only.
 5. **Drain and verify.** Treat completions as queue events, not interrupts. Finish your current write or decision, then drain in batches: inspect receipts and live [`pr.py status`](../ship-pr/pr-work.md), dispatch independent verifiers for code-ready heads instead of deep-reviewing inline, update `run-state.json`, reconcile checkouts per [account for worker checkouts](../worktree-cleanup/PROGRAM.md#account-for-worker-checkouts), and append an `overview.md` handoff.
 6. **Land.** Within merge authorization, land verified PRs continuously via [ship-pr](../ship-pr/SKILL.md) and confirm merged state before advancing dependents. Otherwise keep them merge-ready. Watch merged PRs for post-merge CI breaks.
-7. **Close.** Drain remaining completions, reconcile every worker, verify the done predicate against live PR state and final-head receipts, audit `decisions.tsv`, run `run_state.py finish --store "<store>"`, and follow [STATE.md#close](STATE.md#close).
+7. **Close.** Drain remaining completions, reconcile every worker, verify the done predicate against live PR state and final-head receipts, audit `decisions.tsv`, and follow [STATE.md#close](STATE.md#close) (which calls `run_state.py finish` only when no outer workflow owns `run-state.json`).
 
 ## Stack safety
 
