@@ -2,27 +2,8 @@
 
 Apply when wiring validation, error handling, or framework adapters.
 
-Place validation, type narrowing, and error handling at system boundaries. Inside the boundary, trust the types. Business logic lives in pure functions. The shell, the thin layer that does input and output, stays mechanical.
+Validate, narrow types, and handle errors where data crosses a system boundary (CLI args, config files, external APIs, network). Inside, trust the types. Parse raw data into domain types at the boundary. Expose domain concepts across it, not transport, storage, framework, or wire types. Keep general-purpose mechanism inside and special-purpose policy at the edge.
 
-**The pattern:**
-- **At boundaries** (CLI args, config files, external APIs, network protocols): validate, return errors, handle defensively.
-- **Inside the system:** typed data, error propagation, no re-validation.
-- **Across the boundary.** Expose domain concepts, not the boundary's private representation. Keep general-purpose mechanism inside and special-purpose policy at the edge.
+Business logic lives in pure functions with no framework dependencies, such as a parser from raw bytes to typed state, a prompt builder from structured state to a string, or a scorer from state to results. The shell that calls them does the input and output and stays thin.
 
-**Applications:**
-
-Validation and error handling:
-- Validate config at parse time (the boundary), not inside business logic
-- Parse raw data into domain types at the boundary
-- Do not re-export transport, storage, framework, or wire types through the public surface
-- No redundant nil checks deep in call chains if the boundary already validated
-
-Code organization:
-- Business logic in pure functions with no framework dependencies
-- Parse functions: pure transforms from raw bytes to typed state
-- Prompt construction: structured state in, string out
-- Scoring and assessment: pure transforms from state to results
-
-**The tests:**
-- "Does this check repeat a guarantee already established by the boundary or the types?" If yes, it is redundant.
-- "Can this be a pure function that the shell just calls?" If yes, extract it.
+Two tests. Does this check repeat a guarantee the boundary or the types already established, such as a nil check deep in a call chain? If yes, it is redundant. Can this be a pure function the shell just calls? If yes, extract it.

@@ -26,7 +26,7 @@ Used by `wayfinder`. The **map** is a file with one **child** file per ticket.
   session's `Owner:` before work or dispatch. Other sessions request a claim
   from that coordinator; they do not race a read followed by a file write.
 - **Resolve**: append the answer under `## Answer`, set `Status: resolved`, then
-  append a context pointer with the gist and link to Decisions so far in the map.
+  add a context pointer with the gist and link under the map's `## Decisions so far` heading.
   Workers return resolutions to the coordinator for this update.
 - **Release**: when a session stops, retain its findings and return an unfinished
   ticket to `open` with an empty owner. Reassign a stale claim only after checking

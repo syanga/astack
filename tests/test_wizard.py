@@ -258,6 +258,26 @@ finish
                 self.assertEqual(env_file.read_text(), original)
                 self.assertNotIn(stored, result.stdout + result.stderr)
 
+    def test_undecodable_existing_value_is_asked_again_instead_of_kept_or_wiped(self):
+        for prompt in ('ask TOKEN "Token:"', 'ask_secret TOKEN "Token:"'):
+            with self.subTest(prompt=prompt):
+                env_file = self.root / ".env"
+                env_file.write_text('OTHER=keep\nTOKEN="${OTHER}"\n')
+                result = self.run_wizard(prompt + '\nwrite_env TOKEN "$TOKEN"\n', "\n\nnew\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(env_file.read_text(), "OTHER=keep\nTOKEN=new\n")
+                self.assertEqual(result.stdout.count("couldn't read the saved TOKEN"), 2)
+                self.assertNotIn("${OTHER}", result.stdout + result.stderr)
+
+    def test_runs_on_a_terminal_without_dim_text(self):
+        tput = self.root / "bin/tput"
+        tput.write_text('#!/bin/sh\ncase "$1" in colors) echo 8 ;; dim) exit 1 ;; esac\n')
+        tput.chmod(0o755)
+        code, output, stderr = self.run_in_terminal(self.library_script('note "Hint"\nfinish\n'))
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(b"\033[2mHint", output)
+        self.assertIn(b"Setup complete", output)
+
     def test_action_only_wizard_finishes(self):
         result = self.run_wizard('stage "Manual action"\npause "Done?"\nfinish\n', "\n")
         self.assertEqual(result.returncode, 0, result.stderr)

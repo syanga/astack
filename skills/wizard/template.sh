@@ -3,8 +3,8 @@
 set -euo pipefail
 
 if [[ -t 1 ]] && command -v tput >/dev/null 2>&1 && [[ "$(tput colors 2>/dev/null || echo 0)" -ge 8 ]]; then
-  BOLD=$(tput bold); DIM=$(tput dim); RESET=$(tput sgr0)
-  BLUE=$(tput setaf 4); GREEN=$(tput setaf 2); YELLOW=$(tput setaf 3)
+  BOLD=$(tput bold || true); DIM=$(tput dim || printf '\033[2m'); RESET=$(tput sgr0 || true)
+  BLUE=$(tput setaf 4 || true); GREEN=$(tput setaf 2 || true); YELLOW=$(tput setaf 3 || true)
 else
   BOLD=""; DIM=""; RESET=""; BLUE=""; GREEN=""; YELLOW=""
 fi
@@ -116,20 +116,34 @@ _existing() {
     value=${value%%#*}
     value="${value#"${value%%[![:space:]]*}"}"
     value="${value%"${value##*[![:space:]]}"}"
-    if [[ "$value" == *\'* || "$value" == *\"* ]]; then
-      printf 'Unsupported .env quoting; use the project configuration tooling.\n' >&2
-      return 2
-    fi
+    [[ "$value" == *\'* || "$value" == *\"* ]] && return 3
   fi
-  _quote_env "$value" >/dev/null || return 2
+  _quote_env "$value" >/dev/null 2>&1 || return 3
   printf '%s' "$value"
+}
+
+_current() {
+  local rc=0
+  undecodable=0
+  current=$(_existing "$1") || rc=$?
+  case $rc in
+    0) ;;
+    3) undecodable=1 ;;
+    *) exit "$rc" ;;
+  esac
+}
+
+_reask() {
+  (( undecodable )) && [[ -z "$input" ]] || return 1
+  warn "couldn't read the saved $1 in $ENV_FILE, so enter it again"
 }
 
 # ask KEY "Prompt" reads a value into $KEY. Offers the existing .env value as
 # a default on re-runs (Enter keeps it). Visible input (non-secret), edited with Readline at a terminal.
+# A saved value it can't decode must be typed again: a bare Enter re-prompts.
 ask() {
-  local key="$1" prompt="$2" current input p s=$'\001' e=$'\002' inputrc user_inputrc
-  current=$(_existing "$key") || exit $?
+  local key="$1" prompt="$2" current undecodable input p s=$'\001' e=$'\002' inputrc="" user_inputrc
+  _current "$key"
   if [[ -t 0 ]]; then
     # Readline needs the colour codes wrapped in \001..\002 to place the cursor.
     p="  $s$BOLD$e$prompt$s$RESET$e "
@@ -139,31 +153,39 @@ ask() {
     [[ -n "${INPUTRC:-}" || -r "$user_inputrc" ]] || user_inputrc=/etc/inputrc
     printf '$include %s\nset disable-completion on\n' "$user_inputrc" > "$inputrc"
     local INPUTRC="$inputrc"
-    IFS= read -e -r -p "$p" input || { rm -f "$inputrc"; _input_ended; }
-    rm -f "$inputrc"
-  else
-    if [[ -n "$current" ]]; then
-      printf '  %s%s%s %s[Enter keeps current]%s ' "$BOLD" "$prompt" "$RESET" "$DIM" "$RESET"
-    else
-      printf '  %s%s%s ' "$BOLD" "$prompt" "$RESET"
-    fi
-    IFS= read -r input || _input_ended
   fi
+  while :; do
+    if [[ -n "$inputrc" ]]; then
+      IFS= read -e -r -p "$p" input || { rm -f "$inputrc"; _input_ended; }
+    else
+      if [[ -n "$current" ]]; then
+        printf '  %s%s%s %s[Enter keeps current]%s ' "$BOLD" "$prompt" "$RESET" "$DIM" "$RESET"
+      else
+        printf '  %s%s%s ' "$BOLD" "$prompt" "$RESET"
+      fi
+      IFS= read -r input || _input_ended
+    fi
+    _reask "$key" || break
+  done
+  [[ -z "$inputrc" ]] || rm -f "$inputrc"
   [[ -z "$input" && -n "$current" ]] && input="$current"
   printf -v "$key" '%s' "$input"
 }
 
 # ask_secret KEY "Prompt" is like ask, but input is hidden.
 ask_secret() {
-  local key="$1" prompt="$2" current input
-  current=$(_existing "$key") || exit $?
-  if [[ -n "$current" ]]; then
-    printf '  %s%s%s %s[Enter keeps current]%s ' "$BOLD" "$prompt" "$RESET" "$DIM" "$RESET"
-  else
-    printf '  %s%s%s ' "$BOLD" "$prompt" "$RESET"
-  fi
-  IFS= read -rs input || _input_ended
-  printf '\n'
+  local key="$1" prompt="$2" current undecodable input
+  _current "$key"
+  while :; do
+    if [[ -n "$current" ]]; then
+      printf '  %s%s%s %s[Enter keeps current]%s ' "$BOLD" "$prompt" "$RESET" "$DIM" "$RESET"
+    else
+      printf '  %s%s%s ' "$BOLD" "$prompt" "$RESET"
+    fi
+    IFS= read -rs input || _input_ended
+    printf '\n'
+    _reask "$key" || break
+  done
   [[ -z "$input" && -n "$current" ]] && input="$current"
   printf -v "$key" '%s' "$input"
 }

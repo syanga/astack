@@ -2,22 +2,18 @@
 
 Apply when designing commands, lifecycle steps, or processing loops that run amid crashes, restarts, and retries.
 
-Design operations so they converge to the correct state regardless of how many times they run or where the previous run stopped. Every state-mutating operation should answer: "What happens if this runs twice? What happens if the previous run crashed halfway?"
+Design every state-changing operation to converge to the correct state however many times it runs and wherever the previous run stopped.
 
-**The idea:** derive each step from the state that exists, not from what the previous run meant to do. Read the current state, compare it to the goal, and apply only the difference.
+Derive each step from the state that exists, not from what the previous run meant to do. Read the current state, compare it to the goal, and apply only the difference.
 
-Anything a run leaves behind, such as a lock, a temporary file, a half-written record, or a claimed job, must be recognizable as stale by the next run. Judge staleness by evidence that stays true wherever the previous run could have stopped, not only in the common case.
+Anything a run leaves behind (a lock, a temporary file, a half-written record, a claimed job) must be recognizable as stale by the next run. Judge staleness by evidence that holds wherever the previous run could have stopped, not only in the common case.
 
-**The pattern:**
-- Convergent startup: scan for existing state, clean stale artifacts, adopt live sessions
-- Content-based cleanup: compare by content equivalence, not creation order
-- Atomic writes: write to a temporary path and rename it into place
-- Self-healing locks: create the lock exclusively, for example by linking a fully written temporary file into place, which fails if the lock exists. Record the holder's PID, process start time, and boot ID, since a PID alone can be reused after a crash or reboot
-- Idempotent scheduling: failed work respawns cleanly, fresh input regenerated after each cycle
+These patterns apply the principle:
 
-**The test:**
-1. What happens if this runs twice in a row?
-2. What happens if the previous run crashed at every possible point?
-3. Does re-execution converge to the same end state?
+- **Convergent startup.** Scan for existing state, clean stale artifacts, and adopt live sessions.
+- **Content-based cleanup.** Compare by content, not by creation order.
+- **Atomic writes.** Write to a temporary path and rename it into place.
+- **Self-healing locks.** Create the lock exclusively, for example by linking a fully written temporary file into place. Record the holder's PID, process start time, and boot ID, because a PID alone can be reused after a crash or reboot.
+- **Idempotent scheduling.** Failed work respawns cleanly, and fresh input is regenerated after each cycle.
 
-If any answer is "it depends on what state was left behind," the operation needs a reconciliation step.
+The test: what happens if this runs twice? What if the previous run crashed at every possible point? If the answer depends on what was left behind, add a reconciliation step.

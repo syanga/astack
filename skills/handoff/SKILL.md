@@ -16,6 +16,8 @@ Keep planning-only handoffs in the map when present, otherwise in a standalone n
 
 ## Capture the resume point
 
+Start the document with the date and time you wrote it. Tell the next agent that every claim was true then but may have moved on, so it checks any state, such as branches, PRs, and issues, before acting on it.
+
 Include the goal and current scope, decisions made, completed and pending work, verification evidence and its limits, blockers, and the exact next action. Record execution, merge, and publication authorization already given and any approvals still needed.
 
 For coding work, identify the repository, worktree, branch, head SHA, and uncommitted changes. Identify active workers and who still owns their work. Link resource and preview cleanup records so the next session can preserve or tear down what this session started. Writing a handoff alone does not stop workers or transfer ownership.
