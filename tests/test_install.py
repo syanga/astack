@@ -110,6 +110,15 @@ class InstallerTests(InstallerFixture):
                                                 capture_output=True, text=True, env=env, cwd=str(self.root),
                                                 timeout=60)
                         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        codex_merge_gate = json.loads((self.home / ".codex/hooks.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        denied = subprocess.run(
+            ["sh", "-c", codex_merge_gate],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr merge 5 && true"},
+                              "session_id": "s", "transcript_path": str(transcript), "cwd": str(self.root),
+                              "hook_event_name": "PreToolUse", "turn_id": "t1"}),
+            capture_output=True, text=True, env=env, cwd=str(self.root), timeout=60)
+        self.assertEqual((denied.returncode, denied.stdout), (2, ""))
+        self.assertIn("gh pr merge", denied.stderr)
 
     def test_dependency_cache_is_not_installed_or_validated_as_skill_source(self):
         cache = self.skill / "scripts/node_modules"
