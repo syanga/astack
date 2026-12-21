@@ -17,7 +17,7 @@ Use **report-only** for standalone review requests. Use **fix-and-review** when 
 4. List the files that document the repository's coding standards, such as `AGENTS.md`, `CODING_STANDARDS.md`, and `CONTRIBUTING.md`. For TypeScript, add [TypeScript guidance](../typescript-best-practices/SKILL.md).
 5. For a visual change as [implement](../implement/SKILL.md) step 5 defines it, collect that step's head and shipped-page screenshots. Take them when they are missing.
 6. Run the checks that cover the change, reusing published results under [test results](../open-pr/test-results.md). Count staged, unstaged, and untracked files as changed since every published result. Record each result, marking runs on uncommitted work, and note checks that are missing or failed before review.
-7. Record `git diff --shortstat <base> <head>` for a PR head, or `git diff --shortstat <base>` and the line count of untracked files, as the starting size.
+7. Record the starting size of the change from step 2: `git diff --shortstat <base> <head>` when reviewing only committed PR state, or `git diff --shortstat <base>` plus the line count of in-scope untracked files when local edits are included.
 8. Set the pass limit: the number of passes the user names, otherwise 3. Use 5 when the change touches security, authentication, permissions, data loss, or concurrency, or when the user asks to harden it.
 
 ## 2. Reviewer
@@ -55,7 +55,7 @@ Send this brief in the first pass. For a CLI reviewer, embed the diff text and l
 ```text
 Review only. Do not edit, commit, push, comment on PRs, or start subagents.
 Repo: <absolute path>
-Base: <sha>. Change: `git diff <base> <head>` for a PR head, or `git diff <base>` plus these untracked files: <paths or "none">.
+Base: <sha>. Change: `git diff <base> <head>` (or `git diff <base>` when local edits are included) plus these untracked files: <paths or "none">.
 Intent: <one or two sentences from the requirements>
 Spec: <path or fetched text, or "none">
 Standards: <standards files>
@@ -84,7 +84,7 @@ Verify each finding and its severity against the code yourself. A rare edge case
 
 In report-only mode, verify the findings, run one pass, and go to step 6.
 
-After the fixes, rerun the affected checks and measure the size again the same way. Stop and check with the user before doing more when the review fixes added more than a quarter of the starting size in changed lines, or added a file the change did not touch before review.
+After the fixes, rerun the affected checks and measure the updated candidate against the pinned base (including uncommitted repairs and new untracked files). Stop and check with the user before doing more when the review fixes added more than a quarter of the starting size in changed lines, or added a file the change did not touch before review.
 
 ## 5. Later passes
 
