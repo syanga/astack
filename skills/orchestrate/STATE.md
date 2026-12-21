@@ -10,7 +10,7 @@ Use the plan's directory, `<project repo>/.scratch/<program>/` by default, resol
 
 Create `<store>/` and `<store>/reports/`, plus `<store>/briefs/` when workers need saved briefs. Create `overview.md` with the owner's session identity, repository, plan path, execution authorization, merge authorization, and done predicate. Create `preferences.md` for numbered standing orders, `gates.md` for human decisions, and `followups.md` for out-of-scope findings. Open `<store>/decisions.tsv` through [show-me-your-work](../show-me-your-work/SKILL.md).
 
-Register the run and seed each planned unit in `run-state.json` through `../long-run-guard/scripts/run_state.py`:
+Register the run and seed each planned unit in `run-state.json` through `../long-run-guard/scripts/run_state.py`. If an outer workflow (such as [full-send](../full-send/SKILL.md)) already initialized `<store>/run-state.json`, update that run with `run_state.py update --store "<store>" --unit ...` instead of calling `init`, keeping the outer mode and merge authorization, and let that outer workflow call `finish`.
 
 ```bash
 python3 "<long-run-guard dir>/scripts/run_state.py" init \
@@ -52,8 +52,8 @@ Read the plan, `run-state.json`, the latest handoff in `overview.md`, `preferenc
 
 Reconcile recorded worktrees, uncommitted changes, branches, live PR state via [`pr.py status`](../ship-pr/pr-work.md), and saved receipts. Preserve partial work and probe surviving workers read-only before reassigning scope. Reconcile worker checkouts per [account for worker checkouts](../worktree-cleanup/PROGRAM.md#account-for-worker-checkouts). Update stale unit states in `run-state.json` and plan checkboxes against live facts. Reuse receipts only when they cover the current SHA (directly or via a valid carry-forward diff) and unchanged acceptance criteria.
 
-If an active hold blocks all execution, report the saved resume point and release condition. Otherwise set `run-state.json` to `active` if resuming from a released pause, select ready units whose dependencies and gates are met, and continue with implement or orchestrate.
+If an active hold blocks all execution, register the store with `run_state.py update --store "<store>" --status paused` (or initialize it paused for a legacy store lacking `run-state.json`) and report the saved resume point and release condition. Otherwise register the run for this session with `run_state.py update --store "<store>" --status active` (or `run_state.py init --store "<store>" --mode orchestrate ...` from the reconciled units when resuming a legacy store lacking `run-state.json`), select ready units whose dependencies and gates are met, and continue with implement or orchestrate.
 
 ## Close
 
-Audit `decisions.tsv` through show-me-your-work and include its Attention findings in the final report. Run `run_state.py finish --store "<store>"` once the done predicate holds (or the program is explicitly abandoned). When cleanup is authorized, follow [program closeout](../worktree-cleanup/PROGRAM.md). Otherwise keep the store and receipts intact.
+Audit `decisions.tsv` through show-me-your-work and include its Attention findings in the final report. If this skill owns `run-state.json` (no outer workflow initialized it), run `run_state.py finish --store "<store>"` once the done predicate holds or the program is explicitly abandoned. When cleanup is authorized, follow [program closeout](../worktree-cleanup/PROGRAM.md). Otherwise keep the store and receipts intact.

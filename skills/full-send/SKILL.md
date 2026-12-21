@@ -17,19 +17,19 @@ Reply to that agent as the brief says instead of calling the question tool or se
 
 ## No merge and WIP on pushback
 
-Under "no merge" or "full stop", stop each PR at merge-ready. Never merge, enable auto-merge, join a merge queue, push to the default branch, or delegate merging. Disable auto-merge and leave any merge queue before starting and before each push.
+Treat "no merge", "full stop", and "full-stop" in the request as **no-merge mode**. In no-merge mode, stop each PR at merge-ready. Never merge, enable auto-merge, join a merge queue, push to the default branch, or delegate merging. Before starting and before each push, inspect existing auto-merge and merge-queue state and ownership per [Finish or merge](../ship-pr/pr-work.md#finish-or-merge): cancel only a pending request owned by this run and verify cancellation, and escalate as a gate if another actor owns it or ownership is unknown.
 
 When a PR is open and the user pushes back, disagrees, asks for changes, or questions the diff, mark it WIP before investigating or editing:
 
 1. Run `gh pr ready --undo` and prefix the title with `WIP:`.
-2. Confirm auto-merge is off and it is not in a merge queue. If merged or closed, stop and report at once.
+2. Confirm auto-merge is off and it is not in a merge queue (cancelling only a request this run owns, and escalating if another actor owns one or ownership is unknown). If merged or closed, stop and report at once.
 3. Keep draft and `WIP:` while iterating or handing back unresolved. Once resolved and pushed, remove `WIP:` and run `gh pr ready` so CI and bots run before stopping at the gate.
 
 ## 1. Start
 
 1. Skip questions for simple or settled tasks (such as after [grilling](../grilling/SKILL.md)). Otherwise ask one round with recommended answers covering blocking questions, unsettled deploys, live systems, destructive actions, or secrets, and whether PRs may merge before live checks needing a later unit. Afterward, reach the user only through gates.
 2. Create `assumed-decisions.md` in `.scratch/<task>/` per [Locate the store](../orchestrate/STATE.md#locate-the-store) with the request and merge authorization.
-3. Initialize `run-state.json` for both single-PR and multi-PR runs via `../long-run-guard/scripts/run_state.py init --store "<store>" --mode full-send --predicate "<done predicate>" --merge-authorized` (`--no-merge-authorized` under "no merge" or "full stop"). Update `--pr`, `--unit <id>=running` or `done`, `--status waiting_gate` or `paused`, and `finish` at close. Post the absolute `run-state.json` and `assumed-decisions.md` paths in the thread after each invocation so [long-run-guard](../long-run-guard/SKILL.md) finds the store.
+3. Initialize `run-state.json` for both single-PR and multi-PR runs via `../long-run-guard/scripts/run_state.py init --store "<store>" --mode full-send --predicate "<done predicate>" --merge-authorized` (`--no-merge-authorized` in no-merge mode). This skill owns `init` and `finish` across nested workflows (such as `orchestrate`, which updates this run without re-initializing). Update `--pr`, `--unit <id>=running` or `done`, `--status waiting_gate` or `paused`, and `finish` at close. Post the absolute `run-state.json` and `assumed-decisions.md` paths in the thread after each invocation so [long-run-guard](../long-run-guard/SKILL.md) finds the store.
 
 ## 2. Route
 
@@ -52,9 +52,9 @@ Before ending a turn, verify a running worker, watcher, timer, or promised messa
 
 ## 5. Merge
 
-Before merging, or reporting merge-ready under "no merge" or "full stop":
+Before merging, or reporting merge-ready in no-merge mode:
 
-1. Get a converged [review-pr](../review-pr/SKILL.md) fix-and-review run on the final head (or user merge confirmation after a pass-limit stop), treating consequential PRs as hardening requests. Run [Finish or merge's](../ship-pr/pr-work.md#finish-or-merge) review check, including under "no merge".
+1. Get a converged [review-pr](../review-pr/SKILL.md) fix-and-review run on the final head (or user merge confirmation after a pass-limit stop), treating consequential PRs as hardening requests. Run [Finish or merge's](../ship-pr/pr-work.md#finish-or-merge) review check, including in no-merge mode.
 2. Wait for a final-head review from each non-advisory review bot seen on this PR or recent merged PRs (never CodeRabbit). In T3 Code, watch with `watch_pull_request` and check [`pr.py status`](../ship-pr/pr-work.md) now and on each wake. Once checks pass and a bot is silent, request a re-review once (if supported) and open or update a silent-bot gate naming that head while keeping the watch on, resolving it if the bot reviews. Elsewhere, run a 30-minute background timer ([run-job](../run-job/SKILL.md) or [codex-background-jobs](../codex-background-jobs/SKILL.md)), request a re-review and start a second timer if the first fires, and open the gate if the second fires.
 3. File actionable follow-ups (including `followups.md`) as GitHub issues linked from the PR, and list other notes under `Deferred follow-ups`.
 

@@ -68,7 +68,7 @@ Prefer independent PRs off the default branch so each lands alone. Stack PRs onl
 
 - Start a unit only when its blocking gates are decided and every dependency has merged or sits below it in its stack with a pushed head. A unit depending on a PR outside its stack waits for that merge and lower-stack restack.
 - Name one stacker per stack in `preferences.md`. Only the stacker rebases, restacks, retargets, or closes stacked PRs. Workers never mutate the stack.
-- Check live [`pr.py status`](../ship-pr/pr-work.md) before landing or admitting upper-stack work, resolving blockers at the lowest unmerged PR first.
+- Check live [`pr.py status`](../ship-pr/pr-work.md) before landing or admitting upper-stack work, resolving blockers at the lowest unmerged PR first. During a restack, wait for the stacker to confirm the complete current chain and reconciled local and remote heads before landing or starting upper-stack work. Conflicting or missing state blocks landing.
 
 ## Verification
 

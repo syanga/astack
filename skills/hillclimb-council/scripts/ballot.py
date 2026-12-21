@@ -19,6 +19,7 @@ import unicodedata
 IMAGE_SUFFIXES = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg')
 TEXT_SUFFIXES = ('.txt', '.md', '.text', '.json')
 BINARY_SUFFIXES = IMAGE_SUFFIXES + ('.pdf', '.ico', '.woff', '.woff2', '.ttf', '.otf', '.mp4', '.webm', '.zip')
+BALLOT_PREFIX = 'hc-ballot-'
 
 
 class BallotError(ValueError):
@@ -39,6 +40,23 @@ def _is_within(path: Path, parent: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _validate_filename(filename: str) -> str:
+    if not filename or '/' in filename or '\\' in filename or filename in ('.', '..') or Path(filename).name != filename:
+        raise BallotError('--filename must be a plain basename: {!r}'.format(filename))
+    return filename
+
+
+def _neutral_single_filename(versions: list[tuple[str, Path]], explicit: str | None) -> str | None:
+    single_files = [src for _, src in versions if src.is_file()]
+    if not single_files:
+        return _validate_filename(explicit) if explicit is not None else None
+    if explicit is not None:
+        return _validate_filename(explicit)
+    suffixes = {src.suffix.lower() for src in single_files if src.suffix}
+    ext = next(iter(suffixes)) if len(suffixes) == 1 else '.txt'
+    return 'document' + ext
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
@@ -135,7 +153,6 @@ def create_ballot(
     versions: list[tuple[str, Path]],
     map_path: Path,
     confirm: bool = False,
-    prefix: str = 'hc-ballot-',
     tmp_root: Path | None = None,
     filename: str | None = None,
 ) -> dict[str, Any]:
@@ -153,6 +170,8 @@ def create_ballot(
         digest = _digest_path(source)
         digests.setdefault(digest, []).append(name)
 
+    neutral_filename = _neutral_single_filename(versions, filename)
+
     canonical_by_name: dict[str, str] = {}
     identical_groups: list[list[str]] = []
     for group in digests.values():
@@ -169,10 +188,10 @@ def create_ballot(
         if c not in canonical_names:
             canonical_names.append(c)
 
-    ballot_dir = Path(tempfile.mkdtemp(prefix=prefix, dir=str(root))).resolve()
+    ballot_dir = Path(tempfile.mkdtemp(prefix=BALLOT_PREFIX, dir=str(root))).resolve()
     confirm_dir: Path | None = None
     if confirm:
-        confirm_dir = Path(tempfile.mkdtemp(prefix=prefix + 'confirm-', dir=str(root))).resolve()
+        confirm_dir = Path(tempfile.mkdtemp(prefix=BALLOT_PREFIX + 'confirm-', dir=str(root))).resolve()
 
     resolved_map = map_path.expanduser().resolve()
     if _is_within(resolved_map, ballot_dir) or (confirm_dir is not None and _is_within(resolved_map, confirm_dir)):
@@ -190,7 +209,7 @@ def create_ballot(
     for name in primary_order:
         label = _unique_label(used_labels)
         primary_labels[name] = label
-        _copy_version(sources[name], ballot_dir / label, filename=filename)
+        _copy_version(sources[name], ballot_dir / label, filename=neutral_filename)
 
     confirm_labels_by_name: dict[str, str] = {}
     if confirm_dir is not None:
@@ -199,7 +218,7 @@ def create_ballot(
         for name in confirm_order:
             label = _unique_label(used_labels)
             confirm_labels_by_name[name] = label
-            _copy_version(sources[name], confirm_dir / label, filename=filename)
+            _copy_version(sources[name], confirm_dir / label, filename=neutral_filename)
 
     versions_meta: dict[str, dict[str, Any]] = {}
     for name, source in versions:
@@ -215,6 +234,7 @@ def create_ballot(
     result = {
         'ballot_dir': str(ballot_dir),
         'confirm_dir': str(confirm_dir) if confirm_dir is not None else None,
+        'filename': neutral_filename,
         'versions': versions_meta,
         'labels': {label: name for name, label in primary_labels.items()},
         'confirm_labels': {label: name for name, label in confirm_labels_by_name.items()},
@@ -298,7 +318,7 @@ def match_quote_tokens(quote_tokens: list[str], text_tokens: list[str]) -> str:
     return 'absent'
 
 
-def _load_text_files(path: Path) -> dict[str, list[str]]:
+def _load_text_files(path: Path, single_filename: str | None = None) -> dict[str, list[str]]:
     """Return {posix_rel_path: tokens} for UTF-8 text files under path, skipping binary files."""
     if not path.exists():
         raise BallotError('text path does not exist: {}'.format(path))
@@ -313,7 +333,7 @@ def _load_text_files(path: Path) -> dict[str, list[str]]:
             text = raw.decode('utf-8')
         except UnicodeDecodeError:
             return result
-        result[path.name] = tokenize_words(text)
+        result[single_filename or path.name] = tokenize_words(text)
         return result
     if path.is_dir():
         for file_path in sorted(path.rglob('*')):
@@ -361,15 +381,13 @@ def _select_file_tokens(file_map: dict[str, list[str]], flaw_file: str | None) -
     ]
     if exact_stem_matches:
         return exact_stem_matches
-    base = Path(normalized).name
-    if base in file_map:
-        return [file_map[base]]
-    base_stem = _strip_known_suffixes(base)
-    base_matches = [
+    if '/' in normalized:
+        return []
+    base_stem = _strip_known_suffixes(normalized)
+    return [
         tokens for rel, tokens in file_map.items()
         if _strip_known_suffixes(Path(rel).name) == base_stem
     ]
-    return base_matches
 
 
 def _match_in_version(
@@ -415,19 +433,27 @@ def _canonical_version(name: str, label_map: dict[str, Any] | None) -> str:
 def _load_ballot_texts(
     label_map: dict[str, Any] | None,
     explicit_texts: list[tuple[str, Path]],
+    single_filename: str | None = None,
 ) -> dict[str, dict[str, list[str]]]:
     texts: dict[str, dict[str, list[str]]] = {}
+    map_filename = single_filename or (label_map.get('filename') if isinstance(label_map, dict) else None)
     if label_map is not None:
+        ballot_dir_raw = label_map.get('ballot_dir')
+        ballot_dir = Path(ballot_dir_raw) if ballot_dir_raw else None
         for name, meta in (label_map.get('versions') or {}).items():
             if meta.get('same_as'):
                 continue
-            source = Path(meta['source'])
-            if source.exists():
-                loaded = _load_text_files(source)
-                if loaded:
-                    texts[name] = loaded
+            label = meta.get('label')
+            copy_path = (ballot_dir / label) if (ballot_dir is not None and label) else None
+            if copy_path is not None and copy_path.exists():
+                loaded = _load_text_files(copy_path)
+            else:
+                source = Path(meta['source'])
+                loaded = _load_text_files(source, single_filename=map_filename) if source.exists() else {}
+            if loaded:
+                texts[name] = loaded
     for name, path in explicit_texts:
-        loaded = _load_text_files(path)
+        loaded = _load_text_files(path, single_filename=map_filename)
         if loaded:
             texts[name] = loaded
         else:
@@ -495,9 +521,12 @@ def check_quotes(
     target_text: Path | None = None,
     limit_file: bool = False,
     visual: bool = False,
+    filename: str | None = None,
 ) -> dict[str, Any]:
-    ballot_texts = _load_ballot_texts(label_map, explicit_texts or [])
-    external_map = _load_text_files(target_text) if target_text is not None else None
+    validated_filename = _validate_filename(filename) if filename is not None else None
+    map_filename = validated_filename or (label_map.get('filename') if isinstance(label_map, dict) else None)
+    ballot_texts = _load_ballot_texts(label_map, explicit_texts or [], single_filename=validated_filename)
+    external_map = _load_text_files(target_text, single_filename=map_filename) if target_text is not None else None
 
     absent_out: dict[str, list[dict[str, Any]]] = {}
     present_out: dict[str, list[dict[str, Any]]] = {}
@@ -581,6 +610,15 @@ def _to_decimal(value: Any, label: str) -> Decimal:
     return dec
 
 
+def _to_raw_judge_score(value: Any, label: str) -> Decimal:
+    dec = _to_decimal(value, label)
+    if dec < Decimal('0') or dec > Decimal('10'):
+        raise BallotError('judge score out of 0..10 range for {}: {!r}'.format(label, value))
+    if dec != dec.quantize(Decimal('0.1')):
+        raise BallotError('judge score must have at most one decimal place for {}: {!r}'.format(label, value))
+    return dec
+
+
 def _normalize_scores(
     raw_scores: dict[str, Any],
     members: list[str],
@@ -608,7 +646,7 @@ def _normalize_scores(
             if v is None:
                 continue
             v_name = labels_lookup.get(k, k)
-            mapped[v_name] = _to_decimal(v, '{}.{}'.format(member, k))
+            mapped[v_name] = _to_raw_judge_score(v, '{}.{}'.format(member, k))
         for dup_name, canonical in same_as.items():
             if dup_name not in mapped and canonical in mapped:
                 mapped[dup_name] = mapped[canonical]
@@ -643,10 +681,11 @@ def evaluate_vote(
     baseline_raw: dict[str, Any] | None = None,
     already_trimmed: bool = False,
     parts: int = 1,
+    anchors_out: Path | None = None,
 ) -> dict[str, Any]:
     if not members:
         raise BallotError('--members must list at least one member')
-    if kind not in ('normal', 'trim', 'simplification'):
+    if kind not in ('normal', 'trim', 'simplification', 'recheck'):
         raise BallotError('unsupported kind: {!r}'.format(kind))
 
     primary, primary_missing = _normalize_scores(scores_raw, members, label_map, use_confirm=False)
@@ -690,47 +729,81 @@ def evaluate_vote(
                     else:
                         decision = 'reject'
 
-    all_votes_conclusive = primary_conclusive and (confirm_conclusive is not False)
+    conclusive = decision in ('keep', 'reject')
     trim_eligible = (
         kind == 'normal'
         and decision == 'reject'
-        and all_votes_conclusive
+        and conclusive
         and not already_trimmed
         and parts > 1
     )
 
-    last_vote = confirm if (confirm_used and confirm_conclusive and confirm is not None) else primary
+    last_vote = confirm if (confirm_used and confirm is not None) else primary
     target_version = 'new' if keep else 'best'
-    baseline_scale: dict[str, str] = {}
     baseline_map: dict[str, Decimal] = {}
     if isinstance(baseline_raw, dict):
         for m, val in baseline_raw.items():
             if val is not None:
                 baseline_map[m] = _to_decimal(val, 'baseline.{}'.format(m))
 
+    updated_anchors: dict[str, Decimal] = dict(baseline_map)
+    for m in members:
+        if m in updated_anchors:
+            continue
+        for vote_map in (primary, confirm):
+            if vote_map is None:
+                continue
+            m_scores = vote_map.get(m)
+            if m_scores and 'start' in m_scores:
+                updated_anchors[m] = m_scores['start']
+                break
+            if m_scores and 'best' in m_scores:
+                updated_anchors[m] = m_scores['best']
+                break
+
+    baseline_scale: dict[str, str] = {}
     for m in members:
         m_scores = last_vote.get(m)
         if not m_scores or target_version not in m_scores:
             continue
         start_score = m_scores.get('start', m_scores.get('best'))
-        if start_score is None:
+        if start_score is None or m not in updated_anchors:
             continue
-        base_start = baseline_map.get(m, start_score)
-        reanchored = base_start + m_scores[target_version] - start_score
+        reanchored = updated_anchors[m] + m_scores[target_version] - start_score
         baseline_scale[m] = str(reanchored)
 
-    return {
+    new_base_anchors: dict[str, str] | None = None
+    if kind == 'recheck':
+        new_base_anchors = {}
+        for m in members:
+            m_scores = primary.get(m)
+            if not m_scores or 'best' not in m_scores:
+                continue
+            start_score = m_scores.get('start', m_scores.get('best'))
+            if start_score is None or m not in updated_anchors:
+                continue
+            new_base_anchors[m] = str(updated_anchors[m] + m_scores['best'] - start_score)
+
+    serialized_anchors = {m: str(val) for m, val in updated_anchors.items()}
+    if anchors_out is not None:
+        _atomic_write_json(anchors_out.expanduser().resolve(), serialized_anchors)
+
+    result: dict[str, Any] = {
         'kind': kind,
         'decision': decision,
         'keep': keep,
-        'conclusive': all_votes_conclusive,
+        'conclusive': conclusive,
         'primary_conclusive': primary_conclusive,
         'confirm_used': confirm_used,
         'confirm_conclusive': confirm_conclusive,
         'trim_eligible': trim_eligible,
         'deltas': deltas,
         'baseline_scale': baseline_scale,
+        'anchors': serialized_anchors,
     }
+    if new_base_anchors is not None:
+        result['new_base_anchors'] = new_base_anchors
+    return result
 
 
 def _extract_major_new_flaws(raw_flaws: Any, label_map: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -766,14 +839,26 @@ def trim_plan(
     part_paths: list[tuple[str, Path]],
     other_versions: list[tuple[str, Path]] | None = None,
     label_map: dict[str, Any] | None = None,
+    filename: str | None = None,
 ) -> dict[str, Any]:
     if not part_paths:
         raise BallotError('at least one --part NAME=PATH is required')
+    validated_filename = _validate_filename(filename) if filename is not None else None
+    single_filename = validated_filename or (label_map.get('filename') if isinstance(label_map, dict) else None)
+
     major_flaws = _extract_major_new_flaws(raw_flaws, label_map=label_map)
-    best_map = _load_text_files(best_path)
-    new_map = _load_text_files(new_path)
-    part_maps = [(name, _load_text_files(path)) for name, path in part_paths]
-    extra_others = {name: _load_text_files(path) for name, path in (other_versions or [])}
+    best_map = _load_text_files(best_path, single_filename=single_filename)
+    new_map = _load_text_files(new_path, single_filename=single_filename)
+    part_maps = [(name, _load_text_files(path, single_filename=single_filename)) for name, path in part_paths]
+    extra_others = {name: _load_text_files(path, single_filename=single_filename) for name, path in (other_versions or [])}
+
+    if part_maps[-1][1] != new_map:
+        return {
+            'action': 'revert',
+            'reason': 'final_part_mismatch',
+            'remove_part': None,
+            'introduced': [],
+        }
 
     introduced: list[dict[str, Any]] = []
     for index, flaw in enumerate(major_flaws):
@@ -955,9 +1040,8 @@ def build_parser() -> argparse.ArgumentParser:
     cb.add_argument('--version', action='append', required=True, metavar='NAME=PATH',
                     help='named version file or directory; repeat per version')
     cb.add_argument('--confirm', action='store_true', help='also create a confirm ballot with independent labels')
-    cb.add_argument('--prefix', default='hc-ballot-', help='prefix for mkdtemp directories')
     cb.add_argument('--tmp-root', help='parent directory for ballot directories (must be outside Git)')
-    cb.add_argument('--filename', help='neutral filename to use when copying single-file versions')
+    cb.add_argument('--filename', help='neutral basename for single-file versions (default: document.<ext>)')
 
     cq = sub.add_parser('check-quotes', help='verify judge flaw quotes and detect cross-version quoting')
     cq.add_argument('--flaws', required=True, help='JSON file (or -) mapping member -> version/label -> flaw list')
@@ -967,14 +1051,16 @@ def build_parser() -> argparse.ArgumentParser:
     cq.add_argument('--target-text', help='check all flaws against a non-ballot text path')
     cq.add_argument('--limit-file', action='store_true', help='limit each flaw to the screen or file it names')
     cq.add_argument('--visual', action='store_true', help='apply visual exact-match guard to cross-version check')
+    cq.add_argument('--filename', help='basename used for single-file --text or --target-text inputs')
 
     ev = sub.add_parser('evaluate', help='evaluate keep/confirm/trim rules and baseline-scale scores')
     ev.add_argument('--scores', required=True, help='primary vote scores JSON (or -)')
     ev.add_argument('--members', required=True, help='comma-separated member names')
     ev.add_argument('--map', help='label map JSON from create-ballot')
-    ev.add_argument('--kind', default='normal', choices=('normal', 'trim', 'simplification'))
+    ev.add_argument('--kind', default='normal', choices=('normal', 'trim', 'simplification', 'recheck'))
     ev.add_argument('--confirm-scores', help='confirm vote scores JSON')
-    ev.add_argument('--baseline', help='baseline start scores JSON mapping member -> score')
+    ev.add_argument('--baseline', help='saved baseline anchor JSON mapping member -> start score')
+    ev.add_argument('--anchors-out', help='write updated member anchors JSON atomically to this path')
     ev.add_argument('--already-trimmed', action='store_true', help='round already ran a trim')
     ev.add_argument('--parts', type=int, default=1, help='number of parts in the round bundle')
 
@@ -986,7 +1072,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help='ordered post-part text directory or file; repeat per part')
     tp.add_argument('--other-version', action='append', default=[], metavar='NAME=PATH',
                     help='other ballot version text for cross-version exact-match guard')
-    tp.add_argument('--map', help='label map JSON for resolving label keys in --flaws')
+    tp.add_argument('--map', help='label map JSON for resolving label keys and single-file filename')
+    tp.add_argument('--filename', help='neutral basename for single-file inputs')
 
     ft = sub.add_parser('format-table', help='render Markdown score table for PR reports')
     ft.add_argument('--input', required=True, help='JSON run history file (or -)')
@@ -1001,7 +1088,6 @@ def main(argv: list[str] | None = None) -> int:
                 versions=_parse_kv(args.version, '--version'),
                 map_path=Path(args.map),
                 confirm=args.confirm,
-                prefix=args.prefix,
                 tmp_root=Path(args.tmp_root) if args.tmp_root else None,
                 filename=args.filename,
             )
@@ -1019,6 +1105,7 @@ def main(argv: list[str] | None = None) -> int:
                 target_text=Path(args.target_text).expanduser().resolve() if args.target_text else None,
                 limit_file=args.limit_file,
                 visual=args.visual,
+                filename=args.filename,
             )
             print(json.dumps(result, indent=2))
             return 0
@@ -1037,6 +1124,7 @@ def main(argv: list[str] | None = None) -> int:
                 baseline_raw=baseline,
                 already_trimmed=args.already_trimmed,
                 parts=args.parts,
+                anchors_out=Path(args.anchors_out) if args.anchors_out else None,
             )
             print(json.dumps(result, indent=2))
             return 0
@@ -1050,6 +1138,7 @@ def main(argv: list[str] | None = None) -> int:
                 part_paths=_parse_kv(args.part, '--part'),
                 other_versions=_parse_kv(args.other_version, '--other-version'),
                 label_map=label_map,
+                filename=args.filename,
             )
             print(json.dumps(result, indent=2))
             return 0

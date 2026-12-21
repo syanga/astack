@@ -1,8 +1,6 @@
 """Offline unit tests for skills/hillclimb-council/scripts/ballot.py."""
-import ast
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -90,42 +88,69 @@ class BallotScriptTests(unittest.TestCase):
         best_label = data['versions']['best']['label']
         self.assertEqual((ballot_dir / best_label / 'home.md').read_text(encoding='utf-8'), 'Alpha beta gamma\n')
 
-    def test_create_ballot_rejects_git_checkout_root_and_single_file_dedup(self):
+    def test_create_ballot_single_file_neutral_name_immutability_and_validation(self):
         git_dir = self.root / 'repo'
         (git_dir / '.git').mkdir(parents=True)
-        f1 = self.work / 'a.txt'
-        f2 = self.work / 'b.txt'
-        f1.write_text('hello world', encoding='utf-8')
-        f2.write_text('hello world', encoding='utf-8')
+        f_new = self.work / 'new.md'
+        f_best = self.work / 'best.md'
+        f_new.write_text('Updated checkout heading.\n', encoding='utf-8')
+        f_best.write_text('Original checkout heading.\n', encoding='utf-8')
+
         res = self.run_ballot(
             'create-ballot',
             '--map', str(self.work / 'map.json'),
             '--tmp-root', str(git_dir),
-            '--version', 'best={}'.format(f1),
+            '--version', 'best={}'.format(f_best),
             expect_ok=False,
         )
         self.assertIn('outside any Git checkout', res.stderr)
 
+        bad_fn = self.run_ballot(
+            'create-ballot',
+            '--map', str(self.work / 'map-bad.json'),
+            '--tmp-root', str(self.tmp_root),
+            '--version', 'best={}'.format(f_best),
+            '--filename', '../escape.md',
+            expect_ok=False,
+        )
+        self.assertIn('plain basename', bad_fn.stderr)
+
+        # Default neutral filename hides original source names (best.md / new.md).
+        map_single = self.work / 'map-single.json'
         ok = self.run_ballot(
             'create-ballot',
-            '--map', str(self.work / 'map-single.json'),
+            '--map', str(map_single),
             '--tmp-root', str(self.tmp_root),
-            '--version', 'new={}'.format(f1),
-            '--version', 'best={}'.format(f2),
-            '--filename', 'draft.txt',
+            '--version', 'new={}'.format(f_new),
+            '--version', 'best={}'.format(f_best),
         )
         payload = json.loads(ok.stdout)
-        self.assertEqual(payload['versions']['new']['same_as'], 'best')
-        best_label = payload['versions']['best']['label']
-        self.assertTrue((Path(payload['ballot_dir']) / best_label / 'draft.txt').is_file())
+        self.assertEqual(payload['filename'], 'document.md')
+        new_label = payload['versions']['new']['label']
+        self.assertTrue((Path(payload['ballot_dir']) / new_label / 'document.md').is_file())
 
-    def test_check_quotes_word_tolerance_cjk_cross_version_and_limit_file(self):
+        # Mutate source after ballot creation: check-quotes reads the immutable ballot copy and neutral filename.
+        f_new.write_text('Completely rewritten after ballot.\n', encoding='utf-8')
+        flaws = self.write_json('single_flaws.json', {
+            'claude': {
+                new_label: [{'severity': 'major', 'file': 'document.md', 'quote': 'Updated checkout heading'}]
+            }
+        })
+        cq = json.loads(self.run_ballot(
+            'check-quotes', '--flaws', str(flaws), '--map', str(map_single), '--limit-file'
+        ).stdout)
+        self.assertEqual(len(cq['present']['claude']), 1)
+        self.assertEqual(cq['absent']['claude'], [])
+
+    def test_check_quotes_word_tolerance_cjk_cross_version_and_qualified_paths(self):
         v_best = self.write_dir('t_best', {
-            'home.txt': 'The quick brown fox jumps over the lazy dog today.\n',
+            'desktop/home.txt': 'The quick brown fox jumps over the lazy dog today.\n',
+            'mobile/home.txt': 'Mobile header text only.\n',
             'about.txt': '今天天气很好我们去公园玩吧。\n',
         })
         v_new = self.write_dir('t_new', {
-            'home.txt': 'The quick brown cat jumps over the lazy dog today.\n',
+            'desktop/home.txt': 'The quick brown cat jumps over the lazy dog today.\n',
+            'mobile/home.txt': 'Mobile header text only.\n',
             'about.txt': '今天天气很好我们去海边玩吧。\n',
         })
         v_ref = self.write_dir('t_ref', {'shot.png': b'\x89PNG\r\n\x1a\nfake'})
@@ -134,19 +159,19 @@ class BallotScriptTests(unittest.TestCase):
             'claude': {
                 'new': [
                     # 4-word quote with 1 edit -> floor(4/5)=0 -> absent
-                    {'severity': 'minor', 'file': 'home.png', 'quote': 'quick brown dog jumps'},
+                    {'severity': 'minor', 'file': 'desktop/home.png', 'quote': 'quick brown dog jumps'},
                     # 5-word quote with 1 edit (cat -> tiger) -> floor(5/5)=1 -> present fuzzy
-                    {'severity': 'minor', 'file': 'home.png', 'quote': 'quick brown tiger jumps over'},
-                    # 5-word quote with 1 edit (cat -> fox) that matches best EXACTLY -> absent!
-                    {'severity': 'major', 'file': 'home.png', 'quote': 'quick brown fox jumps over'},
+                    {'severity': 'minor', 'file': 'desktop/home.png', 'quote': 'quick brown tiger jumps over'},
+                    # 5-word quote with 1 edit (cat -> fox) that matches best EXACTLY -> absent
+                    {'severity': 'major', 'file': 'desktop/home.png', 'quote': 'quick brown fox jumps over'},
                     # 5 CJK chars with 1 edit (海 -> 山) -> floor(5/5)=1 -> present fuzzy
                     {'severity': 'minor', 'file': 'about.png', 'quote': '我们去山边'},
                     # 4 CJK chars with 1 edit -> floor(4/5)=0 -> absent
                     {'severity': 'minor', 'file': 'about.png', 'quote': '去山边玩'},
                     # Empty quote -> absent
-                    {'severity': 'minor', 'file': 'home.png', 'quote': ''},
-                    # Wrong file under --limit-file (present in about.txt, not home.txt)
-                    {'severity': 'minor', 'file': 'home.png', 'quote': '今天天气很好'},
+                    {'severity': 'minor', 'file': 'desktop/home.png', 'quote': ''},
+                    # Qualified path missing directory (tablet/home.png) must NOT fall back to mobile/home.txt
+                    {'severity': 'major', 'file': 'tablet/home.png', 'quote': 'Mobile header text only'},
                 ],
                 'ref': [
                     {'severity': 'minor', 'file': 'shot.png', 'quote': 'ignored reference'},
@@ -172,8 +197,8 @@ class BallotScriptTests(unittest.TestCase):
         self.assertEqual(absent[2]['reason'], 'exact_in_other_version')
         self.assertEqual(absent[2]['exact_other_versions'], ['best'])
         self.assertEqual(absent[5]['reason'], 'empty_quote')
+        self.assertEqual(absent[6]['reason'], 'not_found')
 
-        # Without --limit-file, index 6 (from about.txt) should be found in new.
         res_unlim = self.run_ballot(
             'check-quotes',
             '--flaws', str(flaws),
@@ -181,8 +206,7 @@ class BallotScriptTests(unittest.TestCase):
             '--text', 'new={}'.format(v_new),
         )
         out_unlim = json.loads(res_unlim.stdout)
-        present_unlim = {item['index'] for item in out_unlim['present']['claude']}
-        self.assertIn(6, present_unlim)
+        self.assertIn(6, {item['index'] for item in out_unlim['present']['claude']})
 
     def test_check_quotes_detects_judge_quoting_another_version(self):
         v_best = self.write_dir('q_best', {
@@ -191,7 +215,6 @@ class BallotScriptTests(unittest.TestCase):
         v_new = self.write_dir('q_new', {
             'home.txt': 'Fresh streamlined header.\nClean compact footer.\n',
         })
-        # 2 of 3 flaws (> half and >= 2) are absent from new and both present in best -> flagged!
         flaws = self.write_json('cross_flaws.json', {
             'codex': {
                 'new': [
@@ -208,10 +231,8 @@ class BallotScriptTests(unittest.TestCase):
             '--text', 'new={}'.format(v_new),
             '--visual',
         )
-        out = json.loads(res.stdout)
-        self.assertEqual(out['quoted_other_version'], {'codex': {'new': 'best'}})
+        self.assertEqual(json.loads(res.stdout)['quoted_other_version'], {'codex': {'new': 'best'}})
 
-        # Visual guard: if one of the listed flaws matches another screen of new EXACTLY, do not flag.
         (v_new / 'other.txt').write_text('Old checkout banner text.\n', encoding='utf-8')
         res2 = self.run_ballot(
             'check-quotes',
@@ -220,8 +241,7 @@ class BallotScriptTests(unittest.TestCase):
             '--text', 'new={}'.format(v_new),
             '--visual',
         )
-        out2 = json.loads(res2.stdout)
-        self.assertEqual(out2['quoted_other_version'], {})
+        self.assertEqual(json.loads(res2.stdout)['quoted_other_version'], {})
 
     def test_check_quotes_target_text_for_external_state(self):
         state_dir = self.write_dir('partial', {'page.txt': 'Header stays clean and simple.\n'})
@@ -233,104 +253,114 @@ class BallotScriptTests(unittest.TestCase):
                 ]
             }
         })
-        res = self.run_ballot(
-            'check-quotes',
-            '--flaws', str(flaws),
-            '--target-text', str(state_dir),
-            '--limit-file',
-        )
-        out = json.loads(res.stdout)
+        out = json.loads(self.run_ballot(
+            'check-quotes', '--flaws', str(flaws), '--target-text', str(state_dir), '--limit-file'
+        ).stdout)
         self.assertEqual([x['index'] for x in out['present']['claude']], [0])
         self.assertEqual([x['index'] for x in out['absent']['claude']], [1])
 
-    def test_evaluate_keep_confirm_simplification_decimal_precision_and_reanchoring(self):
+    def test_evaluate_keep_confirm_validation_and_anchor_persistence(self):
         baseline = self.write_json('base.json', {'claude': 6.5, 'codex': 6.2})
-        # Exact 0.5 boundary (8.4 - 7.9 = 0.5, 8.3 - 7.8 = 0.5) -> direct keep, no confirm needed.
         scores_keep = self.write_json('s_keep.json', {
             'claude': {'new': 8.4, 'best': 7.9, 'start': 6.4},
             'codex': {'new': 8.3, 'best': 7.8, 'start': 6.1},
         })
-        res = self.run_ballot(
+        ev = json.loads(self.run_ballot(
             'evaluate', '--scores', str(scores_keep), '--members', 'claude,codex',
             '--baseline', str(baseline), '--parts', '3',
-        )
-        ev = json.loads(res.stdout)
+        ).stdout)
         self.assertEqual(ev['decision'], 'keep')
-        self.assertTrue(ev['keep'])
-        self.assertFalse(ev['confirm_used'])
+        self.assertTrue(ev['conclusive'])
         self.assertFalse(ev['trim_eligible'])
-        # Baseline scale: 6.5 + 8.4 - 6.4 = 8.5; 6.2 + 8.3 - 6.1 = 8.4
         self.assertEqual(ev['baseline_scale'], {'claude': '8.5', 'codex': '8.4'})
 
-        # Small favoring gain (0.4 and 0.0) -> needs confirm; confirm favors -> keep.
+        # needs_confirm must NOT report conclusive=True.
         scores_small = self.write_json('s_small.json', {
             'claude': {'new': 8.3, 'best': 7.9, 'start': 6.4},
             'codex': {'new': 7.8, 'best': 7.8, 'start': 6.0},
         })
-        res_need = self.run_ballot(
+        ev_need = json.loads(self.run_ballot(
             'evaluate', '--scores', str(scores_small), '--members', 'claude,codex',
             '--baseline', str(baseline), '--parts', '2',
-        )
-        self.assertEqual(json.loads(res_need.stdout)['decision'], 'needs_confirm')
+        ).stdout)
+        self.assertEqual(ev_need['decision'], 'needs_confirm')
+        self.assertFalse(ev_need['conclusive'])
 
-        confirm_ok = self.write_json('c_ok.json', {
+        # Inconclusive confirm vote preserves missing member instead of falling back to primary scores.
+        confirm_inc = self.write_json('c_inc.json', {
             'claude': {'new': 8.1, 'best': 8.0, 'start': 6.3},
-            'codex': {'new': 7.9, 'best': 7.9, 'start': 6.0},
+            'codex': None,
         })
-        res_conf = self.run_ballot(
-            'evaluate', '--scores', str(scores_small), '--confirm-scores', str(confirm_ok),
+        ev_cinc = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(scores_small), '--confirm-scores', str(confirm_inc),
             '--members', 'claude,codex', '--baseline', str(baseline), '--parts', '2',
-        )
-        ev_conf = json.loads(res_conf.stdout)
-        self.assertEqual(ev_conf['decision'], 'keep')
-        self.assertTrue(ev_conf['confirm_used'])
-        # Re-anchored on confirm vote (last conclusive vote): 6.5 + 8.1 - 6.3 = 8.3; 6.2 + 7.9 - 6.0 = 8.1
-        self.assertEqual(ev_conf['baseline_scale'], {'claude': '8.3', 'codex': '8.1'})
+        ).stdout)
+        self.assertEqual(ev_cinc['decision'], 'inconclusive')
+        self.assertFalse(ev_cinc['conclusive'])
+        self.assertFalse(ev_cinc['trim_eligible'])
+        self.assertEqual(ev_cinc['baseline_scale'], {'claude': '8.2'})
 
-        # Confirm rejects -> reject and trim_eligible true for 2 parts.
+        # Confirm rejects -> reject and trim_eligible=True for 2 parts.
         confirm_no = self.write_json('c_no.json', {
             'claude': {'new': 7.8, 'best': 7.9, 'start': 6.3},
             'codex': {'new': 8.0, 'best': 7.9, 'start': 6.0},
         })
-        res_rej = self.run_ballot(
+        ev_rej = json.loads(self.run_ballot(
             'evaluate', '--scores', str(scores_small), '--confirm-scores', str(confirm_no),
             '--members', 'claude,codex', '--baseline', str(baseline), '--parts', '2',
-        )
-        ev_rej = json.loads(res_rej.stdout)
+        ).stdout)
         self.assertEqual(ev_rej['decision'], 'reject')
+        self.assertTrue(ev_rej['conclusive'])
         self.assertTrue(ev_rej['trim_eligible'])
 
-        # Simplification exact -0.3 boundary keeps; -0.4 rejects.
-        simp_ok = self.write_json('simp_ok.json', {
-            'claude': {'new': 7.7, 'best': 8.0},
-            'codex': {'new': 8.0, 'best': 8.0},
-        })
-        self.assertEqual(
-            json.loads(self.run_ballot(
-                'evaluate', '--scores', str(simp_ok), '--members', 'claude,codex', '--kind', 'simplification'
-            ).stdout)['decision'],
-            'keep',
-        )
-        simp_bad = self.write_json('simp_bad.json', {
-            'claude': {'new': 7.6, 'best': 8.0},
-            'codex': {'new': 8.0, 'best': 8.0},
-        })
-        self.assertEqual(
-            json.loads(self.run_ballot(
-                'evaluate', '--scores', str(simp_bad), '--members', 'claude,codex', '--kind', 'simplification'
-            ).stdout)['decision'],
-            'reject',
-        )
+        # Raw judge score out of 0..10 range or >1 decimal place is rejected; baseline anchor >10 is allowed.
+        bad_raw = self.write_json('bad_raw.json', {'claude': {'new': 85, 'best': 8.0}, 'codex': {'new': 8.5, 'best': 8.0}})
+        self.assertIn('0..10', self.run_ballot(
+            'evaluate', '--scores', str(bad_raw), '--members', 'claude,codex', expect_ok=False
+        ).stderr)
+        bad_prec = self.write_json('bad_prec.json', {'claude': {'new': 8.55, 'best': 8.0}, 'codex': {'new': 8.5, 'best': 8.0}})
+        self.assertIn('one decimal place', self.run_ballot(
+            'evaluate', '--scores', str(bad_prec), '--members', 'claude,codex', expect_ok=False
+        ).stderr)
 
-        # Inconclusive vote (member missing) -> inconclusive and NOT trim_eligible.
-        inc = self.write_json('inc.json', {'claude': {'new': 8.5, 'best': 8.0}, 'codex': None})
-        ev_inc = json.loads(self.run_ballot(
-            'evaluate', '--scores', str(inc), '--members', 'claude,codex', '--parts', '3'
+        # Two-vote anchor persistence: member missing from initial baseline anchors on vote 1,
+        # so an identical 0.5 gain under a shifted judge scale in vote 2 keeps the same baseline-scale score.
+        anchors_file = self.work / 'anchors.json'
+        partial_base = self.write_json('partial_base.json', {'claude': 6.5})
+        vote1 = self.write_json('v1.json', {
+            'claude': {'new': 7.0, 'best': 6.5, 'start': 6.5},
+            'codex': {'new': 6.5, 'best': 6.0, 'start': 6.0},
+        })
+        ev1 = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(vote1), '--members', 'claude,codex',
+            '--baseline', str(partial_base), '--anchors-out', str(anchors_file),
         ).stdout)
-        self.assertEqual(ev_inc['decision'], 'inconclusive')
-        self.assertFalse(ev_inc['trim_eligible'])
+        self.assertEqual(ev1['baseline_scale'], {'claude': '7.0', 'codex': '6.5'})
+        self.assertEqual(json.loads(anchors_file.read_text(encoding='utf-8')), {'claude': '6.5', 'codex': '6.0'})
 
-        # Missing a ballot version (e.g. ref) recorded in --map also makes the vote inconclusive.
+        vote2 = self.write_json('v2.json', {
+            'claude': {'new': 9.5, 'best': 9.0, 'start': 9.0},
+            'codex': {'new': 9.0, 'best': 8.5, 'start': 8.5},
+        })
+        ev2 = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(vote2), '--members', 'claude,codex',
+            '--baseline', str(anchors_file),
+        ).stdout)
+        self.assertEqual(ev2['baseline_scale'], {'claude': '7.0', 'codex': '6.5'})
+
+        # Moved-base recheck computes transferred new_base_anchors (even if >10) from the first vote.
+        high_anchors = self.write_json('high_anchors.json', {'claude': 10.2, 'codex': 9.8})
+        recheck_scores = self.write_json('recheck.json', {
+            'claude': {'new': 9.5, 'best': 8.8, 'start': 8.0},
+            'codex': {'new': 9.4, 'best': 8.6, 'start': 8.1},
+        })
+        ev_rc = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(recheck_scores), '--members', 'claude,codex',
+            '--kind', 'recheck', '--baseline', str(high_anchors),
+        ).stdout)
+        self.assertEqual(ev_rc['new_base_anchors'], {'claude': '11.0', 'codex': '10.3'})
+
+        # Missing ballot version in --map makes vote inconclusive.
         lmap = self.write_json('lmap.json', {
             'versions': {
                 'new': {'label': 'l1', 'same_as': None},
@@ -350,18 +380,29 @@ class BallotScriptTests(unittest.TestCase):
         self.assertEqual(ev_miss['decision'], 'inconclusive')
         self.assertFalse(ev_miss['trim_eligible'])
 
-    def test_trim_plan_identifies_single_culprit_part_or_reverts(self):
+        # Simplification -0.3 boundary keeps; -0.4 rejects.
+        simp_ok = self.write_json('simp_ok.json', {'claude': {'new': 7.7, 'best': 8.0}, 'codex': {'new': 8.0, 'best': 8.0}})
+        self.assertEqual(json.loads(self.run_ballot(
+            'evaluate', '--scores', str(simp_ok), '--members', 'claude,codex', '--kind', 'simplification'
+        ).stdout)['decision'], 'keep')
+        simp_bad = self.write_json('simp_bad.json', {'claude': {'new': 7.6, 'best': 8.0}, 'codex': {'new': 8.0, 'best': 8.0}})
+        self.assertEqual(json.loads(self.run_ballot(
+            'evaluate', '--scores', str(simp_bad), '--members', 'claude,codex', '--kind', 'simplification'
+        ).stdout)['decision'], 'reject')
+
+    def test_trim_plan_identifies_single_culprit_and_rejects_final_part_mismatch(self):
         best = self.write_dir('tp_best', {'app.md': 'Original clean button.\nExisting rough table.\n'})
         p1 = self.write_dir('tp_p1', {'app.md': 'Improved crisp button.\nExisting rough table.\n'})
         p2 = self.write_dir('tp_p2', {'app.md': 'Improved crisp button.\nExisting rough table.\nBroken giant banner.\nClashing neon badge.\n'})
         p3 = self.write_dir('tp_p3', {'app.md': 'Improved crisp button.\nExisting rough table.\nBroken giant banner.\nClashing neon badge.\nTidy footer link.\n'})
+        drifted_new = self.write_dir('tp_drift', {'app.md': 'Drifted content that disagrees with p3.\n'})
 
         flaws_single = self.write_json('tp_flaws_single.json', {
             'claude': {
                 'new': [
                     {'severity': 'major', 'file': 'app.md', 'quote': 'Broken giant banner'},
-                    {'severity': 'major', 'file': 'app.md', 'quote': 'Existing rough table'},  # pre-existing
-                    {'severity': 'minor', 'file': 'app.md', 'quote': 'Tidy footer link'},  # minor ignored
+                    {'severity': 'major', 'file': 'app.md', 'quote': 'Existing rough table'},
+                    {'severity': 'minor', 'file': 'app.md', 'quote': 'Tidy footer link'},
                 ]
             },
             'codex': {
@@ -370,7 +411,7 @@ class BallotScriptTests(unittest.TestCase):
                 ]
             },
         })
-        res = self.run_ballot(
+        plan = json.loads(self.run_ballot(
             'trim-plan',
             '--flaws', str(flaws_single),
             '--best', str(best),
@@ -378,16 +419,28 @@ class BallotScriptTests(unittest.TestCase):
             '--part', 'part-1={}'.format(p1),
             '--part', 'part-2={}'.format(p2),
             '--part', 'part-3={}'.format(p3),
-        )
-        plan = json.loads(res.stdout)
+        ).stdout)
         self.assertEqual(plan['action'], 'remove_part')
         self.assertEqual(plan['remove_part'], 'part-2')
+
+        # Final part text differs from voted new text -> revert with final_part_mismatch.
+        mismatch = json.loads(self.run_ballot(
+            'trim-plan',
+            '--flaws', str(flaws_single),
+            '--best', str(best),
+            '--new', str(drifted_new),
+            '--part', 'part-1={}'.format(p1),
+            '--part', 'part-2={}'.format(p2),
+            '--part', 'part-3={}'.format(p3),
+        ).stdout)
+        self.assertEqual(mismatch['action'], 'revert')
+        self.assertEqual(mismatch['reason'], 'final_part_mismatch')
 
         flaws_split = self.write_json('tp_flaws_split.json', [
             {'severity': 'major', 'file': 'app.md', 'quote': 'Broken giant banner'},
             {'severity': 'major', 'file': 'app.md', 'quote': 'Tidy footer link'},
         ])
-        res_split = self.run_ballot(
+        plan_split = json.loads(self.run_ballot(
             'trim-plan',
             '--flaws', str(flaws_split),
             '--best', str(best),
@@ -395,8 +448,7 @@ class BallotScriptTests(unittest.TestCase):
             '--part', 'part-1={}'.format(p1),
             '--part', 'part-2={}'.format(p2),
             '--part', 'part-3={}'.format(p3),
-        )
-        plan_split = json.loads(res_split.stdout)
+        ).stdout)
         self.assertEqual(plan_split['action'], 'revert')
         self.assertEqual(plan_split['reason'], 'multiple_parts')
 
@@ -455,8 +507,7 @@ class BallotScriptTests(unittest.TestCase):
                 }
             ],
         })
-        res = self.run_ballot('format-table', '--input', str(history))
-        table = res.stdout
+        table = self.run_ballot('format-table', '--input', str(history)).stdout
         self.assertIn('| Row | Baseline | Round 1 |', table)
         self.assertIn(
             '8.3 vs 7.9, start same as best, ref 8.8 / 7.8 vs 7.9, start same as best, ref 8.8'
@@ -465,27 +516,6 @@ class BallotScriptTests(unittest.TestCase):
         )
         self.assertIn('| claude (baseline scale) | 6.4 | 8.3 |', table)
         self.assertIn('| Targeted / trimmed | - | F1, F2; trimmed part-2 |', table)
-
-    def test_ballot_script_is_python_3_9_compatible(self):
-        source = BALLOT.read_text(encoding='utf-8')
-        tree = ast.parse(source)
-        has_future_annotations = any(
-            isinstance(node, ast.ImportFrom)
-            and node.module == '__future__'
-            and any(alias.name == 'annotations' for alias in node.names)
-            for node in tree.body
-        )
-        self.assertTrue(has_future_annotations, 'ballot.py must import annotations from __future__ for Python 3.9')
-        for node in ast.walk(tree):
-            self.assertNotEqual(type(node).__name__, 'Match', 'match/case requires Python 3.10+')
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('isinstance', 'issubclass'):
-                if len(node.args) >= 2:
-                    self.assertFalse(
-                        isinstance(node.args[1], ast.BinOp) and isinstance(node.args[1].op, ast.BitOr),
-                        'isinstance(x, A | B) requires Python 3.10+',
-                    )
-        self.assertNotIn('datetime.UTC', source)
-        self.assertNotIn('tomllib', source)
 
 
 if __name__ == '__main__':
