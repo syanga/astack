@@ -38,8 +38,8 @@ description: Create, import, or modify skills in the astack repository. Use for 
    **demonstrated** when a run shows it, or, for a wrong fact, a broken link, or
    invalid frontmatter, when the file shows it. Fix demonstrated findings and
    rerun the cases each fix affects. Leave the text unchanged for a predicted
-   behavior that no run shows, and list it as untested. review-pr's Standards
-   axis reviews the writing. If subagents are unavailable, perform the review
+   behavior that no run shows, and list it as untested. review-pr's reviewer
+   checks the writing against the standards. If subagents are unavailable, perform the review
    yourself and report that it was not independent.
 6. For approved changes, follow [open-pr](../../../skills/open-pr/SKILL.md) to
    submit a PR unless the request is limited to a proposal or local edits.

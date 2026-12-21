@@ -79,7 +79,7 @@ Select a probe with `python3 <installed skills directory>/multi-phase-plan/scrip
 - [ ] Follow the installed open-pr skill. Independent PRs target the default branch. A stack child targets its parent branch, and only its stacker retargets or restacks it.
 - [ ] Run required repository checks and push with hooks on.
 - [ ] Apply technical-writing and unslop to prose, and no-comments before review.
-- [ ] Address review findings within scope. Use harden-pr when the user requests hardening.
+- [ ] Address review findings within scope.
 - [ ] After any base update, verify the resulting head before reporting merge-ready.
 
 ### Verdict and merge, for every PR

@@ -18,8 +18,10 @@ LAUNCHER = next(hook['command'] for entry in ENTRIES for hook in entry['hooks'] 
 HEAD = 'a' * 40
 OLD = 'b' * 40
 URL = 'https://github.com/o/r/pull/5'
-VIEW_FIELDS = ['--json', 'url,headRefOid,reviews']
-
+VIEW_FIELDS = ['--json', 'url,headRefOid,statusCheckRollup']
+REVIEWS_CALL = ['api', '--hostname', 'github.com', '--paginate', 'repos/o/r/pulls/5/reviews',
+                '--jq', '.[] | {login: .user.login, type: .user.type, state: .state}']
+CODEX_LAUNCHER = LAUNCHER.replace('hook.py"', 'hook.py" --codex').replace(' || exit 1', '')
 
 
 def load(name, path):
@@ -29,16 +31,13 @@ def load(name, path):
     return module
 
 
-pr = load('pr', REPO / 'skills/harden-pr/scripts/pr.py')
-SIGNED = pr.format_body('claude-opus-5-5', 'Reviewed {}. Clean.'.format(HEAD), 'Alan Yang')
-
 FAKE_GH = '''#!{python}
 import json, os, sys, time
 state = os.environ["FAKE_GH_DIR"]
 with open(os.path.join(state, "calls.jsonl"), "a") as log:
     log.write(json.dumps({{"args": sys.argv[1:], "cwd": os.getcwd()}}) + "\\n")
 with open(os.path.join(state, "response.json")) as handle:
-    response = json.load(handle)
+    response = json.load(handle)[sys.argv[1]]
 time.sleep(response["sleep"])
 sys.stdout.write(response["stdout"])
 sys.stderr.write(response["stderr"])
@@ -51,8 +50,16 @@ def bash(command, cwd='/tmp'):
             'tool_input': {'command': command, 'description': 'merge'}}
 
 
-def review(body=SIGNED, oid=HEAD, association='OWNER', state='COMMENTED'):
-    return {'body': body, 'commit': {'oid': oid}, 'authorAssociation': association, 'state': state}
+def run(name='tests', status='COMPLETED', conclusion='SUCCESS'):
+    return {'__typename': 'CheckRun', 'name': name, 'status': status, 'conclusion': conclusion}
+
+
+def status(context='astack/tests/tests', state='SUCCESS'):
+    return {'__typename': 'StatusContext', 'context': context, 'state': state}
+
+
+def review(state, login='pat', kind='User'):
+    return {'login': login, 'type': kind, 'state': state}
 
 
 class MergeGateTests(unittest.TestCase):
@@ -75,20 +82,24 @@ class MergeGateTests(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items() if key != 'CLAUDE_CONFIG_DIR'}
         self.env.update(HOME=str(self.home), FAKE_GH_DIR=str(self.state),
                         PATH='{}{}{}'.format(self.bin, os.pathsep, os.environ['PATH']))
-        self.respond(reviews=[])
+        self.respond(checks=[])
 
-    def respond(self, reviews=None, code=0, stderr='', head=HEAD, sleep=0):
-        stdout = json.dumps({'url': URL, 'headRefOid': head, 'reviews': reviews}) if code == 0 else ''
-        (self.state / 'response.json').write_text(json.dumps(
-            {'code': code, 'stdout': stdout, 'stderr': stderr, 'sleep': sleep}))
+    def respond(self, checks=None, reviews=(), code=0, stderr='', head=HEAD, sleep=0, reviews_code=0):
+        view = json.dumps({'url': URL, 'headRefOid': head, 'statusCheckRollup': checks}) if code == 0 else ''
+        listed = ''.join(json.dumps(entry) + '\n' for entry in reviews)
+        (self.state / 'response.json').write_text(json.dumps({
+            'pr': {'code': code, 'stdout': view, 'stderr': stderr, 'sleep': sleep},
+            'api': {'code': reviews_code, 'stdout': '' if reviews_code else listed,
+                    'stderr': 'HTTP 502' if reviews_code else '', 'sleep': 0},
+        }))
 
     def calls(self):
         log = self.state / 'calls.jsonl'
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
-    def run_hook(self, event):
+    def run_hook(self, event, launcher=LAUNCHER):
         (self.state / 'calls.jsonl').unlink(missing_ok=True)
-        completed = subprocess.run(['sh', '-c', LAUNCHER], input=json.dumps(event), capture_output=True,
+        completed = subprocess.run(['sh', '-c', launcher], input=json.dumps(event), capture_output=True,
                                    text=True, env=self.env, timeout=60)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         if not completed.stdout:
@@ -96,8 +107,8 @@ class MergeGateTests(unittest.TestCase):
         output = json.loads(completed.stdout)['hookSpecificOutput']
         return output['permissionDecision'], output['permissionDecisionReason'], self.calls()
 
-    def test_allows_a_lone_merge_when_a_signed_review_exists_on_the_head(self):
-        self.respond(reviews=[review()])
+    def test_allows_a_lone_merge_when_the_pinned_head_is_verified(self):
+        self.respond(checks=[run(), status()], reviews=[review('COMMENTED')])
         work = self.root / 'work'
         work.mkdir()
         cases = {
@@ -112,56 +123,85 @@ class MergeGateTests(unittest.TestCase):
                 decision, _, calls = self.run_hook(bash(command, cwd=str(work)))
                 self.assertEqual(decision, 'allow')
                 self.assertEqual([(call['args'], os.path.realpath(call['cwd'])) for call in calls],
-                                 [(['pr', 'view', *view_args, *VIEW_FIELDS], os.path.realpath(work))])
+                                 [(['pr', 'view', *view_args, *VIEW_FIELDS], os.path.realpath(work)),
+                                  (REVIEWS_CALL, os.path.realpath(work))])
 
-    def test_allows_a_merge_with_a_review_signed_by_pr_py_for_any_model_id(self):
-        command = 'gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)
-        for model in ('claude-opus-5-5', 'claude-opus-5-5[1m]', 'claude opus 5.5'):
-            with self.subTest(model):
-                body = pr.build_review(model, {'body': 'Clean.', 'comments': []}, HEAD, 'Alan Yang')['body']
-                self.respond(reviews=[review(body=body)])
-                self.assertEqual(self.run_hook(bash(command))[0], 'allow')
+    def test_allows_skipped_and_neutral_checks_beside_a_passing_one(self):
+        self.respond(checks=[status(), run('docs', conclusion='SKIPPED'), run('lint', conclusion='NEUTRAL')])
+        self.assertEqual(self.run_hook(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))[0], 'allow')
 
-    def test_denies_a_merge_without_a_signed_review_on_the_head(self):
+    def test_a_later_review_settles_each_reviewers_change_request(self):
         cases = {
-            'no reviews': [],
-            'signed review on an older commit': [review(oid=OLD)],
-            'unsigned review on the head': [review(body='LGTM')],
-            'signature below the first line': [review(body='Looks fine.\n\n' + SIGNED)],
-            'signed by an outside account': [review(association='NONE')],
-            'pending signed review': [review(state='PENDING')],
+            'approved after requesting changes': [review('CHANGES_REQUESTED'), review('APPROVED')],
+            'dismissed change request': [review('DISMISSED')],
+            'change request from a bot': [review('CHANGES_REQUESTED', login='coderabbitai', kind='Bot')],
         }
         for name, reviews in cases.items():
             with self.subTest(name):
-                self.respond(reviews=reviews)
-                decision, reason, _ = self.run_hook(bash('gh pr merge 5 --squash'))
-                self.assertEqual(decision, 'deny')
-                self.assertIn('No signed review exists on {} at head {}.'.format(URL, HEAD), reason)
-                self.assertIn(str(self.home / '.claude/skills/harden-pr/scripts/pr.py'), reason)
-                self.assertIn(str(self.home / '.claude/skills/harden-pr/posting.md'), reason)
+                self.respond(checks=[status()], reviews=reviews)
+                self.assertEqual(self.run_hook(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))[0], 'allow')
 
-    def test_denies_a_reviewed_merge_that_does_not_pin_the_head(self):
-        self.respond(reviews=[review()])
+    def test_denies_a_merge_whose_head_is_not_verified(self):
+        cases = {
+            'no checks': ([], [], 'no passing check or commit status'),
+            'only skipped checks': ([run(conclusion='SKIPPED')], [], 'no passing check or commit status'),
+            'failing check run': ([status(), run('lint', conclusion='FAILURE')], [], 'failure check lint'),
+            'timed out check run': ([status(), run('e2e', conclusion='TIMED_OUT')], [], 'timed_out check e2e'),
+            'failing status': ([run(), status('ci/build', 'ERROR')], [], 'error check ci/build'),
+            'running check': ([status(), run('lint', status='IN_PROGRESS', conclusion=None)], [], 'pending check lint'),
+            'pending status': ([run(), status('deploy', 'PENDING')], [], 'pending check deploy'),
+            'open change request': ([status()], [review('CHANGES_REQUESTED'), review('COMMENTED')],
+                                    'changes requested by pat'),
+        }
+        for name, (checks, reviews, problem) in cases.items():
+            with self.subTest(name):
+                self.respond(checks=checks, reviews=reviews)
+                decision, reason, _ = self.run_hook(bash('gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)))
+                self.assertEqual(decision, 'deny')
+                self.assertIn('{} at head {} is not verified: '.format(URL, HEAD), reason)
+                self.assertIn(problem, reason)
+                self.assertIn(str(self.home / '.claude/skills/ship-pr/scripts/pr.py'), reason)
+                self.assertIn(str(self.home / '.claude/skills/open-pr/test-results.md'), reason)
+
+    def test_denies_a_merge_that_does_not_pin_the_head(self):
+        self.respond(checks=[status()])
         for command in ('gh pr merge 5 --squash', 'gh pr merge 5 --squash --match-head-commit {}'.format(OLD)):
             with self.subTest(command):
                 self.assertEqual(self.run_hook(bash(command))[:2], (
-                    'deny', 'Pass --match-head-commit {} so the merge lands the reviewed head of {}.'.format(HEAD, URL)))
+                    'deny', 'Pass --match-head-commit {} so the merge lands the verified head of {}.'.format(HEAD, URL)))
 
     def test_denies_when_gh_cannot_show_the_pr(self):
+        merge = bash('gh pr merge 5 --match-head-commit {}'.format(HEAD))
         self.respond(code=1, stderr='HTTP 401: Bad credentials')
-        self.assertEqual(self.run_hook(bash('gh pr merge 5'))[:2],
-                         ('deny', 'Could not check the reviews on PR 5: HTTP 401: Bad credentials'))
-        self.respond(reviews=[], head=None)
-        self.assertEqual(self.run_hook(bash('gh pr merge 5'))[:2],
-                         ('deny', 'Could not check the reviews on PR 5: gh returned no head commit'))
+        self.assertEqual(self.run_hook(merge)[:2], ('deny', 'Could not check PR 5: HTTP 401: Bad credentials'))
+        self.respond(checks=[], head=None)
+        self.assertEqual(self.run_hook(merge)[:2], ('deny', 'Could not check PR 5: gh returned no head commit'))
+        self.respond(checks=[status()], reviews_code=1)
+        self.assertEqual(self.run_hook(merge)[:2], ('deny', 'Could not check PR 5: HTTP 502'))
 
     def test_denies_when_gh_hangs(self):
         hook = load('merge_gate_hook', REPO / 'skills/claude-merge-gate/scripts/hook.py')
-        self.respond(reviews=[review()], sleep=5)
+        self.respond(checks=[status()], sleep=5)
         with patch.dict(os.environ, {'PATH': self.env['PATH'], 'FAKE_GH_DIR': str(self.state)}), \
                 patch.object(hook, 'GH_TIMEOUT_SECONDS', 0.5):
-            reason = hook.decide(bash('gh pr merge 5'))
-        self.assertRegex(reason, r'^Could not check the reviews on PR 5: .*timed out after 0\.5 seconds')
+            reason = hook.decide(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))
+        self.assertRegex(reason, r'^Could not check PR 5: .*timed out after')
+
+    def test_codex_gets_the_denial_as_exit_code_2_on_stderr(self):
+        chained = 'gh pr merge 5 && true'
+        events = {
+            'flag': (bash(chained), CODEX_LAUNCHER),
+            'codex event': (dict(bash(chained), turn_id='t1', model='gpt-5'), LAUNCHER.replace(' || exit 1', '')),
+            'argv command': (dict(bash(''), tool_input={'command': ['bash', '-lc', chained]}), CODEX_LAUNCHER),
+            'argv with a spaced value': (dict(bash(''), tool_input={
+                'command': ['gh', 'pr', 'merge', '5', '--subject', 'fix --help']}), CODEX_LAUNCHER),
+        }
+        for name, (event, launcher) in events.items():
+            with self.subTest(name):
+                completed = subprocess.run(['sh', '-c', launcher], input=json.dumps(event),
+                                           capture_output=True, text=True, env=self.env, timeout=60)
+                self.assertEqual((completed.returncode, completed.stdout), (2, ''))
+                self.assertIn('gh pr merge <number> [--repo <owner>/<repo>] --match-head-commit <sha>', completed.stderr)
 
     def test_hook_timeout_outlasts_the_gh_check(self):
         hook = load('merge_gate_hook', REPO / 'skills/claude-merge-gate/scripts/hook.py')
@@ -228,6 +268,7 @@ class MergeGateTests(unittest.TestCase):
                 self.assertEqual(self.run_hook(event), ('allow', '', []))
         decision, _, calls = self.run_hook(bash('gh pr merge 5'))
         self.assertEqual((decision, len(calls)), ('deny', 1))
+        self.assertEqual(self.run_hook(dict(bash('git status'), turn_id='t1'), CODEX_LAUNCHER), ('allow', '', []))
 
 
 if __name__ == '__main__':

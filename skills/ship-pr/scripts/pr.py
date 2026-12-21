@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""GitHub state, review history, test results, and posting for harden-pr, review-pr, and open-pr.
+"""GitHub state, review history, test results, and thread replies for ship-pr, review-pr, and open-pr.
 
-Bodies come from files and reach gh as JSON on stdin. Reviews are attributed
-and posted against the commit the review covers. GitHub can reject inline
-locations; review then folds findings into the body and reports that fallback.
+Bodies come from files and reach gh as JSON on stdin.
 
 A test result is a PR comment whose last line is a hidden JSON record, plus one
 astack/tests/<suite> commit status per suite that links to it. A record counts
@@ -13,12 +11,12 @@ that suite was written last.
 
 Every posted body starts with:
 
-    [<model id>] on behalf of <first name from git config user.name>
+    [<model name>] on behalf of <first name from git config user.name>
 
-Status reports observations, including review coverage and stalled checks.
+Status reports observations, including unresolved threads and stalled checks.
 Wait polls pending checks and mergeability for a bounded interval. It returns
 on changed state that needs attention; callers assess the resulting snapshot.
-Exit code 2 means the API failed, the supplied review or result file was invalid,
+Exit code 2 means the API failed, the supplied result file was invalid,
 or a precondition failed, such as a commit outside the PR or missing push access.
 """
 
@@ -35,12 +33,9 @@ LEGACY_HEADER_MARK = "RESPONDING ON BEHALF OF "
 ATTRIBUTION_HEADER = re.compile(
     r"\[[^\r\n]+\] (?:" + HEADER_MARK + r"\S+|" + LEGACY_HEADER_MARK + r"\S[^\r\n]*)"
 )
-FOLD_MARK = "Findings on lines outside the diff:"
 CHECK_GRACE_MINUTES = 10
 PUSH_LISTING_TRIES = 3
 PUSH_LISTING_RETRY_SECONDS = 2
-FOLDED_ACT_ON = re.compile(r"^Folded act-on findings: (\d+)\r?$", re.M)
-FOLDED_FINDING = re.compile(r"^.+:\d+ \((act on|consider)\)\r?$", re.M)
 
 PR_FIELDS = ("number,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,"
              "headRefOid,headRefName,headRepository,baseRefName,commits,statusCheckRollup,comments")
@@ -88,7 +83,7 @@ STATUS_BY_OUTCOME = {"fail": "failure", "incomplete": "error", "pass": "success"
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 STATUS_DESCRIPTION_LIMIT = 140
 
-PASSED = {"SUCCESS", "NEUTRAL"}
+PASSED = {"SUCCESS"}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", None}
 
 
@@ -159,7 +154,7 @@ def classify_check(check):
         state = check.get("conclusion") if check.get("status") == "COMPLETED" else check.get("status")
     if state in PASSED:
         kind = "passed"
-    elif state == "SKIPPED":
+    elif state in ("SKIPPED", "NEUTRAL"):
         kind = "skipped"
     elif state in PENDING:
         kind = "pending"
@@ -209,13 +204,6 @@ def summarize(pr, threads, reviews, recent, since, now, stuck_minutes=60, pushed
             entry["passes"] += 1
             entry["last"] = max(entry["last"] or "", review["submittedAt"])
             entry["since_head"] = entry["since_head"] or (review.get("commit") or {}).get("oid") == head
-    ours = [review for review in reviews if is_ours(review)]
-    on_head = [review for review in ours if (review.get("commit") or {}).get("oid") == head]
-    latest = max(ours, key=lambda review: review.get("submittedAt") or "", default=None)
-    last_sha = (latest.get("commit") or {}).get("oid") if latest else None
-    folded_act_on = sum(int(found) for review in on_head for found in FOLDED_ACT_ON.findall(review.get("body", "")))
-    folded_act_on += sum(FOLDED_FINDING.findall(review.get("body", "")).count("act on")
-                         for review in on_head if FOLD_MARK not in review.get("body", ""))
     committed_at = max(commit["committedDate"] for commit in pr["commits"])
     head_time = pushed_at or committed_at
     pending = [check for check in checks if check["kind"] == "pending"]
@@ -242,12 +230,6 @@ def summarize(pr, threads, reviews, recent, since, now, stuck_minutes=60, pushed
                             "ci": (node["commit"].get("statusCheckRollup") or {}).get("state")} for node in recent],
         "threads": {"unresolved": unresolved,
                     "resolved": sum(1 for thread in threads if thread.get("isResolved"))},
-        "our_reviews": {"total": len(ours), "on_head": len(on_head),
-                        "last_sha": last_sha,
-                        "last_sha_in_pr": last_sha is not None and pr_has_commit(pr, last_sha),
-                        "folded_on_head": any(FOLD_MARK in review.get("body", "") or FOLDED_FINDING.search(review.get("body", ""))
-                                              for review in on_head),
-                        "folded_act_on": folded_act_on},
         "bots": bots,
         "new_comments": [
             {"author": login(comment), "at": comment["createdAt"], "body": comment["body"], "url": comment.get("url")}
@@ -263,12 +245,11 @@ def summarize(pr, threads, reviews, recent, since, now, stuck_minutes=60, pushed
     return snapshot
 
 
-
 def git_user_name():
     result = subprocess.run(["git", "config", "--get", "user.name"], capture_output=True, text=True)
     name = result.stdout.strip()
     if result.returncode or not name or len(name.splitlines()) != 1:
-        fail("Set git config user.name to a nonempty, single-line name before posting a review or reply.")
+        fail("Set git config user.name to a nonempty, single-line name before posting a reply or test result.")
     return name
 
 
@@ -277,42 +258,12 @@ def format_body(model, body, name):
     return "[{}] {}{}\n\n{}".format(model, HEADER_MARK, first_name, body.rstrip("\n") + "\n")
 
 
-def build_review(model, review, commit, name):
-    return {
-        "event": "COMMENT", "commit_id": commit,
-        "body": format_body(model, review["body"], name),
-        "comments": [{"path": c["path"], "line": c["line"], "side": "RIGHT", "body": format_body(model, c["body"], name)}
-                     for c in review.get("comments", [])],
-    }
-
-
 def load_json_file(path, label):
     with open(path, encoding="utf-8") as handle:
         try:
             return json.load(handle)
         except ValueError as error:
             fail("{}: it is not valid JSON: {}".format(label, error))
-
-
-def check_review(review):
-    if not isinstance(review, dict) or not isinstance(review.get("body"), str):
-        fail("review file: it must be an object whose body is a string")
-    if not review["body"].strip():
-        fail("review file: the body is empty; summarize the review in it, as posting.md describes")
-    if not isinstance(review.get("comments", []), list):
-        fail("review file: comments must be a list")
-    for index, c in enumerate(review.get("comments", [])):
-        well_formed = (isinstance(c, dict) and isinstance(c.get("path"), str) and type(c.get("line")) is int
-                       and isinstance(c.get("body"), str) and c["body"].strip() and c.get("bucket") in ("act on", "consider"))
-        if not well_formed:
-            fail("review file: comment {} needs a path, an integer line, a body, and a bucket of "
-                 "'act on' or 'consider': {}".format(index, json.dumps(c)))
-
-
-def fold_comments(review):
-    comments = review.get("comments", [])
-    moved = "\n\n".join("{}:{} ({})\n{}".format(c["path"], c["line"], c["bucket"], c["body"]) for c in comments)
-    return {"body": "\n\n".join(part for part in (review["body"].strip(), moved) if part), "comments": []}
 
 
 def take_snapshot(args):
@@ -398,34 +349,6 @@ def command_reply(args):
         body = format_body(args.model, handle.read(), identity)
     result = graphql(REPLY_MUTATION, thread=args.thread, body=body)
     print(result["addPullRequestReviewThreadReply"]["comment"]["url"])
-
-
-def command_review(args):
-    identity = git_user_name()
-    pr = fetch_pr(args)
-    owner, name = pr["url"].split("/")[3:5]
-    review = load_json_file(args.review_file, "review file")
-    check_review(review)
-    endpoint = "repos/{}/{}/pulls/{}/reviews".format(owner, name, pr["number"])
-    wanted = len(review.get("comments", []))
-    if not pr_has_commit(pr, args.commit):
-        fail("commit {} is not in the PR; review the current commits again".format(args.commit))
-    for attempt in (review, fold_comments(review)):
-        payload = build_review(args.model, attempt, args.commit, identity)
-        result = subprocess.run(["gh", "api", "--method", "POST", endpoint, "--input", "-"],
-                                input=json.dumps(payload), capture_output=True, text=True)
-        line_outside_diff = "422" in result.stderr or "Unprocessable" in result.stderr
-        if result.returncode != 0 and not line_outside_diff:
-            break
-        if result.returncode == 0:
-            inline = len(payload["comments"])
-            json.dump({"url": json.loads(result.stdout)["html_url"], "inline": inline,
-                       "folded": wanted > 0 and inline == 0}, sys.stdout)
-            print()
-            return
-        if not payload["comments"]:
-            break
-    fail("gh api {} failed: {}".format(endpoint, result.stderr.strip()))
 
 
 def command_resolve(args):
@@ -623,14 +546,8 @@ def main(argv=None):
     reply = commands.add_parser("reply", help="reply on a review thread from a file")
     reply.add_argument("--thread", required=True, help="thread id from the status snapshot")
     reply.add_argument("--body-file", required=True)
-    reply.add_argument("--model", required=True, help="model id for the on-behalf-of header")
+    reply.add_argument("--model", required=True, help="model name the harness reports, for the on-behalf-of header")
     reply.set_defaults(run=command_reply)
-
-    review = scoped("review", help="post a PR review with inline comments from a findings file")
-    review.add_argument("--review-file", required=True, help="JSON with body and comments")
-    review.add_argument("--model", required=True, help="model id for the on-behalf-of header")
-    review.add_argument("--commit", required=True, help="the SHA the review covers; the review is posted on it")
-    review.set_defaults(run=command_review)
 
     tests = scoped("tests", help="print the PR's published test results as JSON")
     tests.set_defaults(run=command_tests)
@@ -638,7 +555,7 @@ def main(argv=None):
     post_tests = scoped("post-tests", help="publish a test result as a PR comment and one astack/tests/<suite> status per suite")
     post_tests.add_argument("--commit", required=True, help="the PR commit the result applies to, usually the head")
     post_tests.add_argument("--result-file", required=True, help="JSON with tested, base, command, suites, summary, and scope")
-    post_tests.add_argument("--model", required=True, help="model id for the on-behalf-of header")
+    post_tests.add_argument("--model", required=True, help="model name the harness reports, for the on-behalf-of header")
     post_tests.set_defaults(run=command_post_tests)
 
     resolve = commands.add_parser("resolve", help="resolve a review thread")

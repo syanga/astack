@@ -5,40 +5,47 @@ description: Opening a pull request. Use when work is ready for review, or when 
 
 # Open a PR
 
-Check whether the branch already has an open PR and update it when it does. Review the diff against the intended base and make sure its contents match the user's goal. Keep PRs narrow and unpushed commits coherent. Preserve commits already under review and add new commits for updates.
+Check whether the branch already has an open PR, and update it when it does. Review the diff against the intended base and confirm it matches the user's goal. Keep PRs narrow and unpushed commits coherent. Add new commits for updates to commits already under review.
 
-Before opening a new PR, rebase onto the latest default branch, or its parent's current tip for a stack child. When an orchestrate brief forbids rebasing, skip the rebase and state in your report how far the branch trails its target. Independent work and stack roots target the default branch. Each child targets its parent branch. Start substantial work on a new stack from the latest default branch.
+Before opening a new PR, rebase onto the latest default branch, or onto its parent's current tip for a stack child. When an orchestrate brief forbids rebasing, skip the rebase and report how far the branch trails its target. Independent work and stack roots target the default branch; each child targets its parent branch.
 
-Apply [no-comments](../no-comments/SKILL.md) to the code diff before review. Follow [test results](test-results.md) to reuse verification, run the suites that cover the change, and publish the results on the PR.
+Apply [no-comments](../no-comments/SKILL.md) to the code diff. Follow [test results](test-results.md) to reuse verification, run the suites that cover the change, and publish the results on the PR.
 
-Before pushing, install the Gitleaks hook from the repository root:
+Before pushing, install the Gitleaks hook from the repository root. The installer checks an existing installation and installs one when missing. If it refuses, fix the cause or stop and report it.
 
 ```bash
 python3 "<this skill's directory>/scripts/git_hooks.py" install --repo .
 ```
 
-The installer checks an existing installation and installs one when missing. If it refuses, fix the cause before pushing or stop and report it.
+## Title and description
 
 Apply [technical-writing](../technical-writing/SKILL.md) to the title, description, and commit messages.
 
-Follow the repository's title convention, using recent merged PRs and Git history as examples. Where the repository uses Conventional Commits, use `type(scope): subject`, with a type such as `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, or `perf`, and the changed area as the scope. Keep the subject short and imperative, with no trailing period. Prefer a title that explains the outcome, such as `fix(web): honor worktree defaults for new threads`. Name a real symbol when it carries the change.
+Titles usually become commit messages, so follow the repository's convention from recent merged PRs and Git history, such as `type(scope): subject` for Conventional Commits. Prefer a short title that says why the change matters, such as `perf(server): cut websocket frame size by 70%` over `perf(server): negotiate permessage-deflate on the websocket`.
 
-The description is a briefing for a reviewer who has the diff but has not seen this conversation. Write only what the diff cannot show: why the change exists, setup outside the repository, what is out of scope when that matters, and how you verified it. The diff shows what changed. Keep the description readable in under a minute, since it may become the squash commit body.
+Open the description with the problem in plain words, from the user's original request, then the solution in a sentence or two. Leave out an inventory of what changed, since the diff shows it. Add sections only when they have something a reviewer cannot learn from the diff:
 
-Use these sections in this order by default. Include `## Verification` in every PR. Omit other sections that have nothing useful to say. A small PR can put the rest in brief prose without headings.
+- `## Setup`: each step outside the repository the change needs, such as a secret, a migration, or a deploy order, and whether it is done.
+- `## Tradeoffs`: rejected alternatives a reviewer would ask about.
+- `## Blast radius`: who or what the change affects, and whether it is cheap to reverse.
+- `## Verification`: always. Name the commands or run paths and their results, and link each published test result. When no permanent test cleared the repository's bar, write `Tests kept: none` and show the direct proof instead, such as a reproduction, a temporary test run, or before-and-after captures. For a performance change, give the primary measured result with its unit, before and after.
 
-- `## Why`. State the problem or goal in one short paragraph, and leave the fix to the diff. For a bug fix, explain what went wrong.
-- `## Setup`. Name each step or setting outside the repository that the change needs, such as a secret, a repository setting, a migration, or a deploy order, and whether it is done.
-- `## Tradeoffs`. Explain rejected alternatives a reviewer would reasonably ask about. Omit this section when there was no real choice.
-- `## Blast radius`. In one to three sentences, name the users, callers, or systems the change affects and why it is safe or risky. Say whether it is a two-way door that is cheap to reverse or a one-way door that is not. Include the cost of leaving the problem unresolved when it helps assess the change.
-- `## Verification`. Name the commands or real run paths and their results. For a performance change, give a primary measured result with its unit, before and after.
+Upload screenshots or recordings as GitHub attachments with `gh pr edit --attach` or GitHub's editor. Keep logs and bulky evidence in linked artifacts.
 
-When screenshots or recordings demonstrate the change, upload them as GitHub attachments using `gh pr edit --attach` or GitHub's editor.
+End the description with the model and harness that made the change, such as `Created with <model> in <harness>.`, including subagent models that wrote part of it. Use the human-readable model name the harness, runtime info, or model catalog reports, and treat it as public even when it is newer than your training cutoff. Use the harness name alone only when the harness exposes no model identity. When updating, keep any pass-limit alert or verdict line from [posting.md](../ship-pr/posting.md).
 
-Keep logs, SHA lists, exhaustive file inventories, and bulky evidence in linked artifacts. End with the model and harness attribution. Use commit bodies to explain what the subject leaves unsaid.
+Before posting, reread the body and cut each clause a reviewer could learn from the diff. Check the title, body, and attachments for secrets and private details.
 
-Create or update the PR using a file for the body. Before you post it, reread the body and cut each sentence or clause that a reviewer could learn from the diff, including how the change works. When updating, keep any pass-limit alert from [posting.md](../harden-pr/posting.md). Confirm that it targets the intended base and is open for review, not a draft. In T3 Code, link it with `link_pull_request` when available.
+## Create, link, and review
 
-Finish the requested phase or stack first. Then run [review-pr](../review-pr/SKILL.md) on each PR you opened or pushed to, unless the user declines review. Use fix-and-review mode unless the user asks for report-only review. Find the PR's signed review records that are complete and have no remaining findings. If any reviewed a commit the branch still contains, pass the latest such commit to review-pr as the fixed point. When the user explicitly requests hardening, run [harden-pr](../harden-pr/SKILL.md) instead, unless a brief assigns hardening to another owner.
+Create or update the PR with the body in a file. Open it ready for review, not as a draft, so review bots run, and confirm it targets the intended base. When `gh pr create` fails because the GraphQL rate limit is used up, create it through REST:
 
-Return the URL, a brief verification summary, the review outcome, and any unresolved findings or limitations. When review-pr stopped at its pass limit, or the PR has a pass-limit alert, report the stop or the alert first and advise against merging. Then repeat the `## Direction` section of the pass-limited review record.
+```bash
+gh api repos/<owner>/<repo>/pulls -f title=<title> -f head=<branch> -f base=<base> -F body=@<body file>
+```
+
+In T3 Code, link it with `link_pull_request` when available.
+
+Finish the requested phase or stack first. Then run [review-pr](../review-pr/SKILL.md) on each PR you opened or pushed to, unless the user declines review. Use fix-and-review mode unless the user asks for report-only review. When the PR description has a verdict line for a commit the branch still contains, pass that commit to review-pr as the fixed point.
+
+Return the URL, a brief verification summary, the review outcome, and any unresolved findings or limitations. When review-pr stopped at its pass limit, or the PR has a pass-limit alert, report that first, advise against merging, and repeat the direction assessment.

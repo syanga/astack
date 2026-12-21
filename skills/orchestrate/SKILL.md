@@ -101,7 +101,7 @@ Pass upstream findings to dependent workers before dispatch. Audit one sampled w
 - Recompute the frontier after each merge or stack mutation using [STATE.md](STATE.md#recompute-the-merge-frontier). Each store represents one ordered frontier. Track coordinators with separate stores return rollups. During a restack, wait for the stacker to confirm the complete graph before admitting work against that generation. Conflicting or missing state blocks landing instead of guessing.
 - A stack is one chain, in the order the plan names. A unit starts only when every gate it depends on is decided and every PR it depends on has merged or sits below it in its stack. A stacked unit also waits for the PR directly below it to report a pushed head. When it depends on a PR outside its stack, it also waits for the stacker to restack the PRs below it after that merge. A second child of an unmerged PR waits for that merge unless it stacks above its sibling.
 - Exactly one stacker per stack may mutate its branches. Record the holder in the standing orders. Use an isolated worktree or remote workspace for restacks. Git and the repository's forge tools are sufficient; Graphite is optional.
-- Workers never rebase or change the stack. When hardening is requested, assign [harden-pr](../harden-pr/SKILL.md) to one owner per stack, scoped to one immutable frontier generation. State in each worker's brief that this owner hardens its PR. Reviewers report conflicts to the stacker instead of restacking.
+- Workers never rebase or change the stack. When hardening is requested, assign the hardening [review-pr](../review-pr/SKILL.md) run to one owner per stack, scoped to one immutable frontier generation. State in each worker's brief that this owner hardens its PR. Reviewers report conflicts to the stacker instead of restacking.
 - PR closes and retargets go through the stacker only. Closing a base PR orphans every chain above it. Merges and stack surgery are units with briefs like any other.
 - One retro watcher follows merged PRs for reverts, post-merge CI breaks, and orphaned follow-ups.
 
@@ -139,7 +139,7 @@ Address mid-run discoveries that block the frontier. Record findings outside the
 
 In every message, name each unit and gate by what it is, with its ID in parentheses, such as "the checkout redesign (U2, PR #41)".
 
-Before a message reports a PR's state, read that state live with [`pr.py status`](../harden-pr/pr-work.md), not from a worker's report or the saved frontier. A merge is final, so skip the read for a PR that your own live read or the saved frontier showed merged.
+Before a message reports a PR's state, read that state live with [`pr.py status`](../ship-pr/pr-work.md), not from a worker's report or the saved frontier. A merge is final, so skip the read for a PR that your own live read or the saved frontier showed merged.
 
 Write, track, and report each gate's decision request as [decision-requests](../decision-requests/SKILL.md) describes. Save every artifact a request depends on in the store.
 
