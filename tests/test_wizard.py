@@ -248,15 +248,73 @@ finish
                 self.assertNotIn(value, result.stdout + result.stderr)
 
     def test_unsupported_existing_syntax_stops_before_writes(self):
-        for stored in ('"first\nsecond"', '"${OTHER}"', '"back\\nslash"'):
-            with self.subTest(stored=stored):
+        cases = (
+            'TOKEN="first\nMODE=debug\nlast"\n',
+            "TOKEN='first\nMODE=debug\nlast'\n",
+            'TOKEN="first\\"\nMODE=debug\nlast"\n',
+            "TOKEN='first\\'\nMODE=debug\nlast'\n",
+            'TOKEN="first\nMODE=debug\nlast"\nTOKEN=ok\n',
+        )
+        for original in cases:
+            for prompt in ('ask TOKEN "Token:"', 'ask_secret TOKEN "Token:"'):
+                with self.subTest(original=original, prompt=prompt):
+                    env_file = self.root / ".env"
+                    env_file.write_text(original)
+                    result = self.run_wizard(prompt + '\nwrite_env TOKEN "$TOKEN"\n', "new\n")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(env_file.read_text(), original)
+                    self.assertNotIn("MODE=debug", result.stdout + result.stderr)
+
+    def test_undecodable_existing_value_is_asked_again_instead_of_kept_or_wiped(self):
+        for stored in ('"${OTHER}"', '"back\\nslash"'):
+            for prompt in ('ask TOKEN "Token:"', 'ask_secret TOKEN "Token:"'):
+                with self.subTest(stored=stored, prompt=prompt):
+                    env_file = self.root / ".env"
+                    original = f"OTHER=keep\nTOKEN={stored}\n"
+                    env_file.write_text(original)
+                    eof_result = self.run_wizard(prompt + '\nwrite_env TOKEN "$TOKEN"\n', "\n")
+                    self.assertNotEqual(eof_result.returncode, 0)
+                    self.assertEqual(env_file.read_text(), original)
+                    self.assertNotIn(stored, eof_result.stdout + eof_result.stderr)
+
+                    result = self.run_wizard(prompt + '\nwrite_env TOKEN "$TOKEN"\n', "\n\nnew\n")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(env_file.read_text(), "OTHER=keep\nTOKEN=new\n")
+                    self.assertEqual(result.stdout.count("couldn't read the saved TOKEN"), 2)
+                    self.assertNotIn(stored, result.stdout + result.stderr)
+
+    def test_crlf_quoted_value_is_reused_or_replaced(self):
+        for prompt in ('ask TOKEN "Token:"', 'ask_secret TOKEN "Token:"'):
+            with self.subTest(prompt=prompt):
                 env_file = self.root / ".env"
-                original = "TOKEN=" + stored + "\n"
-                env_file.write_text(original)
-                result = self.run_wizard('ask_secret TOKEN "Token:"\nwrite_env TOKEN after\n', "\n")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(env_file.read_text(), original)
-                self.assertNotIn(stored, result.stdout + result.stderr)
+                env_file.write_bytes(b'OTHER=keep\r\nTOKEN="saved value"\r\n')
+                keep = self.run_wizard(prompt + '\nwrite_env TOKEN "$TOKEN"\n', "\n")
+                self.assertEqual(keep.returncode, 0, keep.stderr)
+                self.assertEqual(env_file.read_bytes(), b"OTHER=keep\r\nTOKEN='saved value'\n")
+
+                env_file.write_bytes(b'OTHER=keep\r\nTOKEN="saved value"\r\n')
+                replace = self.run_wizard(prompt + '\nwrite_env TOKEN "$TOKEN"\n', "new\n")
+                self.assertEqual(replace.returncode, 0, replace.stderr)
+                self.assertEqual(env_file.read_bytes(), b"OTHER=keep\r\nTOKEN=new\n")
+
+    def test_ask_and_ask_secret_write_key_named_undecodable(self):
+        for prompt in ('ask undecodable "Value:"', 'ask_secret undecodable "Value:"'):
+            with self.subTest(prompt=prompt):
+                env_file = self.root / ".env"
+                env_file.unlink(missing_ok=True)
+                self.env["undecodable"] = "inherited"
+                result = self.run_wizard(prompt + '\nwrite_env undecodable "$undecodable"\n', "new\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(env_file.read_text(), "undecodable=new\n")
+
+    def test_runs_on_a_terminal_without_dim_text(self):
+        tput = self.root / "bin/tput"
+        tput.write_text('#!/bin/sh\ncase "$1" in colors) echo 8 ;; dim) exit 1 ;; esac\n')
+        tput.chmod(0o755)
+        code, output, stderr = self.run_in_terminal(self.library_script('note "Hint"\nfinish\n'))
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(b"\033[2mHint", output)
+        self.assertIn(b"Setup complete", output)
 
     def test_action_only_wizard_finishes(self):
         result = self.run_wizard('stage "Manual action"\npause "Done?"\nfinish\n', "\n")

@@ -2,16 +2,12 @@
 
 Apply to multi-step work (sweeps, migrations, runs of similar edits) and to how you stack commits and PRs.
 
-Order work as a sequence of small units, each ending in a state you can check, and don't advance until the current one is green.
+Order work as small units that each end in a state you can check, and do not advance until the current one is green.
 
-**Execution.** In a sweep, migration, or any run of similar edits, verify each change before starting the next. Each unit is a before/after bracket: known-good state, one change, run the check, then proceed. Rebase onto clean trunk first so every check measures against the real baseline. When a lever does the edits, the per-unit check is nearly free. Run it anyway.
+In a sweep, migration, or run of similar edits, each unit is a bracket: known-good state, one change, run the check, proceed. Rebase onto clean trunk first so every check measures against the real baseline. Run the per-unit check even when a tool does the edits.
 
-For feature work, each slice cuts a narrow but complete path through every necessary layer (schema, API, UI, tests). A completed slice is demoable or verifiable on its own. State which earlier slices must finish before each slice can start.
+For feature work, each slice cuts a narrow but complete path through every necessary layer (schema, API, UI, tests) and is demoable or verifiable on its own. State which earlier slices must finish before each slice can start.
 
-**Delivery.** Stack commits and PRs in the order that proves the work. The canonical shape is the failing test first, then the fix on top. Those commits form one verifiable unit. Other story orders are a subtraction before the reshape, a baseline capture before the treatment, the scaffold before the feature. Each completed unit lands with its checks passing, and the sequence reads as an argument.
+Deliver in the order that proves the work. The failing test comes first, then the fix, and the two form one verifiable unit. Other orders put the subtraction before the reshape, the baseline before the treatment, and the scaffold before the feature. Each unit lands with its checks passing, so the stack reads as an argument to a reviewer.
 
-**Pattern:**
-- Pick the smallest unit that ends in a check: an edit plus its test, or a commit that stands alone.
-- Order the units so the sequence builds confidence on its own, for you while executing and for a reviewer reading the stack.
-
-The sequencing complement to [`prove-it-works.md`](prove-it-works.md), which keeps each check real, and [`build-the-lever.md`](build-the-lever.md), which makes the per-unit check cheap.
+The sequencing complement to [Prove It Works](prove-it-works.md), which keeps each check real, and [Build the Lever](build-the-lever.md), which makes the per-unit check cheap.

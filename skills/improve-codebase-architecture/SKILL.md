@@ -45,7 +45,7 @@ Do NOT propose interfaces yet. After the file is written, ask the user: "Which o
 
 ### 3. Grilling loop
 
-Once the user picks a candidate, follow [grilling](../grilling/SKILL.md) to walk the decision tree with them: constraints, dependencies, the shape of the deepened module, what sits behind the seam, what tests survive.
+Once the user picks a candidate, read [grilling](../grilling/SKILL.md) and [domain-modeling](../domain-modeling/SKILL.md). Follow grilling to walk the decision tree with them: constraints, dependencies, the shape of the deepened module, what sits behind the seam, what tests survive.
 
 Read [Model the Domain](../principles/model-the-domain.md) and [Foundational Thinking](../principles/foundational-thinking.md) when deciding what the module owns. For representation and validation choices, read [Boundary Discipline](../principles/boundary-discipline.md) and [Type System Discipline](../principles/type-system-discipline.md). For shared writes or retry behavior, read [Separate Before Serializing Shared State](../principles/separate-before-serializing-shared-state.md) or [Make Operations Idempotent](../principles/make-operations-idempotent.md), respectively.
 

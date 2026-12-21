@@ -36,7 +36,7 @@ Copy `template.sh` to the target path. Replace the example stage inside `run_wiz
 
 Hold the bar the template sets: open the URL before asking for its value, use `ask_secret` for anything secret, `write_env` values destined for the local environment file, `set_secret` only the values CI actually needs, and `confirm` before any irreversible action. Each `stage` clears the screen so only the current step is visible: keep a stage to one focused task so nothing the human needs scrolls away. Don't touch the library above the marker.
 
-The template supports literal single-line `.env` values, either unquoted or enclosed in matching single or double quotes. It rejects backslashes, dollar signs, line breaks, and values containing both quote types. If the project needs escapes, interpolation, or multiline credentials, use its configuration tooling for those values instead of changing the library. Read existing credentials without printing them, and keep captured secrets out of chat and logs.
+The template supports literal single-line `.env` values, either unquoted or enclosed in matching single or double quotes. It rejects backslashes, dollar signs, line breaks, and values containing both quote types. When a single-line saved value is outside that subset, `ask` and `ask_secret` warn and ask for it again instead of keeping or wiping it. Multiline or unmatched-quote values fail before writing so the rest of the file stays intact. If the project needs escapes, interpolation, or multiline credentials, use its configuration tooling for those values instead of changing the library. Read existing credentials without printing them, and keep captured secrets out of chat and logs.
 
 ### 4. Verify and hand off
 

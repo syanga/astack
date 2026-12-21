@@ -13,12 +13,13 @@ Do not force a test when it would be impractical. If the available test would re
 5. **Fix the bug.** Make the smallest production change that satisfies the intended behavior while preserving nearby contracts.
 6. **Rerun the regression test.** Confirm the test now passes.
 7. **Run nearby validation.** Run relevant adjacent tests, type checks, lint, or scenario checks when the change has broader risk.
+8. **Decide whether the test stays.** The failing-before test proves the fix, but proof is not automatically a permanent CI test. Commit it only if it clears the repository's testing bar. Without a stated bar, keep it only when it guards a realistic regression that types, lint, and existing tests miss. Otherwise delete it before committing, and record the proof in the PR's verification note.
 
 ## If a Failing Test Is Impractical
 
 Before fixing, explicitly explain why a failing test is impossible or not worth the cost, then choose the closest executable regression check available. Examples include a targeted script, manual reproduction command, browser automation, snapshot comparison, log assertion, or focused integration check.
 
-Prefer no new test over a bad test. A bad test is one that mostly tests mocks, encodes current implementation details, depends on timing or unrelated global state, needs expensive infrastructure for a small fix, or would be deleted immediately after proving the fix.
+Prefer no new test over a bad test. A bad test is one that mostly tests mocks, encodes current implementation details, depends on timing or unrelated global state, or needs expensive infrastructure for a small fix.
 
 ## Guardrails
 
@@ -35,4 +36,5 @@ Report the evidence, not just the outcome:
 
 - Name the failing-before test or executable check and the failure it produced.
 - Name the passing-after test run and any nearby validation performed.
+- Say whether the regression test was kept, and why.
 - If failing-before evidence could not be demonstrated, state why and describe the closest regression check used instead.

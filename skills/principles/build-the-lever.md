@@ -2,17 +2,12 @@
 
 Apply to any non-trivial work, not just bulk work: edits, migrations, analyses, checks.
 
-**Why:** Two payoffs. Throughput: a codemod, generator, or script does the work the same way every time and reruns for free. Confidence: the tool is one artifact a reviewer can read and rerun to check the work. Hand-done changes can only be re-verified by redoing them. A deterministic script turns "trust me" into "run this".
+When the work isn't trivial, reuse or build the tool that does it (a codemod, script, generator, dump-to-sqlite query, or rerunnable check) instead of doing it by hand. The tool does the work the same way every time, and a reviewer can rerun it to check the work. The bar is triviality, not repetition. Skip the tool only for a couple of obvious edits you can see at a glance. A one-off still earns a tool when the tool is what makes the work checkable.
 
-**Pattern:** Default to using a tool. Reuse one that already does the job, or build it. Skip tooling only when the task is trivial, a couple of obvious edits you can see at a glance.
+- Do the first unit by hand, then build the tool. Prove it by rerunning it on that unit and diffing against your hand-done version. Make it safe to rerun.
+- A deterministic tool beats fan-out. If it can process every unit in one pass, run it yourself.
+- When you do fan out, write the recipe, the verification contract, and the do-not-touch fences as one skill the delegates read. Keep it outside their write scope so they cannot edit the contract.
+- Applying this principle produces or reuses a concrete artifact. If you cite it, name the codemod, script, generator, or delegate skill. Commit it when the work outlives the session.
+- Build the smallest script that does or proves the job, never a framework, per the [Laziness Protocol](laziness-protocol.md).
 
-- When building a tool, do the first unit by hand to learn the recipe, then build it. Prove it by rerunning it on that unit and diffing against your hand-done version. Make the lever safe to rerun.
-- Codemod or script for edits, generator for repetitive files, a dump-to-sqlite query for analysis, a rerunnable check for verification.
-- A deterministic lever beats fan-out. If the tool can process every unit in one pass, run it yourself. Don't fan out delegates to hand-apply what a script can do.
-- When you fan work out to subagents, write the lever as a skill they all read: the recipe, the verification contract, and the do-not-touch fences in one artifact. Keep it outside the delegates' write scope so they can't quietly edit the contract.
-- Applying this principle produces or reuses a concrete, rerunnable artifact. If you cited it, identify the codemod, script, generator, or delegate skill you used.
-- Commit the lever when the work outlives the session.
-
-**Balance:** The bar is triviality, not repetition. A one-off still earns a lever when the lever is what makes the work checkable. Per the [Laziness Protocol](laziness-protocol.md), build the smallest script that does or proves the job, never a framework.
-
-Distinct from [Encode Lessons in Structure](encode-lessons-in-structure.md), which makes a recurring instruction a durable guardrail. This is throughput and reviewability on the work in front of you. For scripting the verification itself, see [Prove It Works](prove-it-works.md).
+Distinct from [Encode Lessons in Structure](encode-lessons-in-structure.md), which turns a recurring instruction into a durable guardrail. For scripting the verification itself, see [Prove It Works](prove-it-works.md).
