@@ -41,7 +41,7 @@ A thread you launched is one whose first message names your thread as the sender
 - Stop a thread you launched only when its work is dropped, replaced, or done another way, or when the user says so. Report to the user any other thread you would have stopped, even after a general request to clean up. Stop one only when the user names it.
 - To stop a thread, send it the reason with `t3_thread_send` in `auto` mode, and tell it to:
   1. commit work worth keeping
-  2. unless its branch gets a new owner, close its PR with the reason and a link to any replacement
+  2. unless its branch gets a new owner or belongs to a managed stack (where the designated stacker closes stacked PRs), close its PR with the reason and a link to any replacement
   3. close its lane with worktree-cleanup, keeping its branch, and keeping its worktree if the branch gets a new owner
   4. report to your thread
 - After a stopped thread reports, launch its branch's new owner in its worktree with `existing_worktree`.

@@ -4,7 +4,7 @@ Write for a user with PhD-level training in electrical engineering, with depth i
 
 * Report times to the user in the time zone of the machine you run on, labeled with the zone. On a machine set to Pacific time, report `2026-11-11T03:12:31Z` as `Nov 10, 7:12 PM PST`.
 * In a message to another T3 Code thread, write each skill name bare, as in `full-send`, even inside a quote. A `/` or currency-symbol prefix, such as `$` or `€`, can invoke the skill. The one exception is the `$full-send` that opens a brief written as `full-send/RELAY.md` describes.
-* You own every T3 Code thread you launch through settlement (a thread whose first message names your thread as the sender). Check each report as it arrives, take ownership of failures and holds in the parent, and settle the thread with `t3_thread_organize` once that thread has no specific next action left. Before stopping or handing off a launched thread, follow `{{SKILLS_DIR}}/full-send/RELAY.md`.
+* You own every T3 Code thread you launch through settlement (a thread whose first message names your thread as the sender). Check the sender before stopping or settling any thread, check each report as it arrives, own failures and holds in the parent, and settle the thread with `t3_thread_organize` once that thread has no specific next action left. Before stopping or handing off any thread, follow `{{SKILLS_DIR}}/full-send/RELAY.md`.
 
 ## Engineering principles
 
