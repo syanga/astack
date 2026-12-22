@@ -39,9 +39,40 @@ def python_comments(source):
 
 
 JSX_OPEN = re.compile(r"<(?:>|(?!const\s+)[a-zA-Z_$][\w$.:-]*(?!\s*(?:extends\b|=))(?=[\s/<>]))")
-TSX_GENERIC = re.compile(r"<[a-zA-Z_$][\w$]*\s*>\s*\((?:(?!</).)*?\)\s*=>", re.S)
+TSX_GENERIC_START = re.compile(r"<[a-zA-Z_$][\w$]*\s*>\s*\(")
+TSX_ARROW = re.compile(r"\s*(?::[^;=/{]+)?=>")
+JS_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 TEMPLATE_PART = re.compile(r"(?:\\[\s\S]|[^$`\\]|\$(?!\{))+")
 JSX_TEXT = re.compile(r"[^{<]+")
+
+
+def is_tsx_generic(source: str, pos: int) -> bool:
+    start = TSX_GENERIC_START.match(source, pos)
+    if not start:
+        return False
+    pos = start.end()
+    depth = 1
+    while pos < len(source):
+        char = source[pos]
+        if source.startswith(("</", "/>"), pos):
+            return False
+        if char == "/" and (comment := JS_COMMENT.match(source, pos)):
+            pos = comment.end()
+            continue
+        if char in "'\"`":
+            pos += 1
+            while pos < len(source) and source[pos] != char:
+                if char != "`" and source[pos] in "\r\n":
+                    return False
+                pos += 2 if source[pos] == "\\" else 1
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return TSX_ARROW.match(source, pos + 1) is not None
+        pos += 1
+    return False
 
 
 def slash_comments(source, suffix):
@@ -91,7 +122,7 @@ def slash_comments(source, suffix):
             pos += 1
         elif (jsx and (mode == "text" or (mode == "code" and expression))
               and JSX_OPEN.match(source, pos)
-              and not (suffix == ".tsx" and mode == "code" and TSX_GENERIC.match(source, pos))):
+              and not (suffix == ".tsx" and mode == "code" and is_tsx_generic(source, pos))):
             header = False
             modes.append("tag")
             pos += 1

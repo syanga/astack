@@ -188,6 +188,24 @@ const tail = 1; // narrate
         self.assertIn("view.tsx:4:", output)
         self.assertIn("view.tsx:5:", output)
 
+    def test_tsx_parenthesized_text_before_callback_keeps_trailing_suppression(self):
+        self.write("view.tsx", """const el = <div>
+  (Note: don't click)
+  <Button onClick={() => save()} />
+</div>;
+// @ts-ignore
+""")
+        self.assertEqual(self.check("view.tsx", status=1),
+                         "view.tsx:5: unapproved suppression: @ts-ignore\n")
+
+    def test_tsx_parenthesized_text_before_callback_is_still_jsx_text(self):
+        self.write("view.tsx", """const el = <div>
+  (optional) // text
+  <Button onClick={() => save()} />
+</div>;
+""")
+        self.check("view.tsx")
+
     def test_tsx_generic_signatures_do_not_hide_comments(self):
         for signature in ("const fn = <const T>(x: T) => x;", "type Fn = <T = string>(x: T) => T;"):
             with self.subTest(signature=signature):
@@ -196,6 +214,9 @@ const tail = 1; // narrate
 
     def test_tsx_single_type_parameter_keeps_following_comments(self):
         for signature in ("type G = <T>(x: T) => T;",
+                          "const id = <T>(x: T): T => x;",
+                          "type G = <T>(x: (T), tag: ')' | `(`) => T;",
+                          "type G = <T>(x: T /* don't */) => T;",
                           "type G = <Item>(x: { a: Item; b: List<Item> }) => Item;"):
             with self.subTest(signature=signature):
                 self.write("fn.tsx", signature + "\n// add one\n")
