@@ -273,6 +273,11 @@ def probe_codex_hooks(hooks_path: Path, rendered: str | None = None) -> list[dic
                     process.stdin.close()
             except OSError:
                 pass
+            try:
+                if process.stdout:
+                    process.stdout.close()
+            except OSError:
+                pass
             if process.poll() is None:
                 process.terminate()
                 try:
