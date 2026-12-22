@@ -610,5 +610,60 @@
     "commit": "b4260d887cf22bd26617cdf86847138577d46414",
     "license": "MIT, kept in skills/takeover/LICENSE",
     "note": "astack does not install file-pr, babysit-pr, or leaving-pr-comments. Merging the continuation also needs authorization, because ship-pr merges. Upstream called modernize for every takeover, but modernize requires an existing PR."
+  },
+  "sharpen": {
+    "repository": "https://github.com/cursor/plugins.git",
+    "path": "pstack/skills/sharpen/SKILL.md",
+    "commit": "559923e0c8236ab1ca43d0ccf56a634248053548",
+    "license": "MIT, kept in skills/sharpen/LICENSE-pstack",
+    "files": {
+      "pstack/skills/sharpen/SKILL.md": "skills/sharpen/SKILL.md",
+      "pstack/LICENSE": "skills/sharpen/LICENSE-pstack"
+    },
+    "note": "The prototype link belongs in the rewritten prompt so sharpening stops before implementation."
+  },
+  "reframe": {
+    "repository": "https://github.com/cursor/plugins.git",
+    "path": "pstack/skills/reframe/SKILL.md",
+    "commit": "559923e0c8236ab1ca43d0ccf56a634248053548",
+    "license": "MIT, kept in skills/reframe/LICENSE-pstack",
+    "files": {
+      "pstack/skills/reframe/SKILL.md": "skills/reframe/SKILL.md",
+      "pstack/LICENSE": "skills/reframe/LICENSE-pstack"
+    },
+    "note": "The trigger describes the terminology request so users can find the skill without knowing its name."
+  },
+  "interrogate": {
+    "repository": "https://github.com/cursor/plugins.git",
+    "path": "pstack/skills/interrogate/SKILL.md",
+    "commit": "559923e0c8236ab1ca43d0ccf56a634248053548",
+    "license": "MIT, kept in skills/interrogate/LICENSE-pstack",
+    "files": {
+      "pstack/skills/interrogate/SKILL.md": "skills/interrogate/SKILL.md",
+      "pstack/LICENSE": "skills/interrogate/LICENSE-pstack"
+    },
+    "note": "T3 Code worktrees start at the parent thread's commit. Outside T3 Code the parent runs probes for read-only providers."
+  },
+  "blast-radius": {
+    "repository": "https://github.com/cursor/plugins.git",
+    "path": "pstack/skills/blast-radius/SKILL.md",
+    "commit": "559923e0c8236ab1ca43d0ccf56a634248053548",
+    "license": "MIT, kept in skills/blast-radius/LICENSE-pstack",
+    "files": {
+      "pstack/skills/blast-radius/SKILL.md": "skills/blast-radius/SKILL.md",
+      "pstack/LICENSE": "skills/blast-radius/LICENSE-pstack"
+    },
+    "note": "Sibling links distinguish downstream safety checks from code explanation and history."
+  },
+  "visual-parity": {
+    "repository": "https://github.com/cursor/plugins.git",
+    "path": "pstack/skills/poteto-mode/playbooks/visual-parity.md",
+    "commit": "559923e0c8236ab1ca43d0ccf56a634248053548",
+    "license": "MIT, kept in skills/visual-parity/LICENSE-pstack",
+    "files": {
+      "pstack/skills/poteto-mode/playbooks/visual-parity.md": "skills/visual-parity/SKILL.md",
+      "pstack/LICENSE": "skills/visual-parity/LICENSE-pstack"
+    },
+    "note": "The playbook stands alone so a parity check can run without a migration or a PR. Browser checks use t3-preview, Playwright, or headless Chrome."
   }
 }
