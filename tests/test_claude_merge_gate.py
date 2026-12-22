@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -287,11 +288,16 @@ class MergeGateTests(unittest.TestCase):
             'exemption in a blockquote': '> {}'.format(exemption),
             'image in a fence': '```md\n{}\n```'.format(image),
             'image inside a quoted fence': '> ```sh\n> echo ok\n>\n> {}'.format(image),
+            'image in a quoted fence in a bullet item': '- > ```md\n  > {}\n  > ```'.format(image),
+            'image in an unclosed quoted fence in a numbered item': '1. > ~~~\n   > {}'.format(image),
+            'image in a fence in a bullet item in a quote': '> - ```md\n>   {}\n>   ```'.format(image),
             'image in a comment': 'Restyles. <!-- {} -->'.format(image),
             'image in inline code': 'Write `{}` in the body.'.format(image),
             'image in indented code': 'Example:\n\n    {}\n'.format(image),
             'image indented as code inside a bullet item': '- Example:\n\n      {}'.format(image),
             'image indented as code inside a numbered item': '1. Open the menu:\n\n       {}'.format(image),
+            'image indented as code inside the second numbered item': '1. Before\n2. After\n\n       {}'.format(image),
+            'image indented as code after prose with a number': 'Before\n2. After\n\n    {}'.format(image),
             'image indented as code right after a heading': '## Example\n    {}'.format(image),
             'image indented as code right after a setext heading': 'Example\n---\n    {}'.format(image),
             'attached log file': 'https://github.com/user-attachments/files/123/build.log',
@@ -347,6 +353,10 @@ class MergeGateTests(unittest.TestCase):
             'attached autolink': '<{}>'.format(ASSET),
             'attached images in a table': '|Before|After|\n|-|-|\n|![a]({0})|![b]({0})|'.format(ASSET),
             'attached image in a list': '1. Open the menu:\n\n    ![after]({})'.format(ASSET),
+            'attached image in the second numbered item': '1. Before\n2. After\n\n    ![after]({})'.format(ASSET),
+            'attached image in the second bullet item': '- Before\n- After\n\n    ![after]({})'.format(ASSET),
+            'attached image under a nested numbered item':
+                '- Steps\n  1. Before\n  2. After\n\n      ![after]({})'.format(ASSET),
             'attached video': 'Opens the menu:\n\n{}\n'.format(ASSET),
             'image tag': '<img width="600" alt="after" src="{}" />'.format(ASSET),
             'unquoted image tag': '<img src={}>'.format(ASSET),
@@ -355,6 +365,8 @@ class MergeGateTests(unittest.TestCase):
             'older attachment host': '![after](https://user-images.githubusercontent.com/1/2-3f.PNG)',
             'image after a fence and a comment': '```sh\nmake\n```\n<!-- after -->\n![after]({})'.format(ASSET),
             'image after an unclosed quoted fence': '> ```sh\n> echo ok\n\n![after]({})'.format(ASSET),
+            'image after an unclosed quoted fence in a bullet item':
+                '- > ```sh\n  > echo ok\n\n  ![after]({})'.format(ASSET),
             'image after a comment marker in code': 'Strips `<!--` from text.\n\n![after]({})'.format(ASSET),
             'exemption': '## Verification\n\nVisual evidence: none (pure state refactor)\n\nTests pass.',
             'exemption with a three character reason': 'Visual evidence: none (a b c)',
@@ -366,6 +378,30 @@ class MergeGateTests(unittest.TestCase):
             with self.subTest(name):
                 self.respond(checks=[status()], paths=['server/app.py', 'web/App.tsx'], body=body)
                 self.assert_every_agent_allows()
+
+    def test_brackets_before_the_evidence_do_not_slow_the_gate(self):
+        image = '![after]({})'.format(ASSET)
+
+        def seconds_to_allow(body):
+            self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
+            elapsed = []
+            for _ in range(3):
+                started = time.monotonic()
+                self.assertEqual(self.run_hook(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))[0], 'allow')
+                elapsed.append(time.monotonic() - started)
+            return min(elapsed)
+
+        plain = seconds_to_allow(image)
+        cases = {
+            'reference link': '[Screenshot verification checklist][1]\n\n{}\n\n[1]: https://example.com'.format(image),
+            'reference link with a 100 character label':
+                '[{}][1]\n\n{}\n\n[1]: https://example.com'.format('a' * 100, image),
+            'unclosed link destination': '[demo]({}\n\n{}'.format('a' * 100, image),
+            'unclosed brackets': '{}\n\n{}'.format('[' * 30000, image),
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                self.assertLess(seconds_to_allow(body) - plain, 0.5)
 
     def test_every_agent_allows_a_pr_without_ui_files_or_visual_evidence(self):
         self.respond(checks=[status()], paths=['server/app.py', 'web/store.ts', 'docs/app.tsx.md', 'css'])
