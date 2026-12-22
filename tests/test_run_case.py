@@ -283,6 +283,19 @@ class RunCaseTests(unittest.TestCase):
         self.assertIn(str(self.temp / "out"), report)
         self.assertEqual(len(list((self.temp / "out").glob("*.jsonl"))), 2)
 
+    def test_report_shortens_file_paths_when_tmpdir_is_a_symlink(self):
+        real_tmp = self.temp / "real-tmp"
+        real_tmp.mkdir()
+        linked_tmp = self.temp / "linked-tmp"
+        linked_tmp.symlink_to(real_tmp)
+        self.env["TMPDIR"] = str(linked_tmp)
+
+        result, _ = self.run_case("--runs", "1", "Add a feature")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Edit skills/tdd/SKILL.md (denied)", result.stdout)
+        self.assertIn("Write notes.md (denied)", result.stdout)
+
     def test_refuses_to_run_when_the_checkout_could_approve_more_than_reading(self):
         tdd = (self.checkout / "skills/tdd/SKILL.md").read_text(encoding="utf-8")
         spaced = tdd.replace("---\n", "--- \n", 1).replace("\n---\n", "\n---\t\n", 1)
