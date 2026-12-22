@@ -440,6 +440,23 @@ class MergeGateTests(unittest.TestCase):
                 self.respond(checks=[status()], paths=['server/app.py', 'web/App.tsx'], body=body)
                 self.assert_every_agent_allows()
 
+    def test_a_source_tag_counts_only_inside_a_video(self):
+        source = '<source src="{}" type="video/mp4">'.format(ASSET)
+        video = '<video controls>\n{}\n</video>'.format(source)
+        for name, body in {'caption right before the video': 'Recording:\n' + video,
+                           'blank line after the caption': 'Recording:\n\n' + video}.items():
+            with self.subTest(name):
+                self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
+                self.assert_every_agent_allows()
+        empty_video = '<video controls>\n</video>\n'
+        for name, body in {'source alone': source,
+                           'source right after a caption': 'Recording:\n' + source,
+                           'source after a video': empty_video + source,
+                           'source after a video with a caption': 'Recording:\n' + empty_video + source}.items():
+            with self.subTest(name):
+                self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
+                self.assert_every_agent_denies('missing visual evidence for UI changes')
+
     def test_brackets_before_the_evidence_do_not_slow_the_gate(self):
         image = '![after]({})'.format(ASSET)
 

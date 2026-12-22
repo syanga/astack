@@ -46,7 +46,8 @@ Visual evidence: none (<reason>)
 
 The reason needs at least three non-whitespace characters. A placeholder in angle
 brackets, such as the literal `<reason>`, does not count. The hook ignores
-evidence and exemption lines in code, HTML comments, and `<pre>` blocks.
+evidence and exemption lines in code and HTML comments. It also skips a standalone
+`<pre>`, `<script>`, `<style>`, or `<textarea>` block through its closing tag.
 
 GitHub does not render Markdown in an HTML block, such as one that `<details>`
 starts, until a blank line ends the block. The hook reads only the media tags

@@ -42,7 +42,7 @@ RAW_TEXT_BLOCKS = tuple((re.compile(start, re.IGNORECASE), re.compile(end, re.IG
 HTML_BLOCK = re.compile(
     r'</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|'
     r'dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|'
-    r'main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|source|summary|table|tbody|td|tfoot|'
+    r'main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|'
     r'th|thead|title|tr|track|ul)(?=\s|/?>|$)', re.IGNORECASE)
 LONE_TAG = re.compile(
     r'<(?:/[a-z][a-z0-9-]*\s*|[a-z][a-z0-9-]*'
