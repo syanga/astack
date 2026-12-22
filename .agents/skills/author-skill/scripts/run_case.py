@@ -472,7 +472,7 @@ def main():
         signal.signal(signum, stop_all)
     args.out = args.out or Path(tempfile.mkdtemp(prefix="run-case-"))
     prompts = [args.prompt, *args.then]
-    copies = Path(tempfile.mkdtemp())
+    copies = Path(tempfile.mkdtemp()).resolve()
     configs = Path(tempfile.mkdtemp(prefix="run-case-config-"))
     try:
         try:
