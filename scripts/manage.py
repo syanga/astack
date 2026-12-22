@@ -158,19 +158,32 @@ def recorded_roots(old):
     return {root for root in candidates if candidates.isdisjoint(root.parents)}
 
 
+def proposed_roots(owner, harnesses, home, use_env):
+    agent = owner.rpartition("/")[2]
+    return [destination(harnesses[agent][kind], home, use_env) for kind in ROOT_MARKERS] if agent in harnesses else []
+
+
 def containing_root(path, roots):
     return next((root for root in roots if root in path.parents), None)
+
+
+def linked_folder(path, root):
+    below = itertools.takewhile(lambda folder: folder != root, path.parents)
+    return next((folder for folder in below if folder.is_symlink()), None)
 
 
 def is_contained(path, roots, instructions):
     root = containing_root(path, roots)
     if root is None:
         return path.name == instructions
-    return not any(folder.is_symlink() for folder in itertools.takewhile(lambda folder: folder != root, path.parents))
+    return linked_folder(path, root) is None
 
 
-def order_keeping_a_root_marker(filenames, desired):
-    return sorted(filenames, key=lambda name: ((name in desired) != is_root_marker(Path(name)), name))
+def recoverable_order(filenames, desired, instructions_files):
+    def rank(name):
+        position = 0 if name in instructions_files else 1 if is_root_marker(Path(name)) else 2
+        return position if name in desired else 3 - position
+    return sorted(filenames, key=lambda name: (rank(name), name))
 
 
 def destination_changed(owner, old, harnesses, home, use_env):
@@ -316,8 +329,12 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
         if args.command == "install" and old and destination_changed(target, old, harnesses, home, use_env):
             raise ValueError("{0} destination changed; uninstall {0} before reinstalling".format(target))
         roots = recorded_roots(old)
-        instructions = harnesses[target]["instructions"]["suffix"] if target in harnesses else None
-        for filename in order_keeping_a_root_marker(set(old) | set(desired), desired):
+        new_roots = proposed_roots(target, harnesses, home, use_env)
+        instructions = Path(destination_file(target, harnesses, home, use_env)).name if target in selected else None
+        filenames = set(old) | set(desired)
+        instructions_files = {name for name in filenames if Path(name).name == instructions
+                              and containing_root(Path(name), new_roots if name in desired else roots) is None}
+        for filename in recoverable_order(filenames, desired, instructions_files):
             path = Path(filename)
             root = containing_root(path, roots)
             if filename not in desired and target != astack_jobgate.NAME and not is_contained(path, roots, instructions):
@@ -333,6 +350,11 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
             action = "write" if filename in desired else "remove"
             if filename in desired and actual == expected and not conflict:
                 action = "keep"
+            new_root = containing_root(path, new_roots)
+            link = linked_folder(path, new_root) if action == "write" and new_root else None
+            if link:
+                raise ValueError("Refusing to write through a symlinked folder: {}. "
+                                 "Remove the link, or link {} itself.".format(link, new_root))
             operations.append((target, path, action, desired.get(filename), expected, conflict, root))
 
     # Keep ownership unambiguous when custom roots or new adapters share paths.

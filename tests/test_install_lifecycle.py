@@ -283,6 +283,63 @@ class InstallerLifecycleTests(InstallerFixture):
                     self.assertFalse(original.exists())
                     self.assertEqual(self.manifest()["targets"], {})
 
+    def test_agent_change_interrupted_after_its_first_record_can_be_retried_only_in_the_same_profile(self):
+        module = self.manager()
+        real_replace = module.os.replace
+
+        def fail_after_first_record(source, destination):
+            real_replace(source, destination)
+            if Path(destination).name == "manifest.json":
+                raise OSError(errno.ENOSPC, "Injected disk-full failure")
+
+        for target, instructions in (("claude", ".claude/CLAUDE.md"), ("codex", ".codex/AGENTS.md"),
+                                     ("antigravity", ".gemini/config/GEMINI.md")):
+            for interrupted in ("install", "uninstall"):
+                with self.subTest(target=target, interrupted=interrupted):
+                    case = self.root / "{} {}".format(target, interrupted)
+                    original, replacement = case / "original", case / "replacement"
+                    self.home = original
+                    env = {"XDG_STATE_HOME": str(case / "state")}
+                    if interrupted == "uninstall":
+                        self.run_with_config(module, env, "install", "--target", target)
+                    with patch.object(module.os, "replace", side_effect=fail_after_first_record):
+                        with self.assertRaisesRegex(OSError, "Injected"):
+                            self.run_with_config(module, env, interrupted, "--target", target)
+                    self.home = replacement
+                    for options in ((), ("--force",)):
+                        with self.assertRaisesRegex(ValueError, "destination changed"):
+                            self.run_with_config(module, env, "install", "--target", target, *options)
+                    self.assertFalse(replacement.exists())
+                    self.home = original
+                    self.run_with_config(module, env, "install", "--target", target)
+                    self.assertTrue((original / instructions).is_file())
+                    state = json.loads((case / "state/astack/manifest.json").read_text())
+                    self.assertTrue(all(Path(name).is_file() for name in state["targets"][target]))
+                    self.assertEqual(len(list(original.rglob("test-skill/SKILL.md"))), 1)
+
+    def test_install_never_writes_through_a_link_below_the_skills_or_hooks_folder(self):
+        module = self.manager()
+        for arguments, linked in ((("--component", "marketing/claude"), "skills/brag-slim"),
+                                  (("--component", "marketing/claude"), "skills/brag-slim/scripts"),
+                                  (("--target", "claude"), "hooks/merge-gate")):
+            with self.subTest(linked=linked):
+                case = self.root / linked.replace("/", " ")
+                self.home, config, external_dir = case / "home", case / "config", case / "external"
+                external_dir.mkdir(parents=True)
+                link = config / linked
+                link.parent.mkdir(parents=True)
+                link.symlink_to(external_dir, target_is_directory=True)
+                before = sorted(config.rglob("*"))
+                env = {"CLAUDE_CONFIG_DIR": str(config)}
+                for options in ((), ("--force",)):
+                    with self.assertRaisesRegex(ValueError, "symlinked folder"):
+                        self.run_with_config(module, env, "install", *arguments, *options)
+                    self.assertEqual(list(external_dir.iterdir()), [])
+                    self.assertEqual(sorted(config.rglob("*")), before)
+                link.unlink()
+                self.run_with_config(module, env, "install", *arguments)
+                self.assertTrue(any(path.is_file() for path in link.rglob("*")))
+
     def test_removal_keeps_bytecode_of_a_source_whose_name_starts_the_same(self):
         (self.skill / "scripts/tool.py").write_text("")
         self.run_installer("--target", "claude")
