@@ -39,17 +39,101 @@ def python_comments(source):
 
 
 JSX_OPEN = re.compile(r"<(?:>|(?!const\s+)[a-zA-Z_$][\w$.:-]*(?!\s*(?:extends\b|=))(?=[\s/<>]))")
-TSX_GENERIC_START = re.compile(r"<[a-zA-Z_$][\w$]*\s*>\s*\(")
-TSX_ARROW = re.compile(r"\s*(?::[^;=/{]+)?=>")
+TSX_GENERIC_START = re.compile(r"<([a-zA-Z_$][\w$]*)\s*>\s*\(")
 JS_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 TEMPLATE_PART = re.compile(r"(?:\\[\s\S]|[^$`\\]|\$(?!\{))+")
 JSX_TEXT = re.compile(r"[^{<]+")
+WS_OR_COMMENT = re.compile(r"(?:\s+|//[^\n]*|/\*.*?\*/)*", re.S)
+
+
+def skip_quoted(source: str, pos: int) -> int:
+    quote = source[pos]
+    pos += 1
+    while pos < len(source) and source[pos] != quote:
+        if quote != "`" and source[pos] in "\r\n":
+            return -1
+        pos += 2 if source[pos] == "\\" else 1
+    return pos + 1 if pos < len(source) else -1
+
+
+def skip_jsx_open_tag(source: str, pos: int) -> tuple:
+    braces = 0
+    angles = 0
+    while pos < len(source):
+        char = source[pos]
+        if braces and char == "/" and (comment := JS_COMMENT.match(source, pos)):
+            pos = comment.end()
+            continue
+        if char in "'\"`":
+            pos = skip_quoted(source, pos)
+            if pos < 0:
+                return len(source), False
+            continue
+        if char == "{":
+            braces += 1
+        elif char == "}" and braces:
+            braces -= 1
+        elif braces == 0:
+            if char == "<":
+                angles += 1
+            elif char == ">" and angles and source[pos - 1] != "=":
+                angles -= 1
+            elif angles == 0 and source.startswith("/>", pos):
+                return pos + 2, True
+            elif angles == 0 and char == ">":
+                return pos + 1, False
+        pos += 1
+    return pos, False
+
+
+def has_closing_jsx_tag(source: str, pos: int, tag: str) -> bool:
+    pattern = re.compile(rf"</\s*{re.escape(tag)}\s*>|<{re.escape(tag)}(?=[\s/><])")
+    depth = 1
+    while match := pattern.search(source, pos):
+        if source.startswith("</", match.start()):
+            depth -= 1
+            if depth == 0:
+                return True
+            pos = match.end()
+        else:
+            pos, self_closing = skip_jsx_open_tag(source, match.end())
+            if not self_closing:
+                depth += 1
+    return False
+
+
+def is_tsx_return_type(source: str, pos: int, allow_call_signature: bool) -> bool:
+    depth = 0
+    has_type = False
+    while pos < len(source):
+        pos = WS_OR_COMMENT.match(source, pos).end()
+        if pos >= len(source) or source.startswith(("</", "/>"), pos):
+            return False
+        char = source[pos]
+        if char in "'\"`":
+            pos = skip_quoted(source, pos)
+            if pos < 0:
+                return False
+            has_type = True
+            continue
+        if depth == 0:
+            if source.startswith("=>", pos):
+                return has_type
+            if char in ";,}":
+                return allow_call_signature and has_type
+            if char in "=)]":
+                return False
+        depth += (char in "([{") - (char in ")]}")
+        has_type = True
+        pos += 1
+    return False
 
 
 def is_tsx_generic(source: str, pos: int) -> bool:
     start = TSX_GENERIC_START.match(source, pos)
     if not start:
         return False
+    tag = start.group(1)
     pos = start.end()
     depth = 1
     while pos < len(source):
@@ -60,17 +144,27 @@ def is_tsx_generic(source: str, pos: int) -> bool:
             pos = comment.end()
             continue
         if char in "'\"`":
-            pos += 1
-            while pos < len(source) and source[pos] != char:
-                if char != "`" and source[pos] in "\r\n":
-                    return False
-                pos += 2 if source[pos] == "\\" else 1
-        elif char == "(":
+            pos = skip_quoted(source, pos)
+            if pos < 0:
+                return False
+            continue
+        if char == "(":
             depth += 1
         elif char == ")":
             depth -= 1
             if depth == 0:
-                return TSX_ARROW.match(source, pos + 1) is not None
+                next_pos = WS_OR_COMMENT.match(source, pos + 1).end()
+                if source.startswith("=>", next_pos):
+                    return True
+                allow_call_signature = not has_closing_jsx_tag(source, pos + 1, tag)
+                if allow_call_signature and (
+                    (next_pos < len(source) and source[next_pos] in ";,}")
+                    or ("\n" in source[pos + 1:next_pos] and not source.startswith(("</", "/>"), next_pos))
+                ):
+                    return True
+                if next_pos >= len(source) or source[next_pos] != ":":
+                    return False
+                return is_tsx_return_type(source, next_pos + 1, allow_call_signature)
         pos += 1
     return False
 

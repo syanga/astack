@@ -120,5 +120,6 @@ Report:
 - the passes run and the diff size before and after
 - each finding with its severity and disposition: fixed, disputed with evidence, or declined
 - the checks and their results, and `Visual: not reviewed` with the reason when a visual change had no screenshots
+- any required Tier 2 check with its skill and result, or why it did not run
 - the follow-ups
 - when the run stopped at its pass limit, `Not converged after <n> review-pr passes. Do not merge.` first, and the direction assessment last

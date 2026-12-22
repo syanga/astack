@@ -217,10 +217,63 @@ const tail = 1; // narrate
                           "const id = <T>(x: T): T => x;",
                           "type G = <T>(x: (T), tag: ')' | `(`) => T;",
                           "type G = <T>(x: T /* don't */) => T;",
-                          "type G = <Item>(x: { a: Item; b: List<Item> }) => Item;"):
+                          "type G = <Item>(x: { a: Item; b: List<Item> }) => Item;",
+                          "type G = <T>(x: T) /* https://example.com */ => T;",
+                          "type G = <T>(x: T) // https://example.com\n=> T;",
+                          "const id = <T>(x: T): T /* https://example.com */ => x;",
+                          "const id = <T>(x: T) /* https://example.com */ : { a: T } => ({ a: x });"):
             with self.subTest(signature=signature):
                 self.write("fn.tsx", signature + "\n// add one\n")
-                self.assertIn("fn.tsx:2: remove comment", self.check("fn.tsx", status=1))
+                expected_line = signature.count("\n") + 2
+                self.assertIn(f"fn.tsx:{expected_line}: remove comment", self.check("fn.tsx", status=1))
+
+    def test_tsx_generic_arrow_flags_narration_comment_before_arrow(self):
+        self.write("fn.tsx", "type G = <T>(x: T) /* narrate */ => T;\n")
+        self.assertEqual(
+            self.check("fn.tsx", status=1),
+            "fn.tsx:1: remove comment or link to the external constraint\n",
+        )
+
+    def test_tsx_generic_call_signatures_keep_trailing_suppressions(self):
+        cases = (
+            "interface Foo { <T>(x: T): T; }\n// @ts-ignore\n",
+            "interface Foo { <T>(x: T); }\n// @ts-ignore\n",
+            "interface Foo { <T>(x: T)\n<U>(x: U) }\n// @ts-ignore\n",
+            'import React from "react"\ninterface Foo { <T>(x: T): T }\n// @ts-ignore\n',
+            "export default function render(fn: { <T>(x: T): T }) {}\n// @ts-ignore\n",
+            "type Foo = { <T>(x: T): T };\n// @ts-ignore\n",
+            "type Foo = { <T>(x: T) };\n// @ts-ignore\n",
+            "const fn: { <T>(x: T): T } = id;\n// @ts-ignore\n",
+            "interface Foo {\n  <T>(x: T): Promise<T>\n  <U>(y: U): { a: U; b: string };\n}\n// @ts-ignore\n",
+            "interface Foo { new <T>(x: T): Foo<T>; }\n// @ts-ignore\n",
+            "interface Foo { <T>(x: T) /* https://example.com */ : T; }\n// @ts-ignore\n",
+            "interface Foo { <Item>(x: Item): Item; }\n// @ts-ignore\nconst el = <Item>hello</Item>;\n",
+            "interface Foo { <Item>(x: Item): Item; }\n// @ts-ignore\nconst el = <Item<string>>hello</Item>;\n",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                self.write("fn.tsx", text)
+                expected_line = text.splitlines().index("// @ts-ignore") + 1
+                self.assertEqual(
+                    self.check("fn.tsx", status=1),
+                    f"fn.tsx:{expected_line}: unapproved suppression: @ts-ignore\n",
+                )
+
+    def test_tsx_parenthesized_colon_text_stays_jsx_text(self):
+        self.write("view.tsx", """const el = <div>
+  (optional): text // not a comment
+  <Button onClick={() => save()} />
+</div>;
+const nested = <span>{<div>(optional): foo; bar // not a comment</div>}</span>;
+type Foo = { <T>(x: T): T }
+function render(items: string[]) {
+  const inline = <span>(optional) // text</span>;
+  const nestedSame = <span>(optional) <span a=">" /> <span>inner</span> // text</span>;
+  const list = [<i />, <span>(optional), foo // text</span>];
+  return items.map(item => <span>(optional): foo; bar // text</span>);
+}
+""")
+        self.check("view.tsx")
 
     def test_tsx_generic_components_keep_attribute_and_trailing_comments(self):
         self.write("view.tsx", """const node = <div>
