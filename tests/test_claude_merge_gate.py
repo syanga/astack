@@ -330,6 +330,43 @@ class MergeGateTests(unittest.TestCase):
             'attachment URL as link label to another host': '[{}](https://evil.example)'.format(ASSET),
             'angled attachment URL as link label to another host': '[<{}>](https://evil.example)'.format(ASSET),
             'attachment host as a prefix': '![after](https://github.com.evil.example/user-attachments/assets/1b9d)',
+            'unused reference definition': '[demo]: {}'.format(ASSET),
+            'unused reference definition without a space': '[demo]:{}'.format(ASSET),
+            'unused reference definition in angle brackets': '[before]: <{}>'.format(ASSET),
+            'unused reference definition on the next line': '[demo]:\n{}\n"Demo"'.format(ASSET),
+            'unused reference definition in a quote': '> [demo]: {}'.format(ASSET),
+            'unused reference definition after another one':
+                '[docs]: https://example.com\n[demo]: {} "Demo"\nSee [docs].'.format(ASSET),
+            'attachment URL only in a definition title':
+                '[docs][demo]\n\n[demo]: https://example.com "see {} here"'.format(ASSET),
+            'attachment URL only in a definition title on the next line':
+                '[docs][demo]\n\n[demo]: https://example.com\n"see {} here"'.format(ASSET),
+            'reference link to another host': '[after][1]\n\n[1]: https://example.com',
+            'reference link whose first definition names another host':
+                '![after][1]\n\n[1]: https://example.com\n[1]: {}'.format(ASSET),
+            'reference link to an undefined label': '![after][2]\n\n[1]: {}'.format(ASSET),
+            'defined text before an undefined label': '![after][2]\n\n[after]: {}'.format(ASSET),
+            'reference image in inline code': 'Write `![after][1]` in the body.\n\n[1]: {}'.format(ASSET),
+            'exemption in preformatted HTML': '<pre>\n{}\n</pre>'.format(exemption),
+            'exemption after a blank line in preformatted HTML': '<PRE class="x">\n\n{}\n\n</PRE>'.format(exemption),
+            'exemption in unclosed preformatted HTML': '<pre>\n\n{}'.format(exemption),
+            'exemption in a script': '<script>\n{}\n</script>'.format(exemption),
+            'exemption in a details block without a blank line': '<details>\n{}\n</details>'.format(exemption),
+            'image in preformatted HTML': '<pre>\n{}\n</pre>'.format(image),
+            'image tag in preformatted HTML': '<pre>\n<img src="{}">\n</pre>'.format(ASSET),
+            'image in a details block without a blank line':
+                '<details>\n<summary>After</summary>\n{}\n</details>'.format(image),
+            'image in a quoted details block without a blank line': '> <details>\n> {}\n> </details>'.format(image),
+            'link in a details block without a blank line': '<details>\n[demo]({})\n</details>'.format(ASSET),
+            'bare URL in a details block without a blank line': '<details>\n{}\n</details>'.format(ASSET),
+            'image right after a line with only an inline tag': '<span>\n{}\n</span>'.format(image),
+            'image tag in a comment in a details block':
+                '<details>\n<!-- <img src="{}"> -->\n</details>'.format(ASSET),
+            'image after a blank line in a comment in a details block':
+                '<details>\n<!--\n\n{}\n\n-->\n</details>'.format(image),
+            'image tag for another host in a details block':
+                '<details>\n<img src="https://evil.example/?u={}">\n</details>'.format(ASSET),
+            'source tag outside a video': '<div>\n<source src="{}">\n</div>'.format(ASSET),
         }
         for name, body in cases.items():
             with self.subTest(name):
@@ -368,6 +405,30 @@ class MergeGateTests(unittest.TestCase):
             'image after an unclosed quoted fence in a bullet item':
                 '- > ```sh\n  > echo ok\n\n  ![after]({})'.format(ASSET),
             'image after a comment marker in code': 'Strips `<!--` from text.\n\n![after]({})'.format(ASSET),
+            'reference image without a space in the definition': '![after][1]\n\n[1]:{}'.format(ASSET),
+            'reference image': '![after][1]\n\n[1]: {}'.format(ASSET),
+            'reference image defined first in angle brackets with a title':
+                '[1]: <{}> "After"\n\n![after][1]'.format(ASSET),
+            'reference image defined on the next line': '![after][1]\n\n[1]:\n  {}\n  "After"'.format(ASSET),
+            'reference link': '[after][1]\n\n[1]: {}'.format(ASSET),
+            'reference image with an empty label': '![after][]\n\n[after]: {}'.format(ASSET),
+            'reference image without a label': '![after]\n\n[after]: {}'.format(ASSET),
+            'reference image whose label differs in case and spacing':
+                '![after][Dark\n  Mode]\n\n[ dark mode ]: {}'.format(ASSET),
+            'reference image defined in a quote': '![after][1]\n\n> [1]: {}'.format(ASSET),
+            'reference image that links elsewhere':
+                '[![after][1]][docs]\n\n[1]: {}\n[docs]: https://example.com'.format(ASSET),
+            'image after a definition in the same paragraph': '[docs]: https://example.com\n![after]({})'.format(ASSET),
+            'image in a details block after a blank line':
+                '<details>\n<summary>After</summary>\n\n![after]({})\n</details>'.format(ASSET),
+            'image tag in a details block': '<details><summary>After</summary><img src="{}"></details>'.format(ASSET),
+            'image tag on its own line in a details block':
+                '<details>\n<summary>After</summary>\n<!-- dark mode -->\n<img src="{}">\n</details>'.format(ASSET),
+            'video source in a details block':
+                '<details>\n<video controls>\n<source src="{}">\n</video>\n</details>'.format(ASSET),
+            'image after preformatted HTML': '<pre>\nmake\n</pre>\n![after]({})'.format(ASSET),
+            'exemption after a details block':
+                '<details>\nLogs\n</details>\n\nVisual evidence: none (pure state refactor)',
             'exemption': '## Verification\n\nVisual evidence: none (pure state refactor)\n\nTests pass.',
             'exemption with a three character reason': 'Visual evidence: none (a b c)',
             'exemption with nested parentheses': 'Visual evidence: none (renames load() (and save()))',
@@ -398,6 +459,11 @@ class MergeGateTests(unittest.TestCase):
                 '[{}][1]\n\n{}\n\n[1]: https://example.com'.format('a' * 100, image),
             'unclosed link destination': '[demo]({}\n\n{}'.format('a' * 100, image),
             'unclosed brackets': '{}\n\n{}'.format('[' * 30000, image),
+            'nested brackets': '{}{}\n\n{}'.format('[' * 30000, ']' * 30000, image),
+            'undefined reference links': '{}\n\n{}'.format('[a][b]' * 10000, image),
+            'reference definitions': '{}\n{}'.format('[a]: b\n' * 9000, image),
+            'unclosed comments after prose': 'Text {}\n\n{}'.format('<!--' * 16000, image),
+            'unclosed comments in an HTML block': '<div>{}-->\n\n{}'.format('<!--' * 16000, image),
         }
         for name, body in cases.items():
             with self.subTest(name):

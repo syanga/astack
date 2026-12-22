@@ -33,9 +33,11 @@ evidence is an image or video attached to GitHub, at one of these URLs:
 
 The body must show it as a bare URL with only whitespace around it, an
 angle-bracket autolink (`<https://...>`), a Markdown image or link (with or
-without angle brackets around the URL), or the `src` of an `<img>` or `<video>`
-tag. An attachment URL inside another URL, a link title, or another HTML
-attribute does not count. A PR that changes no visual output needs this line
+without angle brackets around the URL), a reference image or link such as
+`![after][1]` whose definition names the URL, or the `src` of an `<img>` tag, a
+`<video>` tag, or a `<source>` tag inside a video. An attachment URL inside
+another URL, a link title, another HTML attribute, or a reference definition that
+nothing uses does not count. A PR that changes no visual output needs this line
 instead, with nothing else on it:
 
 ```text
@@ -44,7 +46,19 @@ Visual evidence: none (<reason>)
 
 The reason needs at least three non-whitespace characters. A placeholder in angle
 brackets, such as the literal `<reason>`, does not count. The hook ignores
-evidence and exemption lines in code and HTML comments.
+evidence and exemption lines in code, HTML comments, and `<pre>` blocks.
+
+GitHub does not render Markdown in an HTML block, such as one that `<details>`
+starts, until a blank line ends the block. The hook reads only the media tags
+there. Put a blank line before a Markdown image:
+
+```md
+<details>
+<summary>After</summary>
+
+![after](https://github.com/user-attachments/assets/<id>)
+</details>
+```
 
 `gh pr view` lists only a PR's first 100 files. When the PR's `changedFiles` count
 is higher than the number of files listed and no listed file is a UI file, the hook

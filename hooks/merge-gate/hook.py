@@ -32,24 +32,45 @@ THEMATIC_BREAK = re.compile(r'(?:- *){3,}$|(?:\* *){3,}$|(?:_ *){3,}$')
 SETEXT_UNDERLINE = re.compile(r'(?:=+|-+) *$')
 LIST_MARKER = re.compile(r'(?P<marker>[-*+]|(?P<number>\d{1,9})[.)])(?P<space> +|$)')
 FENCE_OPEN = re.compile(r'`{3,}(?=[^`]*$)|~{3,}')
+RAW_TEXT_BLOCKS = tuple((re.compile(start, re.IGNORECASE), re.compile(end, re.IGNORECASE)) for start, end in (
+    (r'<(?:pre|script|style|textarea)(?=[\s>]|$)', r'</(?:pre|script|style|textarea)>'),
+    (r'<!--', r'-->'),
+    (r'<\?', r'\?>'),
+    (r'<!\[CDATA\[', r'\]\]>'),
+    (r'<![a-z]', r'>'),
+))
+HTML_BLOCK = re.compile(
+    r'</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|'
+    r'dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|'
+    r'main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|source|summary|table|tbody|td|tfoot|'
+    r'th|thead|title|tr|track|ul)(?=\s|/?>|$)', re.IGNORECASE)
+LONE_TAG = re.compile(
+    r'<(?:/[a-z][a-z0-9-]*\s*|[a-z][a-z0-9-]*'
+    r'(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"\'=<>`]+|\'[^\']*\'|"[^"]*"))?)*\s*/?)>\s*$', re.IGNORECASE)
+HTML_COMMENT = re.compile(r'<!--.*?(?:-->|\Z)', re.DOTALL)
 MAX_CONTAINERS = 100
 INLINE_HIDDEN = re.compile(
     r'<!--.*?-->|(?P<inline_code>(?<![`\\])(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`))', re.DOTALL)
-UNLINK_INLINE_CODE = str.maketrans({'/': '_', '\n': ' '})
+UNLINK_INLINE_CODE = str.maketrans({'/': '_', '[': '_', ']': '_', '\n': ' '})
 ATTACHMENT = (r'https://(?:github\.com/user-attachments/assets/[\w-]+|user-images\.githubusercontent\.com/[\w/-]+/'
               r'[\w.%-]+\.(?:png|jpe?g|gif|webp|svg|bmp|mp4|mov|webm))(?:[?#][^\s"\'<>()]*)?')
 ATTACHMENT_FULL = re.compile(ATTACHMENT, re.IGNORECASE)
 HTML_ATTR = re.compile(
     r'(?P<name>[^\s=<>"\'/]+)(?:\s*=\s*(?:"(?P<dq>[^"]*)"|\'(?P<sq>[^\']*)\'|(?P<uq>[^\s<>]+)))?')
+TAG = r'<(?P<closing>/)?(?P<tag>[a-z][a-z0-9-]*)(?=[\s/>])(?P<attrs>(?:"[^"]*"|\'[^\']*\'|[^"\'<>])*)>'
+HTML_TAG = re.compile(TAG, re.IGNORECASE)
 TOKENS = re.compile(
     r'\\[!-/:-@\[-`{-~]|(?P<opener>!?\[)|(?P<closer>\])|'
     r'<(?P<autolink>https?://[^\s<>]+)>|'
-    r'<(?P<closing>/)?(?P<tag>[a-z][a-z0-9-]*)(?=[\s/>])(?P<attrs>(?:"[^"]*"|\'[^\']*\'|[^"\'<>])*)>|'
-    r'(?<!\S)(?P<bare>' + ATTACHMENT + r')(?!\S)',
+    + TAG + r'|(?<!\S)(?P<bare>' + ATTACHMENT + r')(?!\S)',
     re.IGNORECASE)
 LINK_START = re.compile(r'\(\s*(?:<(?P<angled>[^<>\n]*)>)?')
-LINK_END = re.compile(
-    r'(?:\s+(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\((?:\\.|[^()\\])*\)))?\s*\)', re.DOTALL)
+LINK_TITLE = r'(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\((?:\\.|[^()\\])*\))'
+LINK_END = re.compile(r'(?:\s+' + LINK_TITLE + r')?\s*\)', re.DOTALL)
+MAX_LABEL = 999
+LABEL = re.compile(r'\[(?P<label>(?:\\.|[^\[\]\\]){0,' + str(MAX_LABEL) + r'})\]', re.DOTALL)
+DEFINITION_START = re.compile(LABEL.pattern + r': *\n? *(?:<(?P<angled>[^<>\n]*)>)?', re.DOTALL)
+DEFINITION_END = re.compile(r'(?:(?: +| *\n *)' + LINK_TITLE + r')? *\n', re.DOTALL)
 MAX_DESTINATION_PARENTHESES = 32
 NO_VISUAL_CHANGE = re.compile(r'^ {0,3}Visual evidence: none \((?![\s`]*<[^<>\n]*>[\s`]*\)[ \t]*$)'
                               r'(?:[^\S\n]*\S){3}.*\)[ \t]*$', re.MULTILINE)
@@ -140,7 +161,21 @@ class Fence(NamedTuple):
     marker: str
 
 
-Leaf = Union[Fence, Literal['paragraph', 'heading', 'comment', 'empty item'], None]
+class RawText(NamedTuple):
+    end: re.Pattern
+
+
+class HtmlBlock(NamedTuple):
+    in_comment: bool
+
+
+Leaf = Union[Fence, RawText, HtmlBlock, Literal['paragraph', 'heading', 'empty item'], None]
+
+
+class Block(NamedTuple):
+    kind: Literal['paragraph', 'heading', 'html']
+    raw_lines: list
+    content: list
 
 
 def after_quote_marker(line: str, marker: int) -> int:
@@ -179,19 +214,27 @@ def opened_container(line: str, position: int, start: int, interrupts_paragraph:
     return ListItem(end - position), end
 
 
+def ends_in_comment(line: str, in_comment: bool) -> bool:
+    opening, closing = line.rfind('<!--'), line.rfind('-->')
+    return opening > closing or in_comment and closing < 0
+
+
 def leaf_at(rest: str, continues_paragraph: bool) -> Leaf:
     fence = FENCE_OPEN.match(rest)
     if fence:
         return Fence(fence.group())
-    if rest.startswith('<!--'):
-        return None if '-->' in rest else 'comment'
+    for opening, closing in RAW_TEXT_BLOCKS:
+        if opening.match(rest):
+            return None if closing.search(rest) else RawText(closing)
+    if HTML_BLOCK.match(rest) or not continues_paragraph and LONE_TAG.match(rest):
+        return HtmlBlock(ends_in_comment(rest, False))
     if THEMATIC_BREAK.match(rest) or continues_paragraph and SETEXT_UNDERLINE.match(rest):
         return None
     return 'heading' if ATX_HEADING.match(rest) else 'paragraph'
 
 
-def visible_blocks(body: str) -> list:
-    lines: list = []
+def rendered_blocks(body: str) -> list:
+    blocks: list = []
     containers: list = []
     leaf: Leaf = None
 
@@ -201,9 +244,13 @@ def visible_blocks(body: str) -> list:
         start = SPACES.match(line, position).end()
         all_matched = matched == len(containers)
 
-        if all_matched and leaf == 'comment':
-            if '-->' in line[start:]:
+        if all_matched and isinstance(leaf, RawText):
+            if leaf.end.search(line, start):
                 leaf = None
+            continue
+        if all_matched and isinstance(leaf, HtmlBlock) and (start < len(line) or leaf.in_comment):
+            blocks[-1].content.append(line[start:])
+            leaf = HtmlBlock(ends_in_comment(line[start:], leaf.in_comment))
             continue
         if all_matched and isinstance(leaf, Fence):
             closing = line[start:].rstrip(' ')
@@ -212,8 +259,7 @@ def visible_blocks(body: str) -> list:
             continue
         if start == len(line):
             del containers[matched:]
-            if leaf == 'paragraph' or not all_matched:
-                leaf = None
+            leaf = None
             continue
 
         in_paragraph = leaf == 'paragraph'
@@ -234,15 +280,21 @@ def visible_blocks(body: str) -> list:
         indented = start - position > 3
         opened_leaf = None if indented else leaf_at(line[start:], in_paragraph and all_matched)
         if in_paragraph and (indented or opened_leaf == 'paragraph'):
-            lines.append(raw_line)
+            blocks[-1].raw_lines.append(raw_line)
+            blocks[-1].content.append(line[start:])
             continue
         del containers[matched:]
         leaf = opened_leaf
-        if leaf in ('heading', 'paragraph'):
-            lines += ['', raw_line]
+        if leaf in ('heading', 'paragraph') or isinstance(leaf, HtmlBlock):
+            blocks.append(Block('html' if isinstance(leaf, HtmlBlock) else leaf, [raw_line], [line[start:]]))
 
-    return [INLINE_HIDDEN.sub(lambda hidden: (hidden['inline_code'] or ' ').translate(UNLINK_INLINE_CODE), block)
-            for block in '\n'.join(lines).split('\n\n')]
+    return blocks
+
+
+def mask_hidden(text: str) -> str:
+    head, last_closing, tail = text.rpartition('-->')
+    return INLINE_HIDDEN.sub(lambda hidden: (hidden['inline_code'] or ' ').translate(UNLINK_INLINE_CODE),
+                             head + last_closing + tail.replace('<!--', '<! --'))
 
 
 def html_src_is_attachment(attrs: str) -> bool:
@@ -250,6 +302,25 @@ def html_src_is_attachment(attrs: str) -> bool:
         if attr['name'].lower() == 'src':
             value = attr['dq'] if attr['dq'] is not None else attr['sq'] if attr['sq'] is not None else attr['uq']
             return value is not None and ATTACHMENT_FULL.fullmatch(value) is not None
+    return False
+
+
+def shows_attachment(tag: re.Match, in_video: bool) -> bool:
+    name = tag['tag'].lower()
+    return (not tag['closing'] and (name in ('img', 'video') or name == 'source' and in_video)
+            and html_src_is_attachment(tag['attrs']))
+
+
+def is_in_video(tag: re.Match, in_video: bool) -> bool:
+    return not tag['closing'] if tag['tag'].lower() == 'video' else in_video
+
+
+def has_attachment_tag(html: str) -> bool:
+    in_video = False
+    for tag in HTML_TAG.finditer(HTML_COMMENT.sub(' ', html)):
+        if shows_attachment(tag, in_video):
+            return True
+        in_video = is_in_video(tag, in_video)
     return False
 
 
@@ -286,16 +357,53 @@ def link_target(text: str, start: int) -> tuple | None:
     return (destination, closing.end()) if closing else None
 
 
+def normalized_label(label: str) -> str:
+    return ' '.join(label.split()).casefold()
+
+
+def take_definitions(text: str, definitions: dict) -> int:
+    position = 0
+    while True:
+        opening = DEFINITION_START.match(text, position)
+        if not opening or not opening['label'].strip():
+            return position
+        destination, end = opening['angled'], opening.end()
+        if destination is None:
+            end = bare_destination_end(text, end)
+            if end is None or end == opening.end() or text.startswith('<', opening.end()):
+                return position
+            destination = text[opening.end():end]
+        closing = DEFINITION_END.match(text, end)
+        if not closing:
+            return position
+        definitions.setdefault(normalized_label(mask_hidden(opening['label'])), destination)
+        position = closing.end()
+
+
+def reference_target(text: str, opener: re.Match, closer: re.Match, holds_bracket: bool,
+                     definitions: dict) -> tuple | None:
+    following = LABEL.match(text, closer.end())
+    end = following.end() if following else closer.end()
+    if following and following['label'].strip():
+        label = following['label']
+    elif holds_bracket or closer.start() - opener.end() > MAX_LABEL:
+        return None
+    else:
+        label = text[opener.end():closer.start()]
+    destination = definitions.get(normalized_label(label))
+    return None if destination is None else (destination, end)
+
+
 def drop_after(starts: list, start: int) -> None:
     while starts and starts[-1] > start:
         starts.pop()
 
 
-def has_attachment_token(text: str) -> bool:
+def has_attachment_token(text: str, definitions: dict) -> bool:
     openers: list = []
     links: list = []
     media: list = []
-    last_link, position = -1, 0
+    last_opener, last_link, position, in_video = -1, -1, 0, False
     while True:
         token = TOKENS.search(text, position)
         if token is None:
@@ -303,10 +411,14 @@ def has_attachment_token(text: str) -> bool:
         position = token.end()
         if token['opener']:
             openers.append(token)
+            last_opener = token.start()
         elif token['closer'] and openers:
             opener = openers.pop()
             is_image = opener['opener'] == '!['
-            target = link_target(text, position) if is_image or opener.start() > last_link else None
+            if not is_image and opener.start() < last_link:
+                continue
+            target = link_target(text, position) or reference_target(
+                text, opener, token, last_opener > opener.start(), definitions)
             if target is None:
                 continue
             destination, position = target
@@ -319,13 +431,24 @@ def has_attachment_token(text: str) -> bool:
                 (media if is_image else links).append(opener.start())
         elif token['bare'] or token['autolink'] and ATTACHMENT_FULL.fullmatch(token['autolink']):
             links.append(token.start())
-        elif (token['tag'] and not token['closing'] and token['tag'].lower() in ('img', 'video')
-              and html_src_is_attachment(token['attrs'])):
-            media.append(token.start())
+        elif token['tag']:
+            if shows_attachment(token, in_video):
+                media.append(token.start())
+            in_video = is_in_video(token, in_video)
 
 
 def has_visual_evidence(body: str) -> bool:
-    return any(NO_VISUAL_CHANGE.search(block) or has_attachment_token(block) for block in visible_blocks(body))
+    definitions: dict = {}
+    visible = []
+    for block in rendered_blocks(body):
+        content = ''.join(line + '\n' for line in block.content)
+        if block.kind == 'html':
+            if has_attachment_tag(content):
+                return True
+            continue
+        defined = take_definitions(content, definitions) if block.kind == 'paragraph' else 0
+        visible.append(mask_hidden('\n'.join(block.raw_lines[content.count('\n', 0, defined):])))
+    return any(NO_VISUAL_CHANGE.search(text) or has_attachment_token(text, definitions) for text in visible)
 
 
 def visual_evidence_problem(paths: list, changed_files: int, body: str) -> str | None:
