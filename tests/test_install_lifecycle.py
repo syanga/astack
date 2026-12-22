@@ -400,6 +400,7 @@ class InstallerLifecycleTests(InstallerFixture):
         self.assertTrue((outer / "skills/brag-slim/SKILL.md").exists())
 
     def test_custom_environment_locations_install_and_uninstall(self):
+        (self.repo / "instructions/AGENTS.md").write_text("{{SKILLS_DIR}}\n")
         module = self.manager()
         custom = self.root / "custom config"
         env = {
@@ -414,6 +415,10 @@ class InstallerLifecycleTests(InstallerFixture):
             self.home / ".gemini/config/GEMINI.md", self.home / ".gemini/config/skills/test-skill/SKILL.md",
         ]
         self.assertTrue(all(path.is_file() for path in expected))
+        claude = (custom / "claude/CLAUDE.md").read_text().splitlines()
+        codex = (custom / "codex/AGENTS.md").read_text().splitlines()
+        self.assertIn(str(custom / "claude/skills"), claude)
+        self.assertIn(str(self.home.resolve() / ".agents/skills"), codex)
         state = custom / "state/astack/manifest.json"
         self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
         self.assertFalse((self.home / ".local/state").exists())
