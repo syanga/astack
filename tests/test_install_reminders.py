@@ -387,19 +387,26 @@ class CodexHookReminderTests(InstallerFixture):
         return env
 
     def no_codex_env(self):
-        if shutil.which("codex", path=self.clean_path):
+        absent_bin = self.root / "absent-codex-bin"
+        absent_bin.mkdir(exist_ok=True)
+        python_wrapper = absent_bin / "python3"
+        python_wrapper.write_text('#!/bin/sh\nexec {} "$@"\n'.format(shlex.quote(sys.executable)))
+        python_wrapper.chmod(0o755)
+        absent_path = os.pathsep.join([str(absent_bin), "/usr/bin", "/bin"])
+        if shutil.which("codex", path=absent_path):
             self.skipTest("codex is installed in /usr/bin or /bin")
-        return dict(os.environ, PATH=self.clean_path)
+        return dict(os.environ, PATH=absent_path)
 
-    def trust_installed_hooks_in_fake_codex(self, extra_config=""):
+    def trust_installed_hooks_in_fake_codex(self, extra_config="", key_hooks_path=None):
         hooks_path = self.home / ".codex/hooks.json"
+        key_base = key_hooks_path if key_hooks_path is not None else hooks_path.resolve()
         data = json.loads(hooks_path.read_text(encoding="utf-8"))
         lines = [extra_config] if extra_config else []
         for event, groups in data.get("hooks", {}).items():
             snake_event = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
             for group_index, group in enumerate(groups):
                 for handler_index, hook in enumerate(group.get("hooks", [])):
-                    key = "{}:{}:{}:{}".format(hooks_path, snake_event, group_index, handler_index)
+                    key = "{}:{}:{}:{}".format(key_base, snake_event, group_index, handler_index)
                     digest = "sha256:" + hashlib.sha256(json.dumps(hook, sort_keys=True).encode()).hexdigest()
                     lines.append("[hooks.state.{}]".format(json.dumps(key)))
                     lines.append("trusted_hash = {}".format(json.dumps(digest)))
@@ -439,6 +446,30 @@ class CodexHookReminderTests(InstallerFixture):
         self.assertFalse(sqlite_outside.exists())
 
         self.assertNotIn("Codex hook trust", self.run_installer("--target", "codex", command="uninstall", env=env).stdout)
+
+    def test_codex_hook_trust_rejects_symlink_alias_keys_and_ignores_tmpdir_inside_codex_home(self):
+        real_codex = self.root / "real-codex-home"
+        real_codex.mkdir()
+        self.home.mkdir(parents=True, exist_ok=True)
+        codex_link = self.home / ".codex"
+        codex_link.symlink_to(real_codex)
+        env = self.fake_codex_env(TMPDIR=str(codex_link))
+
+        mtime_before = real_codex.stat().st_mtime_ns
+        preview = self.run_installer("--target", "codex", "--dry-run", env=env).stdout
+        self.assertIn("10 astack hooks need approval", preview)
+        self.assertEqual(list(real_codex.iterdir()), [])
+        self.assertEqual(real_codex.stat().st_mtime_ns, mtime_before)
+
+        self.run_installer("--target", "codex", env=env)
+        alias_hooks_path = self.home.resolve() / ".codex/hooks.json"
+        self.trust_installed_hooks_in_fake_codex(key_hooks_path=alias_hooks_path)
+        aliased = self.run_installer("--target", "codex", "--dry-run", env=env).stdout
+        self.assertIn("10 astack hooks need approval", aliased)
+
+        self.trust_installed_hooks_in_fake_codex(key_hooks_path=real_codex.resolve() / "hooks.json")
+        canonical = self.run_installer("--target", "codex", "--dry-run", env=env).stdout
+        self.assertNotIn("Codex hook trust", canonical)
 
     def test_codex_hook_trust_preview_matches_planned_ownership_and_ignores_reused_user_commands(self):
         env = self.fake_codex_env()

@@ -55,6 +55,9 @@ class InstallerFixture(unittest.TestCase):
         python_wrapper = self.clean_bin / "python3"
         python_wrapper.write_text('#!/bin/sh\nexec {} "$@"\n'.format(shlex.quote(sys.executable)))
         python_wrapper.chmod(0o755)
+        codex_stub = self.clean_bin / "codex"
+        codex_stub.write_text("#!/bin/sh\nexit 127\n")
+        codex_stub.chmod(0o755)
         git_path = shutil.which("git")
         if git_path and Path(git_path).parent not in (Path("/usr/bin"), Path("/bin")):
             git_wrapper = self.clean_bin / "git"

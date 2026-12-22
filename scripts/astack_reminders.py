@@ -41,7 +41,6 @@ CODEX_TRUST_STEPS = (
     "Run `codex`, enter `/hooks`, select each untrusted or modified `astack:` hook, "
     "and trust it (or open Settings > Hooks in the Codex Desktop app)."
 )
-CODEX_HOOK_KEY_SUFFIX = re.compile(r":([a-z][a-z0-9_]*:\d+:\d+)$")
 
 
 @dataclass(frozen=True)
@@ -83,6 +82,36 @@ def _to_snake_case(name: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
+def _is_inside(path: Path, directory: Path) -> bool:
+    try:
+        resolved = path.resolve()
+    except (OSError, ValueError):
+        return True
+    return resolved == directory or directory in resolved.parents
+
+
+def _probe_temp_dir(codex_home: Path) -> str | None:
+    forbidden = codex_home.resolve()
+    raw_candidates = [os.environ.get(name) for name in ("TMPDIR", "TEMP", "TMP")]
+    raw_candidates.extend(["/tmp", "/var/tmp"])
+    seen: set[Path] = set()
+    for raw in raw_candidates:
+        if not raw:
+            continue
+        try:
+            resolved = Path(raw).resolve()
+        except (OSError, ValueError):
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if _is_inside(resolved, forbidden):
+            continue
+        if resolved.is_dir() and os.access(resolved, os.W_OK | os.X_OK):
+            return str(resolved)
+    return None
+
+
 def _build_probe_config(real_config: Path, hooks_path: Path, tmp_hooks: Path) -> str | None:
     if not real_config.exists():
         return ""
@@ -105,33 +134,14 @@ def _build_probe_config(real_config: Path, hooks_path: Path, tmp_hooks: Path) ->
     hooks = parsed.get("hooks")
     state = hooks.get("state") if isinstance(hooks, dict) else None
     if isinstance(state, dict):
-        resolved_hooks = hooks_path.resolve()
-        resolved_str = str(resolved_hooks)
-        raw_str = str(hooks_path)
-        rewritten: dict[str, dict] = {}
-        exact_matches: set[str] = set()
+        expected_prefix = str(hooks_path.resolve()) + ":"
+        tmp_prefix = str(tmp_hooks) + ":"
         for raw_key, entry in state.items():
             if not isinstance(raw_key, str) or not isinstance(entry, dict):
                 continue
-            match = CODEX_HOOK_KEY_SUFFIX.search(raw_key)
-            if not match:
+            if not raw_key.startswith(expected_prefix):
                 continue
-            key_path = raw_key[:match.start()]
-            suffix = match.group(1)
-            is_exact = key_path == resolved_str
-            matches = is_exact or key_path == raw_str
-            if not matches:
-                try:
-                    matches = Path(key_path).resolve() == resolved_hooks
-                except (OSError, ValueError):
-                    matches = False
-            if matches:
-                if is_exact or suffix not in exact_matches:
-                    rewritten[suffix] = entry
-                    if is_exact:
-                        exact_matches.add(suffix)
-        tmp_prefix = str(tmp_hooks) + ":"
-        for suffix, entry in rewritten.items():
+            suffix = raw_key[len(expected_prefix):]
             entry_lines = []
             if isinstance(entry.get("trusted_hash"), str):
                 entry_lines.append("trusted_hash = {}".format(json.dumps(entry["trusted_hash"], ensure_ascii=False)))
@@ -153,8 +163,11 @@ def probe_codex_hooks(hooks_path: Path, rendered: str | None = None) -> list[dic
         payload = hooks_path.read_bytes()
     else:
         return None
+    temp_root = _probe_temp_dir(hooks_path.parent)
+    if temp_root is None:
+        return None
 
-    with tempfile.TemporaryDirectory(prefix="astack-codex-probe-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="astack-codex-probe-", dir=temp_root) as tmp:
         tmp_dir = Path(tmp).resolve()
         tmp_hooks = tmp_dir / "hooks.json"
         tmp_hooks.write_bytes(payload)
@@ -164,8 +177,12 @@ def probe_codex_hooks(hooks_path: Path, rendered: str | None = None) -> list[dic
         if probe_config:
             (tmp_dir / "config.toml").write_text(probe_config, encoding="utf-8")
 
-        env = {key: value for key, value in os.environ.items() if not key.startswith("CODEX_")}
+        env = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith("CODEX_") and key not in ("TMPDIR", "TEMP", "TMP")
+        }
         env["CODEX_HOME"] = str(tmp_dir)
+        env["TMPDIR"] = str(tmp_dir)
         process = subprocess.Popen(
             ["codex", "app-server", "--listen", "stdio://"],
             stdin=subprocess.PIPE,
