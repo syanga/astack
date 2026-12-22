@@ -147,6 +147,51 @@ class InstallerTests(InstallerFixture):
         result = self.run_installer("--component", "marketing", "--target", "jobgate", success=False)
         self.assertIn("needs an agent target", result.stderr)
 
+    def test_one_agents_marketing_updates_and_uninstalls_without_touching_other_agents(self):
+        self.run_installer("--component", "marketing/codex")
+        self.assertEqual(set(self.manifest()["targets"]), {"marketing/codex"})
+        self.assertEqual({path.name for path in (self.home / ".agents/skills").iterdir()}, {"brag-slim", "static-ads"})
+        self.assertEqual({path.name for path in self.home.iterdir()}, {".agents", ".local"})
+        page = self.repo / "components/marketing/skills/brag-slim/SKILL.md"
+        page.write_text(page.read_text() + "\nNew step.\n")
+        self.run_installer("--component", "marketing/codex")
+        self.assertEqual((self.home / ".agents/skills/brag-slim/SKILL.md").read_text(), page.read_text())
+        self.assertEqual({path.name for path in self.home.iterdir()}, {".agents", ".local"})
+        self.run_installer("--component", "marketing/claude", "--target", "antigravity")
+        self.assertEqual(set(self.manifest()["targets"]), {"marketing/codex", "marketing/claude", "antigravity"})
+        self.run_installer("--component", "marketing/codex", command="uninstall")
+        self.assertFalse((self.home / ".agents").exists())
+        self.assertTrue((self.home / ".claude/skills/brag-slim/SKILL.md").exists())
+
+    def test_skills_in_a_linked_folder_reach_every_file_they_name(self):
+        self.use_real_skills()
+        for agent, root in AGENT_SKILLS.items():
+            shared = self.root / "dotfiles" / agent / "skills"
+            shared.mkdir(parents=True)
+            (self.home / root).parent.mkdir(parents=True)
+            (self.home / root).symlink_to(shared, target_is_directory=True)
+        self.run_installer("--target", "all")
+        names = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
+        env = {key: value for key, value in os.environ.items() if key != "CLAUDE_CONFIG_DIR"}
+        env["HOME"] = str(self.home)
+        for agent, root in AGENT_SKILLS.items():
+            for skill in (self.home / root).iterdir():
+                used, folders = set(), set()
+                for page in skill.rglob("*.md"):
+                    text = page.read_text(encoding="utf-8")
+                    for link in re.findall(r"\]\((\.\.?/[^)\s#]+)", text):
+                        self.assertTrue((page.parent / link).exists(), "{} -> {}".format(page, link))
+                    self.assertNotIn("../hooks/", text, page)
+                    used.update(re.findall(r"<installed hooks directory>/([\w./-]+)", text))
+                    for places in re.findall(r"`<installed hooks directory>` is (.+? in Antigravity)", text):
+                        folders.update(re.findall(r"`([^`]+)` in {}\b".format(names[agent]), places))
+                if not used:
+                    continue
+                self.assertEqual(len(folders), 1, (agent, skill.name, folders))
+                folder = subprocess.check_output(["sh", "-c", 'printf %s "{}"'.format(folders.pop())], text=True, env=env)
+                for name in used:
+                    self.assertTrue((Path(folder) / name).is_file(), (agent, skill.name, folder, name))
+
     def test_installed_antigravity_hooks_answer_with_valid_decisions(self):
         self.run_installer("--target", "antigravity")
         config = self.home / ".gemini/config"

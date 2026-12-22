@@ -164,6 +164,73 @@ class InstallerLifecycleTests(InstallerFixture):
         self.assertTrue((self.home / ".claude/skills").is_symlink())
         self.assertEqual([path for path in shared.rglob("*") if path.is_file()], [cache / "mine.cpython-39.pyc"])
 
+    def test_removal_never_follows_a_link_to_bytecode_outside_the_skills_folder(self):
+        for linked in ("__pycache__", "scripts"):
+            with self.subTest(linked=linked):
+                self.home = self.root / ("home " + linked)
+                self.run_installer("--component", "marketing")
+                scripts = self.home / ".claude/skills/brag-slim/scripts"
+                outside = self.root / ("outside " + linked)
+                if linked == "scripts":
+                    shutil.copytree(scripts, outside)
+                    shutil.rmtree(scripts)
+                    scripts.symlink_to(outside, target_is_directory=True)
+                    compiled = outside / "__pycache__/check_pacing.cpython-39.pyc"
+                    compiled.parent.mkdir()
+                else:
+                    outside.mkdir()
+                    (scripts / "__pycache__").symlink_to(outside, target_is_directory=True)
+                    compiled = outside / "check_pacing.cpython-39.pyc"
+                compiled.write_bytes(b"mine")
+                regular = self.home / ".agents/skills/brag-slim/scripts/__pycache__/check_pacing.cpython-39.opt-1.pyc"
+                regular.parent.mkdir()
+                regular.write_bytes(b"stale")
+                self.run_installer("--component", "marketing", command="uninstall")
+                self.assertEqual(compiled.read_bytes(), b"mine")
+                self.assertFalse((self.home / ".agents").exists())
+
+    def test_removal_keeps_bytecode_of_a_source_whose_name_starts_the_same(self):
+        (self.skill / "scripts/tool.py").write_text("")
+        self.run_installer("--target", "claude")
+        cache = self.home / ".claude/skills/test-skill/scripts/__pycache__"
+        cache.mkdir()
+        for name in ("tool.cpython-39.pyc", "tool.extra.cpython-39.pyc"):
+            (cache / name).write_bytes(b"compiled")
+        self.run_installer("--target", "claude", command="uninstall")
+        self.assertEqual([path.name for path in cache.iterdir()], ["tool.extra.cpython-39.pyc"])
+
+    def test_files_the_user_already_deleted_leave_no_empty_folders(self):
+        kept = self.repo / "skills/kept-skill"
+        kept.mkdir()
+        (kept / "SKILL.md").write_text((self.skill / "SKILL.md").read_text().replace("test-skill", "kept-skill"))
+        self.run_installer("--target", "claude", "--component", "marketing")
+        skills = self.home / ".claude/skills"
+        (skills / "test-skill/scripts/helper.sh").unlink()
+        (skills / "brag-slim/scripts/check_pacing.py").unlink()
+        shutil.rmtree(self.skill)
+        self.run_installer("--target", "claude")
+        self.assertEqual({path.name for path in skills.iterdir()}, {"kept-skill", "brag-slim", "static-ads"})
+        self.run_installer("--component", "marketing", command="uninstall")
+        self.assertEqual({path.name for path in skills.iterdir()}, {"kept-skill"})
+        self.assertEqual(set(self.manifest()["targets"]), {"claude"})
+
+    def test_changed_config_moves_marketing_only_through_uninstall(self):
+        module = self.manager()
+        original, replacement = self.root / "original config", self.root / "replacement config"
+        env = {"CLAUDE_CONFIG_DIR": str(original)}
+        page = "skills/brag-slim/SKILL.md"
+        self.run_with_config(module, env, "install", "--component", "marketing/claude")
+        env["CLAUDE_CONFIG_DIR"] = str(replacement)
+        for component in ("marketing", "marketing/claude"):
+            with self.assertRaisesRegex(ValueError, "destination changed"):
+                self.run_with_config(module, env, "install", "--component", component, "--force")
+        self.assertTrue((original / page).exists())
+        self.assertFalse(replacement.exists())
+        self.run_with_config(module, env, "uninstall", "--component", "marketing/claude")
+        self.assertFalse(original.exists())
+        self.run_with_config(module, env, "install", "--component", "marketing/claude")
+        self.assertTrue((replacement / page).exists())
+
     def test_custom_environment_locations_install_and_uninstall(self):
         module = self.manager()
         custom = self.root / "custom config"

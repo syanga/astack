@@ -19,9 +19,9 @@ Run `./install.sh < /dev/null` from the updated checkout even when already curre
 - Without a manifest, pass no `--target`, so the installer installs its default targets.
 - When the user names targets, pass only those, in place of both cases above.
 
-When the manifest exists, its `targets` has no `jobgate`, and the user named no targets, a conflict on a `jobgate` file means that file is not astack's. Rerun without `--target jobgate`, and report the conflicting files. When no `--target` remains, skip the harness install and continue with the router step. For other installer conflicts, use the installer's `--force` option to back up conflicting files and complete the upgrade. Report any backup locations, and any `APPEND`, `SKIP PATH`, or `WARN` line, with the result. When the installer prints an `OPTIONAL boat` line, give the user the command on the line after it, to run in their own terminal. boat's installer ends with an interactive sign-in.
+When the manifest exists, its `targets` has no `jobgate`, and the user named no targets, a conflict on a `jobgate` file means that file is not astack's. Rerun without `--target jobgate`, and report the conflicting files. When no `--target` remains, skip the harness install and continue with the marketing and router steps. For other installer conflicts, use the installer's `--force` option to back up conflicting files and complete the upgrade. Report any backup locations, and any `APPEND`, `SKIP PATH`, or `WARN` line, with the result. When the installer prints an `OPTIONAL boat` line, give the user the command on the line after it, to run in their own terminal. boat's installer ends with an interactive sign-in.
 
-When the manifest's `targets` has `marketing/<agent>` entries, update them after the harness install succeeds. Run `./install.sh --component marketing < /dev/null` with one `--target <agent>` per entry.
+When the manifest's `targets` has `marketing/<agent>` entries, update them after the harness install succeeds or is skipped. Run `./install.sh < /dev/null` with one `--component marketing/<agent>` per entry and no `--target`, which would also install that agent's target. When the user named agents, pass only the entries of those agents.
 
 When the manifest lists `claude-router` under `components`, update the router after the harness install succeeds or is skipped:
 

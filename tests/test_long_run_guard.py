@@ -237,6 +237,16 @@ class RunStateGuardTests(unittest.TestCase):
         self.run_state('finish', '--store', str(store), session='c1', variable='ANTIGRAVITY_CONVERSATION_ID')
         self.assertEqual(self.antigravity_stop(), {})
 
+    def test_antigravity_run_without_a_session_id_needs_registration(self):
+        state = self.init('run', session=None)
+        transcript = self.claude_transcript(('assistant', 'State: `{}`'.format(state)))
+        self.assertIsNotNone(self.stop(session='c1', transcript=transcript))
+        transcript.write_text(json.dumps({'step_index': 1, 'source': 'MODEL', 'type': 'GENERIC', 'status': 'DONE',
+                                          'content': 'State: `{}`'.format(state)}) + '\n')
+        self.assertEqual(self.antigravity_stop(transcriptPath=str(transcript)), {})
+        self.run_state('update', '--store', str(state.parent), '--session-id', 'c1', session=None)
+        self.assertEqual(self.antigravity_stop()['decision'], 'continue')
+
     def claude_transcript(self, *messages):
         entries, parent = [], None
         for number, (kind, content) in enumerate(messages):

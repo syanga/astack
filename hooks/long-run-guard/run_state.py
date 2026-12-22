@@ -250,8 +250,9 @@ def main(argv: list[str] | None = None) -> int:
         register(path, session_id)
     print('Run state: {} ({}, {})'.format(path, state['mode'], state['status']))
     if not session_id and state['status'] != 'done':
-        print('No session id is available. Post the run state path above in the thread so long-run-guard '
-              'finds it.')
+        print('No session id is available. In Claude Code and Codex, post the run state path above in the thread so '
+              'long-run-guard finds it. In Antigravity, long-run-guard finds only registered runs, so run update with '
+              '--store and --session-id <conversation ID>.')
     return 0
 
 

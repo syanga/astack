@@ -34,8 +34,9 @@ drops the registration and keeps the file.
 ## When the hook blocks
 
 The hook finds the run through the session's registration. Antigravity runs need
-one. In Claude Code and Codex, the hook falls back to the newest `run-state.json`
-path in the assistant's own messages in the transcript, which survives compaction.
+one, because the hook cannot parse Antigravity transcripts. In Claude Code and
+Codex, the hook falls back to the newest `run-state.json` path in the assistant's
+own messages in the transcript, which survives compaction.
 It blocks when all of these hold:
 
 - The status is `active`. `waiting_gate`, `paused`, and `done` let the turn end.

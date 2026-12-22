@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -147,6 +148,14 @@ def target_files(target, harnesses, home, use_env, skills):
     return desired_files(harnesses[target], home, use_env, skills)
 
 
+def destination_changed(owner, old, harnesses, home, use_env):
+    component, _, agent = owner.partition("/")
+    if component == MARKETING:
+        root = destination(harnesses[agent]["skills"], home, use_env)
+        return any(root not in Path(filename).parents for filename in old)
+    return destination_file(owner, harnesses, home, use_env) not in old
+
+
 def record_new_folders(path, state):
     """Record the parents that writing the file will create, so that removal deletes only those."""
     created = {str(folder) for folder in path.parents if not folder.exists()}
@@ -154,18 +163,32 @@ def record_new_folders(path, state):
         state["folders"] = sorted(created.union(state.get("folders", [])))
 
 
-def prune_folders(path, roots, state):
-    """Remove the removed file's bytecode and each empty parent that is in a managed root or that astack created."""
-    if path.suffix == ".py":
-        cache = path.parent / "__pycache__"
-        for compiled in cache.glob(path.stem + ".*.pyc"):
+def remove_bytecode(source):
+    cache = source.parent / "__pycache__"
+    if cache.is_symlink():
+        return
+    compiled_name = re.compile(re.escape(source.stem) + r"\.[^.]+(\.opt-[^.]+)?\.pyc")
+    for compiled in cache.glob("*.pyc"):
+        if compiled_name.fullmatch(compiled.name):
             compiled.unlink()
-        with contextlib.suppress(OSError):
-            cache.rmdir()
-    for folder in path.parents:
-        created = state.get("folders", [])
-        if str(folder) not in created and not any(folder == root or root in folder.parents for root in roots):
-            return
+    with contextlib.suppress(OSError):
+        cache.rmdir()
+
+
+def prune_folders(path, roots, state):
+    """Remove the removed file's bytecode and each empty parent that is in a managed root or that astack created.
+
+    Remove nothing when a folder below the managed root is a symlink, because the file was outside that root.
+    """
+    created = state.get("folders", [])
+    folders = list(itertools.takewhile(
+        lambda folder: str(folder) in created or any(folder == root or root in folder.parents for root in roots),
+        path.parents))
+    if any(folder.is_symlink() for folder in itertools.takewhile(lambda folder: folder not in roots, folders)):
+        return
+    if folders and path.suffix == ".py":
+        remove_bytecode(path)
+    for folder in folders:
         try:
             folder.rmdir()
         except FileNotFoundError:
@@ -215,8 +238,10 @@ def main():
     parser.add_argument("command", choices=("install", "uninstall"))
     parser.add_argument("--target", action="append", choices=default_targets + ["all"],
                         help="repeat for multiple targets; default: {}, unless --component is given".format(default_label))
-    parser.add_argument("--component", action="append", choices=[claude_router.NAME, MARKETING],
-                        help="optional component; never selected by default or by --target all")
+    parser.add_argument("--component", action="append",
+                        choices=[claude_router.NAME, MARKETING] + [marketing_owner(agent) for agent in harnesses],
+                        help="optional component; never selected by default or by --target all; "
+                             "{0}/<agent> selects {0} for one agent without its target".format(MARKETING))
     parser.add_argument("--home", type=Path, help="alternate home; ignores configuration environment overrides")
     parser.add_argument("--dry-run", action="store_true", help="show changes without writing anything")
     parser.add_argument("--force", action="store_true", help="back up conflicting files before replacing/removing them")
@@ -228,6 +253,8 @@ def main():
         marketing_agents = [target for target in selected if target in harnesses] if selected else list(harnesses)
         if not marketing_agents:
             parser.error("--component {} needs an agent target: {}".format(MARKETING, ", ".join(harnesses)))
+    marketing_agents += [agent for agent in harnesses
+                         if marketing_owner(agent) in (args.component or []) and agent not in marketing_agents]
     home = (args.home or Path.home()).expanduser().resolve()
     use_env = args.home is None
     state_root = destination({"default": ".local/state", "env": "XDG_STATE_HOME", "suffix": "astack"}, home, use_env)
@@ -270,9 +297,8 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
         desired_by_owner[marketing_owner(agent)] = placed_files(harnesses[agent]["skills"], home, use_env, marketing_skills)
     for target, desired in desired_by_owner.items():
         old = state["targets"].get(target, {})
-        if args.command == "install" and old and target in selected:
-            if destination_file(target, harnesses, home, use_env) not in old:
-                raise ValueError("{} destination changed; uninstall this target before reinstalling".format(target))
+        if args.command == "install" and old and destination_changed(target, old, harnesses, home, use_env):
+            raise ValueError("{0} destination changed; uninstall {0} before reinstalling".format(target))
         for filename in sorted(set(old) | set(desired)):
             path = Path(filename)
             files.validate_parents(path)
@@ -283,7 +309,7 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
             if conflict:
                 conflicts.append(filename)
             action = "write" if filename in desired else "remove"
-            if actual == expected and not conflict:
+            if filename in desired and actual == expected and not conflict:
                 action = "keep"
             operations.append((target, path, action, desired.get(filename), expected, conflict))
 

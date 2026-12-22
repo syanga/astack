@@ -88,8 +88,9 @@ agent:
 ./install.sh --component marketing
 ```
 
-To choose agents, add `--target <agent>`, which also installs that agent's target.
-`./uninstall.sh --component marketing` removes the skills.
+To add them to one agent, pass `--component marketing/<agent>`, such as
+`--component marketing/codex`. Repeat it for more agents.
+`./uninstall.sh` takes the same components and removes the skills.
 
 If an older version already installed these skills, run `./install.sh` once before
 you add the component.
