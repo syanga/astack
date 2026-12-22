@@ -69,9 +69,11 @@ To build the brakes:
 
 - [create-verification-skill](../create-verification-skill/SKILL.md) gives runs a scripted way to drive the app and capture evidence.
 - [create-formal-verification-skill](../create-formal-verification-skill/SKILL.md) gives runs a model-check or proof for the code where a bug costs the most.
-- [setup-ts-deep-modules](../setup-ts-deep-modules/SKILL.md) turns package boundaries in a TypeScript repo into an automated check.
+- [setup-repo-guardrails](../setup-repo-guardrails/SKILL.md) checks package boundaries, comments, inline suppressions, and secrets.
 - [correct](../correct/SKILL.md) turns a mistake that human review keeps catching into a type, lint or check.
 - [no-prose](../no-prose/SKILL.md) moves the factory's own instructions into checks and prunes the prose that does not earn its place.
+
+For recurring hardening, migration, or architecture scans in T3 Code, use the [schedule templates](T3-SCHEDULES.md).
 
 ### Fill every slot
 

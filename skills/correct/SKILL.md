@@ -26,6 +26,8 @@ First, read recent commits, reverts, review comments, agent instruction files (`
 
 ## Fix and prove
 
+If the repo lacks Tier 0 module boundaries or URL-only comment checks, use [setup-repo-guardrails](../setup-repo-guardrails/SKILL.md) for the missing check that prevents the repeated mistake.
+
 Then fix the most frequent classes now, one commit each when commits are in scope, otherwise one reviewable diff each. Prove each new check fails on a real past mistake. Run the same command locally and in CI. Without CI, wire it into the repo's existing check command or a pre-commit hook that the repo tracks and its setup installs, or mark its rule-table row as not run automatically and report the gap. For an exception, put only the suppression on the offending line, and record the exception in the rule table. Ask the operator to approve each exception, and never record an approval you did not get.
 
 ## Keep the rule table

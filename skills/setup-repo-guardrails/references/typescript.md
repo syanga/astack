@@ -1,13 +1,8 @@
----
-name: setup-ts-deep-modules
-description: TypeScript package boundaries with dependency-cruiser. Use when asked to set up or enforce deep modules, entry-point-only imports, or package boundaries in a TypeScript repo.
----
-
-# Setup TS Deep Modules
+# Enforce TypeScript package boundaries
 
 Make every package in this repo a **deep module**: a lot of behaviour behind a small interface. A package's public surface is its **entry points** (the files at the package root), and everything in its subfolders is hidden. This skill installs [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) and the rules that make the entry points the only way in, then proves the rules bite.
 
-For the vocabulary (deep module, interface, seam, depth), read [deep modules](../principles/deep-modules.md) and use its language throughout.
+For the vocabulary (deep module, interface, seam, depth), read [deep modules](../../principles/deep-modules.md) and use its language throughout.
 
 ## The shape this enforces
 
@@ -31,7 +26,7 @@ Four rules, all `error`:
 
 **Entry points, not a barrel.** Because the public surface is *every* root file, a package can expose several small entry points (`index.ts`, `client.ts`, `server.ts`) instead of funnelling everything through one giant `index.ts`. Barrel files that re-export a whole subtree are discouraged; keep entry points small and hide implementation in subfolders.
 
-Layering (which packages may depend on which) is a *different* concern and is left as a commented stub in the config for this repo to fill in.
+Add separate rules for layering if the repo restricts which packages can depend on each other.
 
 ## Steps
 
@@ -58,10 +53,17 @@ With no existing config, copy [`dependency-cruiser.config.cjs`](./dependency-cru
 ### 4. Wire it into the checks
 
 - Add a `lint:boundaries` script that cruises the packages and every source root that imports them (e.g. `depcruise src`, plus any sibling roots like `app/`, `tests/`, or `scripts/`).
-- Fold it into the repo's umbrella check command, the one that already runs typecheck (e.g. a `check` / `ci` / `validate` script). Do **not** touch `tsconfig` or add path aliases.
+- Fold it into the repo's umbrella check command, the one that already runs typecheck (e.g. a `check` / `ci` / `validate` script). Boundary checks need no new path aliases or changes to `tsconfig.json`.
 - If there is no umbrella script, add `lint:boundaries` and tell the user to include it in CI.
 
 **Done when:** `lint:boundaries` exists and runs as part of the same command as typecheck, or, with no umbrella script, the user knows to add it to CI.
+
+For a new project, set `compilerOptions.strict` to `true` in `tsconfig.json`.
+For [typed ESLint checks](https://typescript-eslint.io/users/configs/#strict-type-checked),
+use `tseslint.configs.strictTypeChecked` with `parserOptions.projectService: true`
+in the TypeScript config. The legacy preset is `plugin:@typescript-eslint/strict-type-checked`.
+Run typecheck and lint. In an existing project, keep a strictness migration
+separate from a boundary-only request.
 
 ### 5. Scaffold the example package
 

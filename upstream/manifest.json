@@ -559,11 +559,15 @@
     },
     "note": "Model-invoked with an explicit-ask trigger, because a run deletes docs and starts paid ablation runs. Cursor's agent-transcripts path and model routing do not exist in other harnesses. Upstream's ablation pruning conflicted with its Step 2.3 guardrail retention, and its blinding ban conflicted with testing repositories whose own instructions mention tests."
   },
-  "setup-ts-deep-modules": {
+  "setup-repo-guardrails": {
     "repository": "https://github.com/mattpocock/skills.git",
     "path": "skills/in-progress/setup-ts-deep-modules",
     "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
-    "license": "MIT, copied from repository-root LICENSE to skills/setup-ts-deep-modules/LICENSE-mattpocock",
+    "license": "MIT, copied from repository-root LICENSE to skills/setup-repo-guardrails/LICENSE-mattpocock",
+    "files": {
+      "skills/in-progress/setup-ts-deep-modules/SKILL.md": "skills/setup-repo-guardrails/references/typescript.md",
+      "skills/in-progress/setup-ts-deep-modules/dependency-cruiser.config.cjs": "skills/setup-repo-guardrails/references/dependency-cruiser.config.cjs"
+    },
     "note": "The codebase-design vocabulary lives in principles/deep-modules.md. Claude Code replaces a dollar-digit in SKILL.md with slash-command arguments, and the installer checks every Markdown link target, so the Notes back-reference line and the context-pointer example are reworded. Upstream's rule list, lockfile and script-runner commands (bun.lock, bun run, depcruise --info), entrypoint-boundary-from-app exclusion (leaving root files under PACKAGES_ROOT uncovered), existing-config branch, cruise root, README layout, and step 4 completion criterion disagreed with the config or with step 1's choices."
   },
   "create-formal-verification-skill": {

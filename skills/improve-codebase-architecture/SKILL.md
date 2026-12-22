@@ -53,4 +53,4 @@ Follow [domain-modeling](../domain-modeling/SKILL.md) as terms and decisions res
 
 If the user wants to explore alternative interfaces for the deepened module, follow [Design It Twice](DESIGN-IT-TWICE.md).
 
-When the user authorizes implementation of a behavior-preserving change, hand the chosen design to [refactoring](../refactoring/SKILL.md). A change to observable behavior belongs in [implement](../implement/SKILL.md). Reuse the decisions and evidence from this exploration.
+When the user authorizes implementation of a behavior-preserving change, hand the chosen design to [refactoring](../refactoring/SKILL.md). A change to observable behavior belongs in [implement](../implement/SKILL.md). Reuse the decisions and evidence from this exploration. If the repo lacks boundary checks, include [setup-repo-guardrails](../setup-repo-guardrails/SKILL.md) in the approved deepening work.
