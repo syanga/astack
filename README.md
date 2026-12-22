@@ -3,8 +3,7 @@
 astack is Alan's agent setup. I use it in [T3 Code](https://t3.codes) with
 Claude Code, Codex, and Google Antigravity. It is based on
 [pstack](https://github.com/cursor/plugins/tree/main/pstack),
-[Matt Pocock's skills](https://github.com/mattpocock/skills),
-[gstack](https://github.com/garrytan/gstack), and
+[Matt Pocock's skills](https://github.com/mattpocock/skills), and
 [tstack](https://github.com/t3dotgg/tstack). See [Credits](#credits).
 
 It keeps coding agents' instructions, skills, and settings in one repository
@@ -245,8 +244,8 @@ These steps move `/tmp` back to RAM:
 
 ## Find a skill
 
-Ask [astack-help](skills/astack-help/SKILL.md) which skills fit the current task.
-It reads the installed skills and recommends what to use next.
+Ask your agent which installed skills fit the current task. It chooses from their
+names and descriptions.
 
 ## Update or remove
 
@@ -255,10 +254,11 @@ It updates managed files and removes skill files deleted from the source.
 Conflicting local edits stop installation. To back up and replace conflicts,
 preview with `--force --dry-run` before running with `--force`.
 
-astack-help offers this update when any agent's installed commit differs from
-`main` on the checkout's `origin`. The astack-update skill that it runs also
-installs `jobgate`, as [Install and remove](docs/jobgate.md#install-and-remove)
-describes.
+Or ask an agent to update astack. It runs the
+[astack-update](skills/astack-update/SKILL.md) skill, which also installs
+`jobgate`, as [Install and remove](docs/jobgate.md#install-and-remove)
+describes. Ask whether astack is up to date to compare each agent's installed
+commit with `main` on the checkout's `origin` without updating.
 
 To remove an installation, use the same targets with `./uninstall.sh`.
 Preview removal with `--dry-run`. Uninstall preserves unrelated files and
@@ -277,8 +277,8 @@ To preview installation without using the existing agent configuration, run
 
 ## Credits
 
-astack is based on pstack, Matt Pocock's skills,
-gstack, and tstack, linked at the top of this page.
+astack is based on pstack, Matt Pocock's skills, and tstack, linked at the top of
+this page.
 astack is released under the [MIT License](LICENSE). Adapted skills retain
 their upstream licenses, kept in each skill's directory. The
 [upstream manifest](upstream/manifest.json) records sources and revisions.

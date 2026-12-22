@@ -22,7 +22,6 @@ from gitleaks_pre_push import MARKER, PAYLOAD, VERSION
 
 HERE = Path(__file__).resolve().parent
 ORIGINAL = "pre-push.astack-original"
-GSTACK_MARKER = b"# gstack-redact pre-push (managed)"
 WRAPPER = ("#!/usr/bin/env python3\n" + MARKER + "\n"
            "from pathlib import Path\nimport runpy\n"
            "runpy.run_path(str(Path(__file__).resolve().parent / 'astack-gitleaks' / 'runner.py'), "
@@ -156,7 +155,7 @@ def refresh(hooks, dry_run=False):
             raise
 
 
-def install(hooks, binary=None, replace_gstack=False, dry_run=False):
+def install(hooks, binary=None, dry_run=False):
     hook, payload = hooks / "pre-push", hooks / PAYLOAD
     if payload.exists() or payload.is_symlink():
         refresh(hooks, dry_run)
@@ -169,22 +168,11 @@ def install(hooks, binary=None, replace_gstack=False, dry_run=False):
     if hook.exists() or hook.is_symlink():
         original = record(hook)
         old = hook.read_bytes()
-        is_gstack = GSTACK_MARKER in old
         if MARKER.encode() in old:
             raise ValueError("Found an astack hook without its state; reconcile it before installing.")
-        if is_gstack and not replace_gstack:
-            raise ValueError("Found gstack's guard. Use --replace-gstack to replace it and retain "
-                             "a copy for uninstall.")
-        if replace_gstack and not is_gstack:
-            raise ValueError("--replace-gstack requires a gstack-managed pre-push hook.")
-        if is_gstack:
-            chain = "pre-push.local"
-        elif original["mode"] & 0o111:
+        if original["mode"] & 0o111:
             chain = ORIGINAL
-    elif replace_gstack:
-        raise ValueError("There is no gstack-managed pre-push hook to replace.")
-    print("Install Gitleaks {} in {}{}".format(
-        VERSION, hooks, " (replace gstack; preserve pre-push.local)" if replace_gstack else ""))
+    print("Install Gitleaks {} in {}".format(VERSION, hooks))
     if dry_run:
         return
     contents = Path(binary).expanduser().read_bytes() if binary else download()
@@ -266,16 +254,15 @@ def main():
     parser.add_argument("command", choices=("install", "uninstall"))
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--gitleaks", type=Path, help="use this trusted executable instead of downloading")
-    parser.add_argument("--replace-gstack", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    if args.command == "uninstall" and (args.gitleaks or args.replace_gstack):
-        parser.error("--gitleaks and --replace-gstack apply only to install")
+    if args.command == "uninstall" and args.gitleaks:
+        parser.error("--gitleaks applies only to install")
     try:
         hooks = hooks_dir(args.repo.expanduser().resolve())
         def perform():
             if args.command == "install":
-                install(hooks, args.gitleaks, args.replace_gstack, args.dry_run)
+                install(hooks, args.gitleaks, args.dry_run)
             else:
                 uninstall(hooks, args.dry_run)
         if args.dry_run:

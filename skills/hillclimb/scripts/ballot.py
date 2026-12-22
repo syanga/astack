@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mechanical bookkeeping for hillclimb-council votes, quote checks, scoring, trims, and tables."""
+"""Mechanical bookkeeping for hillclimb council votes, quote checks, scoring, trims, and tables."""
 from __future__ import annotations
 
 import argparse

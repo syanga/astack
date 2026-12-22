@@ -9,6 +9,10 @@ Before an audit, address outstanding PR comments, fix known issues, and run
 relevant checks, so council reviews the updated implementation. Skip fixes to
 code the user wants to discard and replace.
 
+To improve a judged quality, such as UI or writing, over many scored rounds, use
+[hillclimb](../hillclimb/SKILL.md) instead. Its council mode votes with the
+members below.
+
 ## Members
 
 Bring in delegates to help with the user's request, usually for review or

@@ -4,7 +4,7 @@ import sys
 
 from test_install import InstallerFixture, SOURCE
 
-CHECK = SOURCE / "skills/astack-help/scripts/check_update.py"
+CHECK = SOURCE / "skills/astack-update/scripts/check_update.py"
 
 
 class UpdateCheckTests(InstallerFixture):

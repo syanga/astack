@@ -1,11 +1,11 @@
 ---
 name: astack-update
-description: Update astack. Use when asked to update, upgrade, or reinstall astack.
+description: Update astack. Use when asked to update, upgrade, or reinstall astack, or to check whether an update is available.
 ---
 
 # Update astack
 
-Treat invocation as authorization to update and reinstall astack without another confirmation.
+When the user only asks whether astack is up to date, follow [Check for an update](#check-for-an-update) and stop there. Otherwise treat invocation as authorization to update and reinstall astack without another confirmation.
 
 Fetch astack's upstream, then fast-forward its `main` worktree to remote main when possible. Leave unrelated untracked files and directories in place. If local edits, unpublished commits, or conflicting paths prevent the fast-forward, install from a separate clean worktree at remote main. Preserve the existing work and task branches.
 
@@ -27,3 +27,13 @@ When the manifest lists `claude-router` under `components`, update the router af
    When any of these differs, leave the router as it is and report the difference. Over an activated router, the install's check would fail and switch Claude Code to direct.
 2. Otherwise run `./install.sh --component claude-router < /dev/null`, without `--force`, with a 600-second timeout. An activated router restarts, which ends requests other routed sessions have in flight.
 3. Report any `APPEND`, `SKIP`, or `RESTART` line, the check lines after `CHECK`, or the `astack:` line when it exits 1.
+
+## Check for an update
+
+Run the check with the manifest path above. It compares each installed target's commit with `main` on the recorded remote and changes nothing.
+
+```sh
+python3 <this skill's directory>/scripts/check_update.py <manifest>
+```
+
+Show the user the line it prints. When the line starts with `update available`, ask whether to update now, and run the update above only if they agree.
