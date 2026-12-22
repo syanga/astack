@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -18,10 +19,11 @@ LAUNCHER = next(hook['command'] for entry in ENTRIES for hook in entry['hooks'] 
 HEAD = 'a' * 40
 OLD = 'b' * 40
 URL = 'https://github.com/o/r/pull/5'
-VIEW_FIELDS = ['--json', 'url,headRefOid,statusCheckRollup']
+VIEW_FIELDS = ['--json', 'url,headRefOid,statusCheckRollup,files,changedFiles,body']
 REVIEWS_CALL = ['api', '--hostname', 'github.com', '--paginate', 'repos/o/r/pulls/5/reviews',
                 '--jq', '.[] | {login: .user.login, type: .user.type, state: .state}']
 ANTIGRAVITY_ENTRY, = json.loads((REPO / 'settings/antigravity-hooks.json').read_text())['astack-merge-gate']['PreToolUse']
+ASSET = 'https://github.com/user-attachments/assets/1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed'
 CODEX_LAUNCHER = LAUNCHER.replace('hook.py"', 'hook.py" --codex').replace(' || exit 1', '')
 
 
@@ -90,8 +92,13 @@ class MergeGateTests(unittest.TestCase):
                         PATH='{}{}{}'.format(self.bin, os.pathsep, os.environ['PATH']))
         self.respond(checks=[])
 
-    def respond(self, checks=None, reviews=(), code=0, stderr='', head=HEAD, sleep=0, reviews_code=0):
-        view = json.dumps({'url': URL, 'headRefOid': head, 'statusCheckRollup': checks}) if code == 0 else ''
+    def respond(self, checks=None, reviews=(), code=0, stderr='', head=HEAD, sleep=0, reviews_code=0,
+                paths=('server/app.py',), body='', omit=None, **fields):
+        files = [{'path': path, 'additions': 1, 'deletions': 0, 'changeType': 'MODIFIED'} for path in paths]
+        pr = {'url': URL, 'headRefOid': head, 'statusCheckRollup': checks, 'files': files,
+              'changedFiles': len(files), 'body': body, **fields}
+        pr.pop(omit, None)
+        view = json.dumps(pr) if code == 0 else ''
         listed = ''.join(json.dumps(entry) + '\n' for entry in reviews)
         (self.state / 'response.json').write_text(json.dumps({
             'pr': {'code': code, 'stdout': view, 'stderr': stderr, 'sleep': sleep},
@@ -232,6 +239,289 @@ class MergeGateTests(unittest.TestCase):
                 output, _ = self.run_antigravity(antigravity(command))
                 self.assertEqual((set(output), output['decision']), ({'decision', 'reason'}, 'deny'))
                 self.assertIn(reason, output['reason'])
+
+    def merge_outcomes(self):
+        merge = 'gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)
+        claude = self.run_hook(bash(merge))[:2]
+        codex = subprocess.run(['sh', '-c', CODEX_LAUNCHER], input=json.dumps(bash(merge)), capture_output=True,
+                               text=True, env=self.env, timeout=60)
+        return claude, codex, self.run_antigravity(antigravity(merge))[0]
+
+    def assert_every_agent_denies(self, *texts):
+        (decision, claude_reason), codex, antigravity_output = self.merge_outcomes()
+        self.assertEqual(decision, 'deny')
+        self.assertEqual((codex.returncode, codex.stdout), (2, ''))
+        self.assertEqual(antigravity_output.get('decision'), 'deny')
+        for agent, reason in (('claude', claude_reason), ('codex', codex.stderr),
+                              ('antigravity', antigravity_output['reason'])):
+            for text in texts:
+                self.assertIn(text, reason, agent)
+
+    def assert_every_agent_allows(self):
+        claude, codex, antigravity_output = self.merge_outcomes()
+        self.assertEqual(claude, ('allow', ''))
+        self.assertEqual((codex.returncode, codex.stdout, codex.stderr), (0, '', ''))
+        self.assertEqual(antigravity_output, {})
+
+    def test_every_agent_denies_a_ui_pr_without_visual_evidence(self):
+        exemption = 'Visual evidence: none (pure state refactor)'
+        image = '![after]({})'.format(ASSET)
+        cases = {
+            'empty body': '',
+            'exemption without a reason': 'Visual evidence: none',
+            'exemption with an empty reason': 'Visual evidence: none ()',
+            'exemption with a blank reason': 'Visual evidence: none (    )',
+            'exemption with a two character reason': 'Visual evidence: none (n a)',
+            'exemption with the template placeholder': 'Visual evidence: none (<reason>)',
+            'exemption with the placeholder as code': 'Visual evidence: none (`<reason>`)',
+            'exemption inside a sentence': 'Add Visual evidence: none (pure state refactor) here.',
+            'exemption in a fence': 'Example:\n\n```text\n{}\n```\n'.format(exemption),
+            'exemption in a fence with web editor line endings': '```text\r\n{}\r\n```\r\n'.format(exemption),
+            'exemption in a tilde fence': '~~~\n{}\n~~~'.format(exemption),
+            'exemption in a fence that holds a shorter fence': '````\n```\n```\n{}\n````'.format(exemption),
+            'exemption in an unclosed fence': '```\n{}'.format(exemption),
+            'exemption in a fence in a list': '- ```\n  {}\n  ```'.format(exemption),
+            'exemption in indented code': 'Example:\n\n    {}\n'.format(exemption),
+            'exemption in a comment': '<!--\n{}\n-->\nRestyles the page.'.format(exemption),
+            'exemption in an unclosed comment': 'Restyles the page.\n\n<!--\n{}'.format(exemption),
+            'exemption in a bullet item': '- {}'.format(exemption),
+            'exemption in a blockquote': '> {}'.format(exemption),
+            'image in a fence': '```md\n{}\n```'.format(image),
+            'image inside a quoted fence': '> ```sh\n> echo ok\n>\n> {}'.format(image),
+            'image in a quoted fence in a bullet item': '- > ```md\n  > {}\n  > ```'.format(image),
+            'image in an unclosed quoted fence in a numbered item': '1. > ~~~\n   > {}'.format(image),
+            'image in a fence in a bullet item in a quote': '> - ```md\n>   {}\n>   ```'.format(image),
+            'image in a comment': 'Restyles. <!-- {} -->'.format(image),
+            'image in inline code': 'Write `{}` in the body.'.format(image),
+            'image in indented code': 'Example:\n\n    {}\n'.format(image),
+            'image indented as code inside a bullet item': '- Example:\n\n      {}'.format(image),
+            'image indented as code inside a numbered item': '1. Open the menu:\n\n       {}'.format(image),
+            'image indented as code inside the second numbered item': '1. Before\n2. After\n\n       {}'.format(image),
+            'image indented as code after prose with a number': 'Before\n2. After\n\n    {}'.format(image),
+            'image indented as code right after a heading': '## Example\n    {}'.format(image),
+            'image indented as code right after a setext heading': 'Example\n---\n    {}'.format(image),
+            'attached log file': 'https://github.com/user-attachments/files/123/build.log',
+            'log file as an image': '![log](https://github.com/user-attachments/files/123/build.log)',
+            'log file as a link': '[log](https://github.com/user-attachments/files/123/build.log)',
+            'log file as an autolink': '<https://github.com/user-attachments/files/123/build.log>',
+            'log file on the older host': 'https://user-images.githubusercontent.com/1/build.txt',
+            'unquoted image src with trailing path':
+                '<img src=https://user-images.githubusercontent.com/1/preview.png/build.txt>',
+            'unquoted image src with trailing slash': '<img src={}/>'.format(ASSET),
+            'unquoted video src with trailing path':
+                '<video src=https://user-images.githubusercontent.com/1/demo.mp4/extra></video>',
+            'quoted image src with trailing path':
+                '<img src="https://user-images.githubusercontent.com/1/preview.png/build.txt">',
+            'attachment URL without an id': 'https://github.com/user-attachments/assets/',
+            'image hosted elsewhere': '![after](https://example.com/after.png)',
+            'attachment URL in a link query': '[demo](https://evil.example/?u={})'.format(ASSET),
+            'attachment URL in an angled link query': '[demo](<https://evil.example/?u={}>)'.format(ASSET),
+            'attachment URL in an autolink query': '<https://evil.example/?u={}>'.format(ASSET),
+            'attachment URL in an image query': '![demo](https://evil.example/?u={})'.format(ASSET),
+            'attachment URL in a bare URL query': 'https://evil.example/?u={}'.format(ASSET),
+            'attachment URL in a bare URL path': 'https://evil.example/{}'.format(ASSET),
+            'attachment URL in an image tag query': '<img src="https://evil.example/?u={}">'.format(ASSET),
+            'attachment URL in another attribute': '<img alt="{0}" data-src="{0}" src="https://evil.example/a.png">'
+                                                   .format(ASSET),
+            'src text inside another attribute': '<img alt="src={}" src="https://evil.example/a.png">'.format(ASSET),
+            'duplicate src attribute after another host': '<img src="https://evil.example/a.png" src="{}">'.format(ASSET),
+            'attachment URL in a link title': '[demo](https://evil.example "see {} here")'.format(ASSET),
+            'attachment URL in a parenthesized link title': '[demo](https://evil.example (see {} here))'.format(ASSET),
+            'attachment URL as link label to another host': '[{}](https://evil.example)'.format(ASSET),
+            'angled attachment URL as link label to another host': '[<{}>](https://evil.example)'.format(ASSET),
+            'attachment host as a prefix': '![after](https://github.com.evil.example/user-attachments/assets/1b9d)',
+            'unused reference definition': '[demo]: {}'.format(ASSET),
+            'unused reference definition without a space': '[demo]:{}'.format(ASSET),
+            'unused reference definition in angle brackets': '[before]: <{}>'.format(ASSET),
+            'unused reference definition on the next line': '[demo]:\n{}\n"Demo"'.format(ASSET),
+            'unused reference definition in a quote': '> [demo]: {}'.format(ASSET),
+            'unused reference definition after another one':
+                '[docs]: https://example.com\n[demo]: {} "Demo"\nSee [docs].'.format(ASSET),
+            'attachment URL only in a definition title':
+                '[docs][demo]\n\n[demo]: https://example.com "see {} here"'.format(ASSET),
+            'attachment URL only in a definition title on the next line':
+                '[docs][demo]\n\n[demo]: https://example.com\n"see {} here"'.format(ASSET),
+            'reference link to another host': '[after][1]\n\n[1]: https://example.com',
+            'reference link whose first definition names another host':
+                '![after][1]\n\n[1]: https://example.com\n[1]: {}'.format(ASSET),
+            'reference link to an undefined label': '![after][2]\n\n[1]: {}'.format(ASSET),
+            'defined text before an undefined label': '![after][2]\n\n[after]: {}'.format(ASSET),
+            'reference image in inline code': 'Write `![after][1]` in the body.\n\n[1]: {}'.format(ASSET),
+            'exemption in preformatted HTML': '<pre>\n{}\n</pre>'.format(exemption),
+            'exemption after a blank line in preformatted HTML': '<PRE class="x">\n\n{}\n\n</PRE>'.format(exemption),
+            'exemption in unclosed preformatted HTML': '<pre>\n\n{}'.format(exemption),
+            'exemption in a script': '<script>\n{}\n</script>'.format(exemption),
+            'exemption in a details block without a blank line': '<details>\n{}\n</details>'.format(exemption),
+            'image in preformatted HTML': '<pre>\n{}\n</pre>'.format(image),
+            'image tag in preformatted HTML': '<pre>\n<img src="{}">\n</pre>'.format(ASSET),
+            'image in a details block without a blank line':
+                '<details>\n<summary>After</summary>\n{}\n</details>'.format(image),
+            'image in a quoted details block without a blank line': '> <details>\n> {}\n> </details>'.format(image),
+            'link in a details block without a blank line': '<details>\n[demo]({})\n</details>'.format(ASSET),
+            'bare URL in a details block without a blank line': '<details>\n{}\n</details>'.format(ASSET),
+            'image right after a line with only an inline tag': '<span>\n{}\n</span>'.format(image),
+            'image tag in a comment in a details block':
+                '<details>\n<!-- <img src="{}"> -->\n</details>'.format(ASSET),
+            'image after a blank line in a comment in a details block':
+                '<details>\n<!--\n\n{}\n\n-->\n</details>'.format(image),
+            'image tag for another host in a details block':
+                '<details>\n<img src="https://evil.example/?u={}">\n</details>'.format(ASSET),
+            'source tag outside a video': '<div>\n<source src="{}">\n</div>'.format(ASSET),
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
+                self.assert_every_agent_denies('missing visual evidence for UI changes', 'gh pr edit --attach',
+                                               'Visual evidence: none (<reason>)')
+
+    def test_a_ui_file_counts_in_any_case_and_beside_other_files(self):
+        self.respond(checks=[status()], paths=['server/app.py', 'web/Theme.CSS'], body='Restyles the page.')
+        self.assert_every_agent_denies('missing visual evidence for UI changes')
+
+    def test_every_agent_allows_a_ui_pr_with_visual_evidence_or_a_reason_for_none(self):
+        cases = {
+            'attached image': '## Verification\n\n![after]({})'.format(ASSET),
+            'attached image in angle brackets': '![after](<{}>)'.format(ASSET),
+            'attached image in angle brackets with a title': '![after](<{}> "After")'.format(ASSET),
+            'attached image with a title': '![after [dark]]({} "After")'.format(ASSET),
+            'attached image that links elsewhere': '[![after]({})](https://example.com)'.format(ASSET),
+            'attached recording link': '[recording]({})'.format(ASSET),
+            'attached recording link in angle brackets with a title': '[recording](<{}> "Demo")'.format(ASSET),
+            'attached autolink': '<{}>'.format(ASSET),
+            'attached images in a table': '|Before|After|\n|-|-|\n|![a]({0})|![b]({0})|'.format(ASSET),
+            'attached image in a list': '1. Open the menu:\n\n    ![after]({})'.format(ASSET),
+            'attached image in the second numbered item': '1. Before\n2. After\n\n    ![after]({})'.format(ASSET),
+            'attached image in the second bullet item': '- Before\n- After\n\n    ![after]({})'.format(ASSET),
+            'attached image under a nested numbered item':
+                '- Steps\n  1. Before\n  2. After\n\n      ![after]({})'.format(ASSET),
+            'attached video': 'Opens the menu:\n\n{}\n'.format(ASSET),
+            'image tag': '<img width="600" alt="after" src="{}" />'.format(ASSET),
+            'unquoted image tag': '<img src={}>'.format(ASSET),
+            'unquoted image tag before another attribute': '<img src={} alt="after">'.format(ASSET),
+            'video tag': "<video controls src='{}'></video>".format(ASSET),
+            'older attachment host': '![after](https://user-images.githubusercontent.com/1/2-3f.PNG)',
+            'image after a fence and a comment': '```sh\nmake\n```\n<!-- after -->\n![after]({})'.format(ASSET),
+            'image after an unclosed quoted fence': '> ```sh\n> echo ok\n\n![after]({})'.format(ASSET),
+            'image after an unclosed quoted fence in a bullet item':
+                '- > ```sh\n  > echo ok\n\n  ![after]({})'.format(ASSET),
+            'image after a comment marker in code': 'Strips `<!--` from text.\n\n![after]({})'.format(ASSET),
+            'reference image without a space in the definition': '![after][1]\n\n[1]:{}'.format(ASSET),
+            'reference image': '![after][1]\n\n[1]: {}'.format(ASSET),
+            'reference image defined first in angle brackets with a title':
+                '[1]: <{}> "After"\n\n![after][1]'.format(ASSET),
+            'reference image defined on the next line': '![after][1]\n\n[1]:\n  {}\n  "After"'.format(ASSET),
+            'reference link': '[after][1]\n\n[1]: {}'.format(ASSET),
+            'reference image with an empty label': '![after][]\n\n[after]: {}'.format(ASSET),
+            'reference image without a label': '![after]\n\n[after]: {}'.format(ASSET),
+            'reference image whose label differs in case and spacing':
+                '![after][Dark\n  Mode]\n\n[ dark mode ]: {}'.format(ASSET),
+            'reference image defined in a quote': '![after][1]\n\n> [1]: {}'.format(ASSET),
+            'reference image that links elsewhere':
+                '[![after][1]][docs]\n\n[1]: {}\n[docs]: https://example.com'.format(ASSET),
+            'image after a definition in the same paragraph': '[docs]: https://example.com\n![after]({})'.format(ASSET),
+            'image in a details block after a blank line':
+                '<details>\n<summary>After</summary>\n\n![after]({})\n</details>'.format(ASSET),
+            'image tag in a details block': '<details><summary>After</summary><img src="{}"></details>'.format(ASSET),
+            'image tag on its own line in a details block':
+                '<details>\n<summary>After</summary>\n<!-- dark mode -->\n<img src="{}">\n</details>'.format(ASSET),
+            'video source in a details block':
+                '<details>\n<video controls>\n<source src="{}">\n</video>\n</details>'.format(ASSET),
+            'image after preformatted HTML': '<pre>\nmake\n</pre>\n![after]({})'.format(ASSET),
+            'exemption after a details block':
+                '<details>\nLogs\n</details>\n\nVisual evidence: none (pure state refactor)',
+            'exemption': '## Verification\n\nVisual evidence: none (pure state refactor)\n\nTests pass.',
+            'exemption with a three character reason': 'Visual evidence: none (a b c)',
+            'exemption with nested parentheses': 'Visual evidence: none (renames load() (and save()))',
+            'exemption that names a tag': 'Visual evidence: none (<Menu> keeps its markup)',
+            'exemption with web editor line endings': 'Tests pass.\r\nVisual evidence: none (renames `load()`)\r\nDone.',
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                self.respond(checks=[status()], paths=['server/app.py', 'web/App.tsx'], body=body)
+                self.assert_every_agent_allows()
+
+    def test_a_source_tag_counts_only_inside_a_video(self):
+        source = '<source src="{}" type="video/mp4">'.format(ASSET)
+        video = '<video controls>\n{}\n</video>'.format(source)
+        for name, body in {'caption right before the video': 'Recording:\n' + video,
+                           'blank line after the caption': 'Recording:\n\n' + video}.items():
+            with self.subTest(name):
+                self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
+                self.assert_every_agent_allows()
+        empty_video = '<video controls>\n</video>\n'
+        for name, body in {'source alone': source,
+                           'source right after a caption': 'Recording:\n' + source,
+                           'source after a video': empty_video + source,
+                           'source after a video with a caption': 'Recording:\n' + empty_video + source}.items():
+            with self.subTest(name):
+                self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
+                self.assert_every_agent_denies('missing visual evidence for UI changes')
+
+    def test_brackets_before_the_evidence_do_not_slow_the_gate(self):
+        image = '![after]({})'.format(ASSET)
+
+        def seconds_to_allow(body):
+            self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
+            elapsed = []
+            for _ in range(3):
+                started = time.monotonic()
+                self.assertEqual(self.run_hook(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))[0], 'allow')
+                elapsed.append(time.monotonic() - started)
+            return min(elapsed)
+
+        plain = seconds_to_allow(image)
+        cases = {
+            'reference link': '[Screenshot verification checklist][1]\n\n{}\n\n[1]: https://example.com'.format(image),
+            'reference link with a 100 character label':
+                '[{}][1]\n\n{}\n\n[1]: https://example.com'.format('a' * 100, image),
+            'unclosed link destination': '[demo]({}\n\n{}'.format('a' * 100, image),
+            'unclosed brackets': '{}\n\n{}'.format('[' * 30000, image),
+            'nested brackets': '{}{}\n\n{}'.format('[' * 30000, ']' * 30000, image),
+            'undefined reference links': '{}\n\n{}'.format('[a][b]' * 10000, image),
+            'reference definitions': '{}\n{}'.format('[a]: b\n' * 9000, image),
+            'unclosed comments after prose': 'Text {}\n\n{}'.format('<!--' * 16000, image),
+            'unclosed comments in an HTML block': '<div>{}-->\n\n{}'.format('<!--' * 16000, image),
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                self.assertLess(seconds_to_allow(body) - plain, 0.5)
+
+    def test_every_agent_allows_a_pr_without_ui_files_or_visual_evidence(self):
+        self.respond(checks=[status()], paths=['server/app.py', 'web/store.ts', 'docs/app.tsx.md', 'css'])
+        self.assert_every_agent_allows()
+
+    def test_a_truncated_file_list_needs_visual_evidence(self):
+        paths = ['server/module_{}.py'.format(index) for index in range(100)]
+        self.respond(checks=[status()], paths=paths, changedFiles=101)
+        self.assert_every_agent_denies('changes 101 files', 'truncated the list to 100',
+                                       'Visual evidence: none (<reason>)')
+        self.respond(checks=[status()], paths=paths, changedFiles=101, body='Visual evidence: none (server only)')
+        self.assert_every_agent_allows()
+        self.respond(checks=[status()], paths=paths, changedFiles=100)
+        self.assert_every_agent_allows()
+
+    def test_visual_evidence_does_not_replace_a_passing_check(self):
+        self.respond(checks=[], paths=['web/App.tsx'], body='Visual evidence: none (pure state refactor)')
+        self.assert_every_agent_denies('is not verified: no passing check or commit status.')
+
+    def test_denies_when_gh_returns_unusable_pr_fields(self):
+        exemption = 'Visual evidence: none (pure state refactor)'
+        cases = [{'files': files, 'body': exemption} for files in (
+            None, {}, 'web/App.tsx', ['web/App.tsx'], [{}], [{'path': None}], [{'path': ''}],
+            [{'path': 'web/App.tsx'}, {'path': None}])]
+        cases += [{'body': None}, {'body': {}}, {'changedFiles': None}, {'changedFiles': '1'},
+                  {'changedFiles': True}, {'changedFiles': -1}, {'changedFiles': 0},
+                  {'paths': (), 'changedFiles': -1}]
+        for fields in cases:
+            with self.subTest(fields):
+                self.respond(checks=[status()], **fields)
+                self.assert_every_agent_denies('Could not check PR 5: gh returned ')
+
+    def test_denies_when_gh_omits_a_pr_field(self):
+        for field in ('files', 'body', 'changedFiles'):
+            with self.subTest(field):
+                self.respond(checks=[status()], omit=field)
+                self.assert_every_agent_denies('Could not check PR 5: gh returned ')
 
     def test_antigravity_checks_the_pr_in_the_folder_the_command_runs_in(self):
         self.respond(checks=[status()])

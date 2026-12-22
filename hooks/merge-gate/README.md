@@ -19,6 +19,52 @@ the session's working directory and allows the merge when all of these hold:
   Skipped and neutral checks count as neither.
 - No human reviewer's latest approval, change request, or dismissal is a change
   request. Change requests from bot accounts do not block.
+- When the PR changes a UI file, its body has visual evidence or says why there
+  is none.
+
+A UI file is one whose name ends, in any case, in `.tsx`, `.jsx`, `.css`,
+`.scss`, `.sass`, `.less`, `.html`, `.svelte`, `.vue`, `.swift`, or `.kt`. Visual
+evidence is an image or video attached to GitHub, at one of these URLs:
+
+- `https://github.com/user-attachments/assets/<id>`
+- `https://user-images.githubusercontent.com/<path>`, where the path ends in
+  `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`, `.bmp`, `.mp4`, `.mov`, or
+  `.webm`
+
+The body must show it as a bare URL with only whitespace around it, an
+angle-bracket autolink (`<https://...>`), a Markdown image or link (with or
+without angle brackets around the URL), a reference image or link such as
+`![after][1]` whose definition names the URL, or the `src` of an `<img>` tag, a
+`<video>` tag, or a `<source>` tag inside a video. An attachment URL inside
+another URL, a link title, another HTML attribute, or a reference definition that
+nothing uses does not count. A PR that changes no visual output needs this line
+instead, with nothing else on it:
+
+```text
+Visual evidence: none (<reason>)
+```
+
+The reason needs at least three non-whitespace characters. A placeholder in angle
+brackets, such as the literal `<reason>`, does not count. The hook ignores
+evidence and exemption lines in code and HTML comments. It also skips a standalone
+`<pre>`, `<script>`, `<style>`, or `<textarea>` block through its closing tag.
+
+GitHub does not render Markdown in an HTML block, such as one that `<details>`
+starts, until a blank line ends the block. The hook reads only the media tags
+there. Put a blank line before a Markdown image:
+
+```md
+<details>
+<summary>After</summary>
+
+![after](https://github.com/user-attachments/assets/<id>)
+</details>
+```
+
+`gh pr view` lists only a PR's first 100 files. When the PR's `changedFiles` count
+is higher than the number of files listed and no listed file is a UI file, the hook
+cannot rule out a UI change. It then requires visual evidence or the exemption
+line, even if the PR changes no UI file.
 
 `--disable-auto`, `--help`, and `-h` pass without a check.
 
@@ -30,9 +76,9 @@ commit message that mentions `gh pr merge`. Its deny message asks for the lone
 form and says how to write or search for text that mentions a PR merge.
 
 Once the hook checks a merge, it fails closed. It denies the merge when `gh`
-fails or times out. If the event is malformed, or the script
-or `python3` is missing, the hook exits with code 1, and the harness reports the
-hook error and runs the command.
+fails, times out, or returns an unusable file list, file count, or PR body. If the
+event is malformed, or the script or `python3` is missing, the hook exits with
+code 1, and the harness reports the hook error and runs the command.
 
 Claude Code gets a denial as `hookSpecificOutput` JSON with
 `permissionDecision: "deny"`. Codex gets it as exit code 2 with the reason on
@@ -49,4 +95,5 @@ otherwise.
 The hook has no override. It misses merges in the GitHub web interface, in
 tools other than the shell tool, through `gh` or shell aliases, in scripts that run the merge
 themselves, in text built to hide the words, and pushes straight to the base
-branch. It checks that the head is verified, not that anyone reviewed it.
+branch. It checks that the head is verified, not that anyone reviewed it. It
+checks that visual evidence exists, not that it shows the change.
