@@ -50,11 +50,28 @@ class InstallerFixture(unittest.TestCase):
         helper.parent.mkdir()
         helper.write_text("#!/bin/sh\nexit 0\n")
         helper.chmod(0o755)
+        self.clean_bin = self.root / "clean-bin"
+        self.clean_bin.mkdir()
+        python_wrapper = self.clean_bin / "python3"
+        python_wrapper.write_text('#!/bin/sh\nexec {} "$@"\n'.format(shlex.quote(sys.executable)))
+        python_wrapper.chmod(0o755)
+        codex_stub = self.clean_bin / "codex"
+        codex_stub.write_text("#!/bin/sh\nexit 127\n")
+        codex_stub.chmod(0o755)
+        git_path = shutil.which("git")
+        if git_path and Path(git_path).parent not in (Path("/usr/bin"), Path("/bin")):
+            git_wrapper = self.clean_bin / "git"
+            git_wrapper.write_text('#!/bin/sh\nexec {} "$@"\n'.format(shlex.quote(git_path)))
+            git_wrapper.chmod(0o755)
+        self.clean_path = os.pathsep.join([str(self.clean_bin), "/usr/bin", "/bin"])
 
     def run_installer(self, *arguments, command="install", success=True, env=None, input=None):
+        effective_env = dict(os.environ if env is None else env)
+        if env is None or effective_env.get("PATH") == os.environ.get("PATH"):
+            effective_env["PATH"] = self.clean_path
         result = subprocess.run(
             [str(self.repo / (command + ".sh")), "--home", str(self.home), *arguments],
-            cwd=str(self.root), capture_output=True, text=True, env=env, input=input,
+            cwd=str(self.root), capture_output=True, text=True, env=effective_env, input=input,
         )
         if success:
             self.assertEqual(result.returncode, 0, result.stderr)

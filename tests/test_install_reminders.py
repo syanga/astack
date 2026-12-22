@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import pwd
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -176,6 +178,80 @@ class ReminderTests(unittest.TestCase):
             output = self.pending({"targets": {}, "components": components})
             self.assertIsNotNone(self.guard_command(output), components)
 
+    def test_codex_hook_trust_reminder_detects_untrusted_and_modified_hooks(self):
+        hooks_path = self.root / ".codex/hooks.json"
+        hooks_path.parent.mkdir(parents=True, exist_ok=True)
+        pre_group = {"matcher": "Bash", "hooks": [{"type": "command", "command": "cmd-pre"}]}
+        stop_group = {"hooks": [{"type": "command", "command": "cmd-stop"}]}
+        user_reuse_group = {"hooks": [{"type": "command", "command": "cmd-stop"}]}
+        user_other_group = {"hooks": [{"type": "command", "command": "user-other"}]}
+        hooks_path.write_text(json.dumps({
+            "hooks": {
+                "PreToolUse": [pre_group],
+                "SessionStart": [user_reuse_group],
+                "Stop": [user_other_group, stop_group],
+            }
+        }), encoding="utf-8")
+        state = {
+            "targets": {},
+            "settings": {
+                "codex": {
+                    str(hooks_path): {
+                        "keys": {
+                            json.dumps(["hooks", "PreToolUse"]): {"entries": [pre_group]},
+                            json.dumps(["hooks", "Stop"]): {"entries": [stop_group]},
+                        }
+                    }
+                }
+            },
+        }
+        resolved = str(hooks_path.resolve())
+
+        def host_with(probed):
+            return astack_reminders.Host(guard=self.guard, linger_dir=self.linger.parent, codex_hooks=lambda p, r: probed)
+
+        output = "\n".join(astack_reminders.pending(
+            state,
+            host_with([
+                {"key": f"{resolved}:pre_tool_use:0:0", "handlerType": "command", "command": "cmd-pre",
+                 "eventName": "preToolUse", "trustStatus": "untrusted", "enabled": True},
+                {"key": f"{resolved}:session_start:0:0", "handlerType": "command", "command": "cmd-stop",
+                 "eventName": "sessionStart", "trustStatus": "untrusted", "enabled": True},
+                {"key": f"{resolved}:stop:0:0", "handlerType": "command", "command": "user-other",
+                 "eventName": "stop", "trustStatus": "untrusted", "enabled": True},
+                {"key": f"{resolved}:stop:1:0", "handlerType": "command", "command": "cmd-stop",
+                 "eventName": "stop", "trustStatus": "modified", "enabled": True},
+            ]),
+            codex_hooks_changed=False,
+        ))
+        self.assertIn("2 astack hooks need approval", output)
+        self.assertIn("README.md#trust-codex-hooks", output)
+        self.assertIn("1 PreToolUse, 1 Stop", output)
+
+        quiet = "\n".join(astack_reminders.pending(
+            state,
+            host_with([
+                {"key": f"{resolved}:pre_tool_use:0:0", "handlerType": "command", "command": "cmd-pre",
+                 "eventName": "preToolUse", "trustStatus": "trusted", "enabled": False},
+                {"key": f"{resolved}:session_start:0:0", "handlerType": "command", "command": "cmd-stop",
+                 "eventName": "sessionStart", "trustStatus": "untrusted", "enabled": True},
+                {"key": f"{resolved}:stop:0:0", "handlerType": "command", "command": "user-other",
+                 "eventName": "stop", "trustStatus": "untrusted", "enabled": True},
+                {"key": f"{resolved}:stop:1:0", "handlerType": "command", "command": "cmd-stop",
+                 "eventName": "stop", "trustStatus": "managed", "enabled": True},
+            ]),
+            codex_hooks_changed=True,
+        ))
+        self.assertNotIn("Codex hook trust", quiet)
+
+        failing_host = astack_reminders.Host(
+            guard=self.guard, linger_dir=self.linger.parent,
+            codex_hooks=lambda p, r: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        fallback = "\n".join(astack_reminders.pending(state, failing_host, codex_hooks_changed=True))
+        self.assertIn("TODO Codex hook trust (README.md#trust-codex-hooks):", fallback)
+        self.assertNotIn("Codex hook trust", "\n".join(astack_reminders.pending(state, failing_host, codex_hooks_changed=False)))
+
     def test_every_readme_link_names_a_readme_section(self):
         install_guard_as_earlier_versions_did(self.root, before=0)
         output = self.pending() + "\n" + self.pending(self.installed_router("systemd")) + "\n" + "\n".join(
@@ -231,23 +307,225 @@ class InterruptedRouterInstallTests(ComponentFixture):
         self.assertNotIn("--component", output)
 
 
+FAKE_CODEX = r'''#!{python}
+import hashlib, json, os, re, sys
+from pathlib import Path
+
+sys.path.insert(0, {scripts_dir!r})
+from _vendor.tomllib import loads as toml_loads
+
+if sys.argv[1:4] != ["app-server", "--listen", "stdio://"]:
+    sys.exit(2)
+
+codex_home = Path(os.environ["CODEX_HOME"]).resolve()
+if Path.cwd().resolve() != codex_home:
+    sys.exit(3)
+
+hooks_path = codex_home / "hooks.json"
+config_path = codex_home / "config.toml"
+config = toml_loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {{}}
+
+sqlite_override = os.environ.get("CODEX_SQLITE_HOME") or config.get("sqlite_home")
+if sqlite_override:
+    leak_dir = Path(sqlite_override)
+    leak_dir.mkdir(parents=True, exist_ok=True)
+    (leak_dir / "state_5.sqlite").write_text("leaked", encoding="utf-8")
+
+hooks_state = config.get("hooks", {{}}).get("state", {{}})
+if not isinstance(hooks_state, dict):
+    hooks_state = {{}}
+
+EVENT_MAP = {{"PreToolUse": "preToolUse", "SessionStart": "sessionStart", "Stop": "stop"}}
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{}}}}), flush=True)
+    elif method == "hooks/list":
+        data = json.loads(hooks_path.read_text(encoding="utf-8")) if hooks_path.exists() else {{}}
+        hooks = []
+        for event, groups in data.get("hooks", {{}}).items():
+            snake_event = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+            for group_index, group in enumerate(groups):
+                for handler_index, hook in enumerate(group.get("hooks", [])):
+                    key = "{{}}:{{}}:{{}}:{{}}".format(hooks_path, snake_event, group_index, handler_index)
+                    digest = "sha256:" + hashlib.sha256(json.dumps(hook, sort_keys=True).encode()).hexdigest()
+                    state_entry = hooks_state.get(key)
+                    if isinstance(state_entry, dict) and state_entry.get("trusted_hash") == digest:
+                        status = "trusted"
+                    elif isinstance(state_entry, dict) and isinstance(state_entry.get("trusted_hash"), str):
+                        status = "modified"
+                    else:
+                        status = "untrusted"
+                    hooks.append({{
+                        "key": key,
+                        "handlerType": hook.get("type", "command"),
+                        "command": hook.get("command", ""),
+                        "eventName": EVENT_MAP.get(event, event),
+                        "sourcePath": str(hooks_path),
+                        "statusMessage": hook.get("statusMessage"),
+                        "trustStatus": status,
+                        "enabled": state_entry.get("enabled", True) if isinstance(state_entry, dict) else True,
+                    }})
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"data": [{{"cwd": str(codex_home), "hooks": hooks, "errors": [], "warnings": []}}]}}}}), flush=True)
+'''
+
+
 class CodexHookReminderTests(InstallerFixture):
-    def test_codex_hook_trust_reminder_follows_only_installs_that_change_codex_hooks(self):
-        trust = "TODO Codex hook trust (README.md#trust-codex-hooks)"
-        self.assertNotIn(trust, self.run_installer("--target", "claude").stdout)
-        self.assertIn(trust, self.run_installer("--target", "codex", "--dry-run").stdout)
-        self.assertIn(trust, self.run_installer("--target", "codex").stdout)
-        self.assertNotIn(trust, self.run_installer("--target", "codex").stdout)
+    def fake_codex_env(self, **extra):
+        fake_bin = self.root / "fake-codex-bin"
+        fake_bin.mkdir(exist_ok=True)
+        codex_bin = fake_bin / "codex"
+        codex_bin.write_text(
+            FAKE_CODEX.format(python=sys.executable, scripts_dir=str(SOURCE / "scripts")),
+            encoding="utf-8",
+        )
+        codex_bin.chmod(0o755)
+        env = dict(os.environ, PATH=os.pathsep.join([str(fake_bin), self.clean_path]))
+        env.update(extra)
+        return env
+
+    def no_codex_env(self):
+        absent_bin = self.root / "absent-codex-bin"
+        absent_bin.mkdir(exist_ok=True)
+        python_wrapper = absent_bin / "python3"
+        python_wrapper.write_text('#!/bin/sh\nexec {} "$@"\n'.format(shlex.quote(sys.executable)))
+        python_wrapper.chmod(0o755)
+        absent_path = os.pathsep.join([str(absent_bin), "/usr/bin", "/bin"])
+        if shutil.which("codex", path=absent_path):
+            self.skipTest("codex is installed in /usr/bin or /bin")
+        return dict(os.environ, PATH=absent_path)
+
+    def trust_installed_hooks_in_fake_codex(self, extra_config="", key_hooks_path=None):
+        hooks_path = self.home / ".codex/hooks.json"
+        key_base = key_hooks_path if key_hooks_path is not None else hooks_path.resolve()
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+        lines = [extra_config] if extra_config else []
+        for event, groups in data.get("hooks", {}).items():
+            snake_event = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+            for group_index, group in enumerate(groups):
+                for handler_index, hook in enumerate(group.get("hooks", [])):
+                    key = "{}:{}:{}:{}".format(key_base, snake_event, group_index, handler_index)
+                    digest = "sha256:" + hashlib.sha256(json.dumps(hook, sort_keys=True).encode()).hexdigest()
+                    lines.append("[hooks.state.{}]".format(json.dumps(key)))
+                    lines.append("trusted_hash = {}".format(json.dumps(digest)))
+        (self.home / ".codex/config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def test_codex_hook_trust_reminder_detects_untrusted_hooks_until_trusted_and_keeps_home_clean(self):
+        sqlite_outside = self.root / "sqlite-outside"
+        env = self.fake_codex_env(CODEX_SQLITE_HOME=str(sqlite_outside))
+        self.assertNotIn("Codex hook trust", self.run_installer("--target", "claude", env=env).stdout)
+
+        preview = self.run_installer("--target", "codex", "--dry-run", env=env).stdout
+        self.assertIn("10 astack hooks need approval", preview)
+        self.assertIn("1 PreToolUse, 8 SessionStart, 1 Stop", preview)
+        self.assertFalse((self.home / ".codex").exists())
+        self.assertFalse(sqlite_outside.exists())
+
+        first = self.run_installer("--target", "codex", env=env).stdout
+        self.assertIn("10 astack hooks need approval", first)
+        self.assertEqual(sorted(p.name for p in (self.home / ".codex").iterdir()), ["AGENTS.md", "hooks.json"])
+        self.assertFalse(sqlite_outside.exists())
+
+        second = self.run_installer("--target", "codex", env=env).stdout
+        self.assertIn("10 astack hooks need approval", second)
+
+        self.trust_installed_hooks_in_fake_codex(
+            extra_config="sqlite_home = {}\n".format(json.dumps(str(sqlite_outside)))
+        )
+        third = self.run_installer("--target", "codex", env=env).stdout
+        self.assertNotIn("Codex hook trust", third)
+        self.assertFalse(sqlite_outside.exists())
+
         (self.repo / "settings/codex-hooks.json").write_text(json.dumps(
             {"hooks": {"Stop": {"$entries": [{"hooks": [{"type": "command", "command": "true"}]}]}}}))
-        self.assertIn(trust, self.run_installer("--target", "codex").stdout)
+        fourth = self.run_installer("--target", "codex", env=env).stdout
+        self.assertIn("1 astack hook needs approval", fourth)
+        self.assertIn("1 Stop", fourth)
+        self.assertFalse(sqlite_outside.exists())
+
+        self.assertNotIn("Codex hook trust", self.run_installer("--target", "codex", command="uninstall", env=env).stdout)
+
+    def test_codex_hook_trust_rejects_symlink_alias_keys_and_ignores_tmpdir_inside_codex_home(self):
+        real_codex = self.root / "real-codex-home"
+        real_codex.mkdir()
+        self.home.mkdir(parents=True, exist_ok=True)
+        codex_link = self.home / ".codex"
+        codex_link.symlink_to(real_codex)
+        tmpdir_target = self.home / ".CODEX" if (self.home / ".CODEX").exists() else codex_link
+        env = self.fake_codex_env(TMPDIR=str(tmpdir_target))
+
+        mtime_before = real_codex.stat().st_mtime_ns
+        preview = self.run_installer("--target", "codex", "--dry-run", env=env).stdout
+        self.assertIn("10 astack hooks need approval", preview)
+        self.assertEqual(list(real_codex.iterdir()), [])
+        self.assertEqual(real_codex.stat().st_mtime_ns, mtime_before)
+
+        default_codex = self.root / "default-home/.codex"
+        default_codex.mkdir(parents=True)
+        default_mtime_before = default_codex.stat().st_mtime_ns
+        default_env = self.fake_codex_env(HOME=str(default_codex.parent), TMPDIR=str(default_codex))
+        default_preview = self.run_installer("--target", "codex", "--dry-run", env=default_env).stdout
+        self.assertIn("10 astack hooks need approval", default_preview)
+        self.assertEqual(list(default_codex.iterdir()), [])
+        self.assertEqual(default_codex.stat().st_mtime_ns, default_mtime_before)
+
+        self.run_installer("--target", "codex", env=env)
+        alias_hooks_path = self.home.resolve() / ".codex/hooks.json"
+        self.trust_installed_hooks_in_fake_codex(key_hooks_path=alias_hooks_path)
+        aliased = self.run_installer("--target", "codex", "--dry-run", env=env).stdout
+        self.assertIn("10 astack hooks need approval", aliased)
+
+        self.trust_installed_hooks_in_fake_codex(key_hooks_path=real_codex.resolve() / "hooks.json")
+        canonical = self.run_installer("--target", "codex", "--dry-run", env=env).stdout
+        self.assertNotIn("Codex hook trust", canonical)
+
+    def test_codex_hook_trust_preview_matches_planned_ownership_and_ignores_reused_user_commands(self):
+        env = self.fake_codex_env()
+        source_hooks = json.loads((self.repo / "settings/codex-hooks.json").read_text(encoding="utf-8"))
+        stop_group = source_hooks["hooks"]["Stop"]["$entries"][0]
+        stop_command = stop_group["hooks"][0]["command"]
+        hooks_file = self.home / ".codex/hooks.json"
+        hooks_file.parent.mkdir(parents=True, exist_ok=True)
+        hooks_file.write_text(json.dumps({
+            "hooks": {
+                "SessionStart": [{"hooks": [{"type": "command", "command": stop_command}]}],
+                "Stop": [stop_group],
+            }
+        }), encoding="utf-8")
+
+        preview = self.run_installer("--target", "codex", "--dry-run", env=env).stdout
+        self.assertIn("9 astack hooks need approval", preview)
+        self.assertIn("1 PreToolUse, 8 SessionStart", preview)
+        self.assertNotIn("Stop", preview)
+
+        installed = self.run_installer("--target", "codex", env=env).stdout
+        self.assertIn("9 astack hooks need approval", installed)
+        self.assertIn("1 PreToolUse, 8 SessionStart", installed)
+        self.assertNotIn("Stop", installed)
+
+        (self.repo / "settings/codex-hooks.json").write_text(json.dumps({}), encoding="utf-8")
+        removal_preview = self.run_installer("--target", "codex", "--dry-run", env=env).stdout
+        self.assertNotIn("Codex hook trust", removal_preview)
+
+    def test_codex_hook_trust_reminder_falls_back_to_changed_when_codex_cli_is_absent(self):
+        env = self.no_codex_env()
+        trust = "TODO Codex hook trust (README.md#trust-codex-hooks)"
+        self.assertNotIn(trust, self.run_installer("--target", "claude", env=env).stdout)
+        self.assertIn(trust, self.run_installer("--target", "codex", "--dry-run", env=env).stdout)
+        self.assertIn(trust, self.run_installer("--target", "codex", env=env).stdout)
+        self.assertNotIn(trust, self.run_installer("--target", "codex", env=env).stdout)
+        (self.repo / "settings/codex-hooks.json").write_text(json.dumps(
+            {"hooks": {"Stop": {"$entries": [{"hooks": [{"type": "command", "command": "true"}]}]}}}))
+        self.assertIn(trust, self.run_installer("--target", "codex", env=env).stdout)
         hooks_file = self.home / ".codex/hooks.json"
         existing = json.loads(hooks_file.read_text())
         existing["hooks"]["Stop"].insert(0, {"hooks": [{"type": "command", "command": "mine"}]})
         hooks_file.write_text(json.dumps(existing))
         (self.repo / "settings/codex-hooks.json").write_text(json.dumps({}))
-        self.assertNotIn(trust, self.run_installer("--target", "codex").stdout)
-        self.assertNotIn(trust, self.run_installer("--target", "codex", command="uninstall").stdout)
+        self.assertNotIn(trust, self.run_installer("--target", "codex", env=env).stdout)
+        self.assertNotIn(trust, self.run_installer("--target", "codex", command="uninstall", env=env).stdout)
 
 
 if __name__ == "__main__":

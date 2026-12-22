@@ -307,11 +307,20 @@ def deploy(args, harnesses, selected, home, use_env, state_root, state_path, sta
     if astack_jobgate.NAME in selected:
         astack_jobgate.update_shell_and_library(args.command, state, home, use_env, jobgate_lib, args.dry_run,
                                                 lambda: files.save_manifest(state_path, state))
-    codex_hooks_changed = any(
-        change.target == "codex" and change.path.name == "hooks.json" and change.rendered is not None
-        and change.owned_keys
-        and change.rendered.encode() != (change.path.read_bytes() if change.path.exists() else b"")
-        for change in settings)
+    codex_hooks_change = next(
+        (change for change in settings if change.target == "codex" and change.path.name == "hooks.json"),
+        None,
+    )
+    codex_hooks_changed = bool(
+        codex_hooks_change and codex_hooks_change.rendered is not None and codex_hooks_change.owned_keys
+        and codex_hooks_change.rendered.encode() != (
+            codex_hooks_change.path.read_bytes() if codex_hooks_change.path.exists() else b""
+        )
+    )
+    codex_hooks_preview = None
+    if args.command == "install" and args.dry_run and codex_hooks_change is not None:
+        planned_keys = dict(codex_hooks_change._record["keys"]) if codex_hooks_change._record else {}
+        codex_hooks_preview = (codex_hooks_change.path, codex_hooks_change.rendered, planned_keys)
     for change in settings:
         change.apply(state, state_path, backup_root, dry_run=args.dry_run)
     for target in agents:
@@ -331,7 +340,11 @@ def deploy(args, harnesses, selected, home, use_env, state_root, state_path, sta
     print("{} complete for {}.".format("Preview" if args.dry_run else args.command.capitalize(),
                                        ", ".join(selected + (args.component or []))))
     if args.command == "install":
-        for line in astack_reminders.pending(state, codex_hooks_changed=codex_hooks_changed):
+        for line in astack_reminders.pending(
+            state,
+            codex_hooks_changed=codex_hooks_changed,
+            codex_hooks_preview=codex_hooks_preview,
+        ):
             print(line)
 
 
