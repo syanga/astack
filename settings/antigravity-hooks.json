@@ -1,0 +1,25 @@
+{
+  "astack-merge-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.gemini/config/hooks/merge-gate/hook.py\" --antigravity",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  },
+  "astack-long-run-guard": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 \"$HOME/.gemini/config/hooks/long-run-guard/hook.py\" --antigravity",
+        "timeout": 10
+      }
+    ]
+  }
+}

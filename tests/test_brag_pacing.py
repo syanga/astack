@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/brag-slim/scripts/check_pacing.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "components/marketing/skills/brag-slim/scripts/check_pacing.py"
 LINES = [{"at": 0, "text": "Your build:"}, {"at": 0.33, "text": "two clicks,"}, {"at": 0.67, "text": "zero config."}]
 
 

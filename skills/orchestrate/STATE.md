@@ -10,15 +10,20 @@ Use the plan's directory, `<project repo>/.scratch/<program>/` by default, resol
 
 Create `<store>/` and `<store>/reports/`, plus `<store>/briefs/` when workers need saved briefs. Create `overview.md` with the owner's session identity, repository, plan path, execution authorization, merge authorization, and done predicate. Create `preferences.md` for numbered standing orders, `gates.md` for human decisions, and `followups.md` for out-of-scope findings. Open `<store>/decisions.tsv` through [show-me-your-work](../show-me-your-work/SKILL.md).
 
-Register the run and seed each planned unit in `run-state.json` through `../long-run-guard/scripts/run_state.py`. If an outer workflow (such as [full-send](../full-send/SKILL.md)) already initialized `<store>/run-state.json`, update that run with `run_state.py update --store "<store>" --unit ...` instead of calling `init`, keeping the outer mode and merge authorization, and let that outer workflow call `finish`.
+Register the run and seed each planned unit in `run-state.json` through `<installed hooks directory>/long-run-guard/run_state.py`. `<installed hooks directory>` is `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks` in Claude Code, `$HOME/.agents/hooks` in Codex, and `$HOME/.gemini/config/hooks` in Antigravity. If an outer workflow (such as [full-send](../full-send/SKILL.md)) already initialized `<store>/run-state.json`, update that run with `run_state.py update --store "<store>" --unit ...` instead of calling `init`, keeping the outer mode and merge authorization, and let that outer workflow call `finish`.
 
 ```bash
-python3 "<long-run-guard dir>/scripts/run_state.py" init \
+python3 "<installed hooks directory>/long-run-guard/run_state.py" init \
   --store "<store>" --mode orchestrate --predicate "<done predicate>" \
   --merge-authorized --unit U1=pending --unit U2=pending
 ```
 
-Pass `--no-merge-authorized` when merging is not authorized. When no session ID is in the environment, post the absolute path of `<store>/run-state.json` in the thread so [long-run-guard](../long-run-guard/SKILL.md) finds the run.
+Pass `--no-merge-authorized` when merging is not authorized.
+
+`init` registers the run under the session ID in the environment, and the long-run-guard hook finds the run through that registration. When `init` prints that no session ID is available:
+
+- In Claude Code and Codex, post the absolute path of `<store>/run-state.json` in the thread. The hook then finds the run in the transcript.
+- In Antigravity, the hook cannot parse the transcript. Register the run with `run_state.py update --store "<store>" --session-id <conversation ID>`. If you cannot get the conversation ID, tell the user that the hook will not keep this run going.
 
 Unit states in `run-state.json` are `pending`, `running`, `blocked`, `needs-verify`, `merge-ready`, `done`, `failed`, `abandoned`, and `zombie-reconciled`. Use `done` only when acceptance criteria, required reviews, and the authorized delivery step are complete. A PR awaiting merge stays `merge-ready`. Record abandonment and its remaining gap in `overview.md`.
 

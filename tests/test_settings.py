@@ -87,6 +87,17 @@ class SettingsTests(InstallerFixture):
                          {"description": "mine", "hooks": {"PreToolUse": [MINE], "Stop": [MINE]}})
         self.assertNotIn("codex", self.manifest()["settings"])
 
+    def test_antigravity_hooks_join_user_hooks_and_uninstall_restores_the_file(self):
+        path = self.home / ".gemini/config/hooks.json"
+        path.parent.mkdir(parents=True)
+        original = '{"lint": {"Stop": [{"command": "./lint.sh"}]}}\n'
+        path.write_text(original)
+        self.run_installer("--target", "antigravity")
+        astack = json.loads((self.repo / "settings/antigravity-hooks.json").read_text())
+        self.assertEqual(json.loads(path.read_text()), dict(json.loads(original), **astack))
+        self.run_installer("--target", "antigravity", command="uninstall")
+        self.assertEqual(path.read_text(), original)
+
     def test_a_settings_file_added_to_an_installed_harness_installs_without_uninstalling(self):
         registry = self.repo / "harnesses.json"
         current = registry.read_text()

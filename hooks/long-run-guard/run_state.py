@@ -16,7 +16,7 @@ import tempfile
 STATE_FILE = 'run-state.json'
 MODES = ('full-send', 'orchestrate', 'hillclimb', 'hillclimb-council')
 STATUSES = ('active', 'waiting_gate', 'paused', 'done')
-SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID')
+SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID')
 SAFE_ID = re.compile(r'[A-Za-z0-9._-]{1,128}')
 
 
@@ -250,8 +250,9 @@ def main(argv: list[str] | None = None) -> int:
         register(path, session_id)
     print('Run state: {} ({}, {})'.format(path, state['mode'], state['status']))
     if not session_id and state['status'] != 'done':
-        print('No session id is available. Post the run state path above in the thread so long-run-guard '
-              'finds it.')
+        print('No session id is available. In Claude Code and Codex, post the run state path above in the thread so '
+              'long-run-guard finds it. In Antigravity, long-run-guard finds only registered runs, so run update with '
+              '--store and --session-id <conversation ID>.')
     return 0
 
 

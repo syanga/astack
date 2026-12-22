@@ -1,13 +1,8 @@
----
-name: claude-background-jobs
-description: Claude Code background-job hook docs. Use only when asked how claude-background-jobs works or why it denied a Bash call. Use run-job to run jobs.
----
-
 # Deny unbounded Claude Code background jobs
 
-`scripts/hook.py` is a Claude Code `PreToolUse` hook for the Bash tool. It denies
+`hook.py` is a Claude Code `PreToolUse` hook for the Bash tool. It denies
 a `run_in_background` call unless the command runs the helper from the
-[`run-job`](../run-job/SKILL.md) skill, written literally:
+`run-job` skill, written literally:
 
 ```sh
 python3 /absolute/path/to/run-job/scripts/run_job.py ARG ...
@@ -23,11 +18,8 @@ Put shell syntax and `cd` inside `sh -c '...'`, and set variables with
 `env VAR=value`. The deny message gives the command forms for a finite job and a
 long-lived process, with the helper's absolute path.
 
-The hook also denies a `--timeout SECONDS` job whose Bash tool `timeout` is below
-`(SECONDS + 30) * 1000`. The tool's default is 1800000 ms, so the hook denies
-`--timeout 1800` with no tool `timeout`. The longest deadline is `--timeout 7170`,
-because the tool allows at most 7200000 ms. The hook allows arguments the helper
-rejects, because the helper then exits with code 2 and starts nothing.
+The hook allows arguments the helper rejects, because the helper then exits with
+code 2 and starts nothing.
 
 The hook checks only the tool call. Shell functions and aliases in the user's
 shell setup, including zsh global aliases that expand inside arguments, can still

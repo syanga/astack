@@ -12,7 +12,7 @@ import time
 from typing import Literal, NamedTuple
 
 
-SHIP_PR = Path(os.path.abspath(__file__)).parents[2] / 'ship-pr'
+SHIP_PR = Path(os.path.abspath(__file__)).parents[2] / 'skills' / 'ship-pr'
 MENTION = re.compile(r'(?<![\w.-])pr\b(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+merge\b|pulls/[^\s/]*/merge\b|'
                      r'mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest')
 SHELL_INERT = re.compile(r'[A-Za-z0-9 \t._:/=@+,%-]+')
@@ -158,8 +158,20 @@ def decide(event: dict) -> str | None:
     return refusal(request, event.get('cwd') or os.getcwd())
 
 
+def from_antigravity(event: dict) -> dict:
+    call = event['toolCall']
+    if call['name'] != 'run_command':
+        return {'tool_name': call['name']}
+    cwd = os.path.join(event.get('cwd') or '', call['args'].get('Cwd') or '')
+    return {'tool_name': 'Bash', 'tool_input': {'command': call['args']['CommandLine']}, 'cwd': cwd}
+
+
 def main():
     event = json.load(sys.stdin)
+    if '--antigravity' in sys.argv[1:]:
+        reason = decide(from_antigravity(event))
+        json.dump({} if reason is None else {'decision': 'deny', 'reason': reason}, sys.stdout)
+        return
     reason = decide(event)
     if reason is None:
         return

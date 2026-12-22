@@ -7,7 +7,7 @@ description: Multi-PR program execution. Use when executing a multi-phase plan o
 
 **You own the verdicts and the program, never the edits. One owner carries each PR, and independent verification proves what lands.** Use this skill to execute a multi-phase plan or coordinate several PRs across sessions. If one agent fits inside the budget, skip this skill and use [implement](../implement/SKILL.md). Use [multi-phase-plan](../multi-phase-plan/SKILL.md) first when the PR sequence needs a plan.
 
-Read [STATE.md](STATE.md) before creating or updating the store. Keep shared files flat under `.scratch/<program>/` and track active runs and units with `../long-run-guard/scripts/run_state.py`.
+Read [STATE.md](STATE.md) before creating or updating the store. Keep shared files flat under `.scratch/<program>/` and track active runs and units with `<installed hooks directory>/long-run-guard/run_state.py`.
 
 ## Roles and workers
 
@@ -24,7 +24,7 @@ Read [STATE.md](STATE.md) before creating or updating the store. Keep shared fil
 
 Keep shared files in `.scratch/<program>/` outside worker worktrees per [STATE.md](STATE.md):
 
-- `run-state.json` tracks mode, status, done predicate, and unit states via `run_state.py` so [long-run-guard](../long-run-guard/SKILL.md) keeps the session moving.
+- `run-state.json` tracks mode, status, done predicate, and unit states via `run_state.py` so the long-run-guard hook keeps the session moving.
 - `preferences.md` holds numbered standing orders (model policy, stack ownership, verification, scope, pause and resume orders). Append repeated instructions here first per [Encode Lessons in Structure](../principles/encode-lessons-in-structure.md).
 - `overview.md` holds program metadata and appended `## Handoff <date/time>` entries.
 - `gates.md` records parked human decisions and resolutions.

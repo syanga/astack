@@ -16,7 +16,7 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 import zlib
 
-SKILL = Path(__file__).resolve().parents[1] / "skills/static-ads"
+SKILL = Path(__file__).resolve().parents[1] / "components/marketing/skills/static-ads"
 SCRIPT = SKILL / "scripts/generate.py"
 RENDER_SCRIPT = SKILL / "scripts/render.py"
 CHROME = next(filter(None, map(shutil.which, ["google-chrome", "google-chrome-stable", "chromium",

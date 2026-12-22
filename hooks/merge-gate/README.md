@@ -1,12 +1,7 @@
----
-name: claude-merge-gate
-description: Claude Code merge-gate hook docs. Use only when asked how claude-merge-gate works or why it denied a merge. Use ship-pr to merge PRs.
----
-
 # Deny merges of unverified heads
 
-`scripts/hook.py` is a `PreToolUse` hook for the Bash tool. It allows a pull
-request merge only as a lone command:
+`hook.py` is a `PreToolUse` hook for shell commands in Claude Code, Codex, and
+Antigravity. It allows a pull request merge only as a lone command:
 
 ```sh
 gh pr merge [<number> | <url> | <branch>] [--repo <owner>/<repo>] --match-head-commit <sha> [flags]
@@ -19,7 +14,7 @@ the session's working directory and allows the merge when all of these hold:
 
 - `--match-head-commit` names the PR's head commit.
 - At least one check run or commit status on that commit passed, such as CI or
-  an `astack/tests/<suite>` status from [`pr.py post-tests`](../open-pr/test-results.md).
+  an `astack/tests/<suite>` status from the ship-pr skill's `pr.py post-tests`.
 - No check run or commit status on that commit failed or is still pending.
   Skipped and neutral checks count as neither.
 - No human reviewer's latest approval, change request, or dismissal is a change
@@ -27,7 +22,7 @@ the session's working directory and allows the merge when all of these hold:
 
 `--disable-auto`, `--help`, and `-h` pass without a check.
 
-The hook denies every other Bash command that mentions a PR merge: `pr merge`
+The hook denies every other shell command that mentions a PR merge: `pr merge`
 (also with flags between the words), a `pulls/.../merge` endpoint,
 `mergePullRequest`, `enablePullRequestAutoMerge`, or `enqueuePullRequest`. That
 includes chains, pipes, redirects, `sh -c`, heredocs, and quoted text such as a
@@ -46,7 +41,12 @@ the event carries Codex's `turn_id` field. It reads the command from
 `tool_input.command`, as a string or as an argument list such as
 `["bash", "-lc", "<script>"]`.
 
+With `--antigravity`, the hook reads Antigravity's `toolCall` event. It checks
+`run_command` calls, and runs `gh` in the call's `Cwd` or else in the event's
+`cwd`. It prints `{"decision": "deny", "reason": "..."}` for a denial and `{}`
+otherwise.
+
 The hook has no override. It misses merges in the GitHub web interface, in
-non-Bash tools, through `gh` or shell aliases, in scripts that run the merge
+tools other than the shell tool, through `gh` or shell aliases, in scripts that run the merge
 themselves, in text built to hide the words, and pushes straight to the base
 branch. It checks that the head is verified, not that anyone reviewed it.

@@ -14,13 +14,14 @@ from test_run_job import SYSTEM_PYTHON, system_python_before_3_10
 
 REPO = Path(__file__).resolve().parents[1]
 ENTRIES = json.loads((REPO / 'settings/claude.json').read_text())['hooks']['PreToolUse']['$entries']
-LAUNCHER = next(hook['command'] for entry in ENTRIES for hook in entry['hooks'] if 'claude-merge-gate' in hook['command'])
+LAUNCHER = next(hook['command'] for entry in ENTRIES for hook in entry['hooks'] if 'merge-gate' in hook['command'])
 HEAD = 'a' * 40
 OLD = 'b' * 40
 URL = 'https://github.com/o/r/pull/5'
 VIEW_FIELDS = ['--json', 'url,headRefOid,statusCheckRollup']
 REVIEWS_CALL = ['api', '--hostname', 'github.com', '--paginate', 'repos/o/r/pulls/5/reviews',
                 '--jq', '.[] | {login: .user.login, type: .user.type, state: .state}']
+ANTIGRAVITY_ENTRY, = json.loads((REPO / 'settings/antigravity-hooks.json').read_text())['astack-merge-gate']['PreToolUse']
 CODEX_LAUNCHER = LAUNCHER.replace('hook.py"', 'hook.py" --codex').replace(' || exit 1', '')
 
 
@@ -50,6 +51,11 @@ def bash(command, cwd='/tmp'):
             'tool_input': {'command': command, 'description': 'merge'}}
 
 
+def antigravity(line, cwd='/tmp', tool='run_command', **args):
+    return {'toolCall': {'id': 't1', 'name': tool, 'args': dict(args, CommandLine=line)}, 'stepIdx': 1,
+            'conversationId': 'c1', 'hookEventName': 'PreToolUse', 'cwd': cwd}
+
+
 def run(name='tests', status='COMPLETED', conclusion='SUCCESS'):
     return {'__typename': 'CheckRun', 'name': name, 'status': status, 'conclusion': conclusion}
 
@@ -68,7 +74,7 @@ class MergeGateTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.home = self.root / 'home'
-        shutil.copytree(REPO / 'skills/claude-merge-gate', self.home / '.claude/skills/claude-merge-gate',
+        shutil.copytree(REPO / 'hooks/merge-gate', self.home / '.claude/hooks/merge-gate',
                         ignore=shutil.ignore_patterns('__pycache__'))
         self.bin = self.root / 'bin'
         self.bin.mkdir()
@@ -180,7 +186,7 @@ class MergeGateTests(unittest.TestCase):
         self.assertEqual(self.run_hook(merge)[:2], ('deny', 'Could not check PR 5: HTTP 502'))
 
     def test_denies_when_gh_hangs(self):
-        hook = load('merge_gate_hook', REPO / 'skills/claude-merge-gate/scripts/hook.py')
+        hook = load('merge_gate_hook', REPO / 'hooks/merge-gate/hook.py')
         self.respond(checks=[status()], sleep=5)
         with patch.dict(os.environ, {'PATH': self.env['PATH'], 'FAKE_GH_DIR': str(self.state)}), \
                 patch.object(hook, 'GH_TIMEOUT_SECONDS', 0.5):
@@ -203,10 +209,47 @@ class MergeGateTests(unittest.TestCase):
                 self.assertEqual((completed.returncode, completed.stdout), (2, ''))
                 self.assertIn('gh pr merge <number> [--repo <owner>/<repo>] --match-head-commit <sha>', completed.stderr)
 
+    def run_antigravity(self, event):
+        shutil.copytree(REPO / 'hooks/merge-gate', self.home / '.gemini/config/hooks/merge-gate', dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        (self.state / 'calls.jsonl').unlink(missing_ok=True)
+        completed = subprocess.run(['sh', '-c', ANTIGRAVITY_ENTRY['hooks'][0]['command']], input=json.dumps(event),
+                                   capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual((completed.returncode, completed.stderr), (0, ''))
+        return json.loads(completed.stdout), self.calls()
+
+    def test_antigravity_gets_a_deny_decision_or_an_empty_object(self):
+        self.assertEqual(ANTIGRAVITY_ENTRY['matcher'], 'run_command')
+        merge = 'gh pr merge 5 --match-head-commit {}'
+        self.respond(checks=[status()])
+        for event in (antigravity('git status'), antigravity(merge.format(HEAD)),
+                      antigravity('gh pr merge 5', tool='write_to_file'),
+                      {'toolCall': {'name': 'view_file', 'args': {'AbsolutePath': '/tmp/x'}}}):
+            with self.subTest(event):
+                self.assertEqual(self.run_antigravity(event)[0], {})
+        for command, reason in (('gh pr merge 5 && true', 'Run the merge alone'), (merge.format(OLD), HEAD)):
+            with self.subTest(command):
+                output, _ = self.run_antigravity(antigravity(command))
+                self.assertEqual((set(output), output['decision']), ({'decision', 'reason'}, 'deny'))
+                self.assertIn(reason, output['reason'])
+
+    def test_antigravity_checks_the_pr_in_the_folder_the_command_runs_in(self):
+        self.respond(checks=[status()])
+        work = self.root / 'work'
+        nested = work / 'nested'
+        nested.mkdir(parents=True)
+        merge = 'gh pr merge 5 --match-head-commit {}'.format(HEAD)
+        for args, folder in (({}, work), ({'Cwd': str(nested)}, nested), ({'Cwd': 'nested'}, nested)):
+            with self.subTest(args):
+                output, calls = self.run_antigravity(antigravity(merge, cwd=str(work), **args))
+                self.assertEqual((output, {os.path.realpath(call['cwd']) for call in calls}),
+                                 ({}, {os.path.realpath(folder)}))
+
     def test_hook_timeout_outlasts_the_gh_check(self):
-        hook = load('merge_gate_hook', REPO / 'skills/claude-merge-gate/scripts/hook.py')
-        timeout = next(entry['hooks'][0]['timeout'] for entry in ENTRIES if 'claude-merge-gate' in entry['hooks'][0]['command'])
+        hook = load('merge_gate_hook', REPO / 'hooks/merge-gate/hook.py')
+        timeout = next(entry['hooks'][0]['timeout'] for entry in ENTRIES if 'merge-gate' in entry['hooks'][0]['command'])
         self.assertGreater(timeout, hook.GH_TIMEOUT_SECONDS)
+        self.assertGreater(ANTIGRAVITY_ENTRY['hooks'][0]['timeout'], hook.GH_TIMEOUT_SECONDS)
 
     def test_denies_any_other_command_that_mentions_a_pr_merge(self):
         commands = [

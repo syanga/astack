@@ -281,8 +281,21 @@ def block_reason(event: dict) -> str | None:
     return block_message(store, unfinished, gates) if unfinished else None
 
 
+def from_antigravity(event: dict) -> dict:
+    """Protojson leaves out false fields, so a missing fullyIdle means that background work remains."""
+    ended_by_model = (event.get('terminationReason') or 'NO_TOOL_CALL') == 'NO_TOOL_CALL'
+    return {'session_id': event.get('conversationId'), 'transcript_path': event.get('transcriptPath'),
+            'stop_hook_active': event.get('continuationActive') or not ended_by_model,
+            'background_tasks': not event.get('fullyIdle')}
+
+
 def main():
-    text = block_reason(json.load(sys.stdin))
+    event = json.load(sys.stdin)
+    if '--antigravity' in sys.argv[1:]:
+        text = block_reason(from_antigravity(event))
+        json.dump({} if text is None else {'decision': 'continue', 'reason': text}, sys.stdout)
+        return
+    text = block_reason(event)
     if text is not None:
         json.dump({'decision': 'block', 'reason': text}, sys.stdout)
 

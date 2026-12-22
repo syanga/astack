@@ -1,5 +1,6 @@
 """Check the repository's own skills against the installer's rules and against each other, without installing."""
 
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -7,13 +8,22 @@ import sys
 import unittest
 
 SOURCE = Path(__file__).resolve().parent.parent
+SKILL_ROOTS = (SOURCE / "skills", SOURCE / "components/marketing/skills")
 
 
 class RepositorySkillsTests(unittest.TestCase):
+    def test_harnesses_name_only_skills_and_hooks_that_exist(self):
+        for agent, harness in json.loads((SOURCE / "harnesses.json").read_text(encoding="utf-8")).items():
+            for name in harness["skills"]["exclude"]:
+                self.assertTrue((SOURCE / "skills" / name / "SKILL.md").is_file(), (agent, name))
+            for name in harness["hooks"]["include"]:
+                self.assertTrue((SOURCE / "hooks" / name / "hook.py").is_file(), (agent, name))
+
     def test_every_skill_passes_install_checks(self):
         result = subprocess.run(
             [sys.executable, "-B", "-c",
-             "import sys; sys.path.insert(0, sys.argv[1]); import manage; manage.skill_files()",
+             "import sys; sys.path.insert(0, sys.argv[1]); import manage; "
+             "manage.skill_files(); manage.skill_files(manage.MARKETING_SKILLS)",
              str(SOURCE / "scripts")],
             capture_output=True, text=True,
         )
@@ -23,7 +33,8 @@ class RepositorySkillsTests(unittest.TestCase):
         # Claude Code replaces $0, $1, and so on in SKILL.md with the slash command's arguments.
         found = [
             "{}:{}: {}".format(path.relative_to(SOURCE), number, line.strip())
-            for path in sorted((SOURCE / "skills").glob("*/SKILL.md"))
+            for root in SKILL_ROOTS
+            for path in sorted(root.glob("*/SKILL.md"))
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
             if re.search(r"\$\d", line)
         ]
@@ -31,7 +42,7 @@ class RepositorySkillsTests(unittest.TestCase):
 
     def test_no_skill_disables_model_invocation(self):
         disabled = []
-        for root in (SOURCE / "skills", SOURCE / ".agents/skills"):
+        for root in (*SKILL_ROOTS, SOURCE / ".agents/skills"):
             if not root.exists():
                 continue
             for path in sorted(root.glob("*/SKILL.md")):

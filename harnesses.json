@@ -1,7 +1,8 @@
 {
   "claude": {
     "instructions": {"default": ".claude", "env": "CLAUDE_CONFIG_DIR", "suffix": "CLAUDE.md"},
-    "skills": {"default": ".claude", "env": "CLAUDE_CONFIG_DIR", "suffix": "skills"},
+    "skills": {"default": ".claude", "env": "CLAUDE_CONFIG_DIR", "suffix": "skills", "exclude": ["codex-background-jobs"]},
+    "hooks": {"default": ".claude", "env": "CLAUDE_CONFIG_DIR", "suffix": "hooks", "include": ["claude-background-jobs", "long-run-guard", "merge-gate"]},
     "settings": [
       {"default": ".claude", "env": "CLAUDE_CONFIG_DIR", "suffix": "settings.json", "format": "json", "source": "claude.json"}
     ],
@@ -9,7 +10,8 @@
   },
   "codex": {
     "instructions": {"default": ".codex", "env": "CODEX_HOME", "suffix": "AGENTS.md"},
-    "skills": {"default": ".agents", "suffix": "skills"},
+    "skills": {"default": ".agents", "suffix": "skills", "exclude": ["claude-router"]},
+    "hooks": {"default": ".agents", "suffix": "hooks", "include": ["long-run-guard", "merge-gate", "restore-skills"]},
     "settings": [
       {"default": ".codex", "env": "CODEX_HOME", "suffix": "config.toml", "format": "toml", "source": "codex.json"},
       {"default": ".codex", "env": "CODEX_HOME", "suffix": "hooks.json", "format": "json", "source": "codex-hooks.json"}
@@ -18,7 +20,11 @@
   },
   "antigravity": {
     "instructions": {"default": ".gemini/config", "suffix": "GEMINI.md"},
-    "skills": {"default": ".gemini/config", "suffix": "skills"},
+    "skills": {"default": ".gemini/config", "suffix": "skills", "exclude": ["claude-router", "codex-background-jobs", "run-job"]},
+    "hooks": {"default": ".gemini/config", "suffix": "hooks", "include": ["long-run-guard", "merge-gate"]},
+    "settings": [
+      {"default": ".gemini/config", "suffix": "hooks.json", "format": "json", "source": "antigravity-hooks.json"}
+    ],
     "overlay": "ANTIGRAVITY.md"
   }
 }

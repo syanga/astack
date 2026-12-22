@@ -14,7 +14,7 @@ Because every skill stays in the catalog, write each `description` as a sharp co
 
 - **Separate overlapping siblings.** When two skills cover adjacent tasks, state the boundary where tasks overlap (for example, `tdd` sends bugs to `bug-fix` and specs or ticket sets to `implement`, while `implement` sends small feature changes to `tdd`; `review-pr` sends scored multi-model feedback to `council`, while `council` sends standard reviews back to `review-pr`; `perf-issue` sends sustained multi-iteration work to `hillclimb`, while `hillclimb` sends one-off speedups back to `perf-issue`).
 - **Scope heavy, side-effecting, or interview workflows clearly.** For skills that start external writes, multi-model fan-out, paid API calls, or autonomous loops, name the specific task or user request in the trigger clause so routine prompts do not fire them. A skill whose procedure is an interview, waiting for the user's answers each round, triggers only when the user asks for it, because a headless run or a delegated worker cannot answer.
-- **Scope hook-reference skills narrowly.** A skill that documents a harness hook stays model-invoked with a trigger limited to questions about how that hook works or why it blocked an action, and points task requests to the workflow skill.
+- **Keep hook reference out of the catalog.** Document a harness hook in a README beside its script. A workflow skill that depends on the hook links to that README.
 
 Skills install as sibling directories under one `skills/` folder in every harness, so any skill can also read another's supporting files by relative path, for example `../orchestrate/STATE.md`.
 

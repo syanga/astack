@@ -2,7 +2,7 @@
 
 Follow [hillclimb](SKILL.md) with a blind council vote as its metric. The sections below replace the hillclimb steps they name. Use `python3 "<this skill's directory>/scripts/ballot.py"` for ballots, quote checks, keep and trim decisions, baseline-scale re-anchoring, and score tables.
 
-Run-state ownership replaces hillclimb's `init`, `--next-iteration`, and `finish` calls. Unless an outer workflow (such as [full-send](../full-send/SKILL.md)) already initialized `<store>/run-state.json`, call `../long-run-guard/scripts/run_state.py init --store "<store>" --mode hillclimb-council --predicate "<target>" --budget <N>` (defaults: target `9.0`, budget `10`) and call `finish` at stop. Mark every started judge and implementer `--unit <id>=running`, immediately mark every finished or canceled worker (including canceled confirm judges) `--unit <id>=done` or `abandoned`, call `update --next-iteration` once per completed round, and set `--status waiting_gate` or `paused` when waiting on the user.
+Run-state ownership replaces hillclimb's `init`, `--next-iteration`, and `finish` calls. Unless an outer workflow (such as [full-send](../full-send/SKILL.md)) already initialized `<store>/run-state.json`, call `<installed hooks directory>/long-run-guard/run_state.py init --store "<store>" --mode hillclimb-council --predicate "<target>" --budget <N>` (defaults: target `9.0`, budget `10`) and call `finish` at stop. Mark every started judge and implementer `--unit <id>=running`, immediately mark every finished or canceled worker (including canceled confirm judges) `--unit <id>=done` or `abandoned`, call `update --next-iteration` once per completed round, and set `--status waiting_gate` or `paused` when waiting on the user.
 
 ## Set up the vote
 
