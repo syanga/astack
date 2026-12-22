@@ -164,7 +164,7 @@ class InstallerLifecycleTests(InstallerFixture):
         self.assertTrue((self.home / ".claude/skills").is_symlink())
         self.assertEqual([path for path in shared.rglob("*") if path.is_file()], [cache / "mine.cpython-39.pyc"])
 
-    def test_removal_never_follows_a_link_to_bytecode_outside_the_skills_folder(self):
+    def test_removal_never_follows_a_link_out_of_the_skills_folder(self):
         for linked in ("__pycache__", "scripts"):
             with self.subTest(linked=linked):
                 self.home = self.root / ("home " + linked)
@@ -185,9 +185,103 @@ class InstallerLifecycleTests(InstallerFixture):
                 regular = self.home / ".agents/skills/brag-slim/scripts/__pycache__/check_pacing.cpython-39.opt-1.pyc"
                 regular.parent.mkdir()
                 regular.write_bytes(b"stale")
+                kept = {path: path.read_bytes() for path in outside.rglob("*") if path.is_file()}
                 self.run_installer("--component", "marketing", command="uninstall")
-                self.assertEqual(compiled.read_bytes(), b"mine")
+                self.assertEqual({path: path.read_bytes() for path in outside.rglob("*") if path.is_file()}, kept)
                 self.assertFalse((self.home / ".agents").exists())
+
+    def test_uninstall_under_another_config_never_follows_a_link_out_of_the_recorded_folder(self):
+        module = self.manager()
+        source = self.repo / "components/marketing/skills/brag-slim"
+        bytecode = Path("scripts/__pycache__/check_pacing.cpython-39.pyc")
+        for linked in (".", "scripts"):
+            for contents in ("bytecode only", "same source", "edited source"):
+                with self.subTest(linked=linked, contents=contents):
+                    case = self.root / "{} {}".format(linked, contents)
+                    self.home, original, outside = case / "home", case / "original", case / "outside"
+                    skill = original / "skills/brag-slim"
+                    skill.mkdir(parents=True)
+                    env = {"CLAUDE_CONFIG_DIR": str(original)}
+                    self.run_with_config(module, env, "install", "--component", "marketing")
+                    self.assertTrue((skill / "scripts/check_pacing.py").exists())
+                    if contents != "bytecode only":
+                        shutil.copytree(source, outside)
+                    if contents == "edited source":
+                        (outside / "scripts/check_pacing.py").write_text("mine")
+                    (outside / bytecode).parent.mkdir(parents=True)
+                    (outside / bytecode).write_bytes(b"mine")
+                    shutil.rmtree(skill / linked)
+                    (skill / linked).symlink_to(outside / linked, target_is_directory=True)
+                    kept = {path: path.read_bytes() for path in outside.rglob("*") if path.is_file()}
+                    env["CLAUDE_CONFIG_DIR"] = str(case / "replacement")
+                    self.run_with_config(module, env, "uninstall", "--component", "marketing", "--force")
+                    self.assertEqual({path: path.read_bytes() for path in outside.rglob("*") if path.is_file()}, kept)
+                    self.assertTrue((skill / linked).is_symlink())
+                    self.assertFalse((original / "skills/static-ads").exists())
+                    self.assertEqual(self.manifest()["targets"], {})
+
+    def test_agent_uninstall_under_another_config_keeps_files_behind_a_linked_hook_folder(self):
+        module = self.manager()
+        original, outside = self.root / "original config", self.root / "outside"
+        env = {"CLAUDE_CONFIG_DIR": str(original)}
+        self.run_with_config(module, env, "install", "--target", "claude")
+        gate = original / "hooks/merge-gate"
+        shutil.move(str(gate), str(outside))
+        gate.symlink_to(outside, target_is_directory=True)
+        kept = {path: path.read_bytes() for path in outside.rglob("*") if path.is_file()}
+        self.assertIn(outside / "hook.py", kept)
+        env["CLAUDE_CONFIG_DIR"] = str(self.root / "replacement config")
+        self.run_with_config(module, env, "uninstall", "--target", "claude")
+        self.assertEqual({path: path.read_bytes() for path in outside.rglob("*") if path.is_file()}, kept)
+        self.assertEqual([path for path in original.rglob("*")], [original / "hooks", gate])
+        self.assertEqual(self.manifest()["targets"], {})
+
+    def test_uninstall_under_another_config_cleans_a_linked_skills_folder(self):
+        module = self.manager()
+        original, shared = self.root / "original config", self.root / "dotfiles"
+        original.mkdir()
+        shared.mkdir()
+        (original / "skills").symlink_to(shared, target_is_directory=True)
+        env = {"CLAUDE_CONFIG_DIR": str(original)}
+        self.run_with_config(module, env, "install", "--component", "marketing/claude")
+        cache = shared / "brag-slim/scripts/__pycache__"
+        cache.mkdir()
+        (cache / "check_pacing.cpython-39.pyc").write_bytes(b"stale")
+        env["CLAUDE_CONFIG_DIR"] = str(self.root / "replacement config")
+        self.run_with_config(module, env, "uninstall", "--component", "marketing/claude")
+        self.assertTrue((original / "skills").is_symlink())
+        self.assertEqual(list(shared.iterdir()), [])
+
+    def test_interrupted_marketing_change_can_be_uninstalled_under_another_config(self):
+        module = self.manager()
+        real_replace = module.os.replace
+        for interrupted in ("install", "uninstall"):
+            for completed in range(12):
+                with self.subTest(interrupted=interrupted, completed=completed):
+                    case = self.root / "{} {}".format(interrupted, completed)
+                    self.home, original = case / "home", case / "original"
+                    env = {"CLAUDE_CONFIG_DIR": str(original)}
+                    arguments = ("--component", "marketing/claude")
+                    if interrupted == "uninstall":
+                        self.run_with_config(module, env, "install", *arguments)
+                    saved = []
+
+                    def fail_after_completed_files(source, destination):
+                        if Path(destination).name == "manifest.json":
+                            real_replace(source, destination)
+                            saved.append(destination)
+                            if len(saved) > completed:
+                                raise OSError(errno.ENOSPC, "Injected disk-full failure")
+                        else:
+                            real_replace(source, destination)
+
+                    with patch.object(module.os, "replace", side_effect=fail_after_completed_files):
+                        with self.assertRaises(OSError):
+                            self.run_with_config(module, env, interrupted, *arguments)
+                    env["CLAUDE_CONFIG_DIR"] = str(case / "replacement")
+                    self.run_with_config(module, env, "uninstall", *arguments)
+                    self.assertFalse(original.exists())
+                    self.assertEqual(self.manifest()["targets"], {})
 
     def test_removal_keeps_bytecode_of_a_source_whose_name_starts_the_same(self):
         (self.skill / "scripts/tool.py").write_text("")
@@ -230,6 +324,23 @@ class InstallerLifecycleTests(InstallerFixture):
         self.assertFalse(original.exists())
         self.run_with_config(module, env, "install", "--component", "marketing/claude")
         self.assertTrue((replacement / page).exists())
+
+    def test_marketing_refuses_a_config_folder_that_contains_the_recorded_one(self):
+        module = self.manager()
+        outer = self.root / "profiles"
+        nested = outer / "skills/profile1"
+        env = {"CLAUDE_CONFIG_DIR": str(nested)}
+        self.run_with_config(module, env, "install", "--component", "marketing")
+        before = self.inventory(), sorted(outer.rglob("*"))
+        env["CLAUDE_CONFIG_DIR"] = str(outer)
+        for component in ("marketing", "marketing/claude"):
+            with self.assertRaisesRegex(ValueError, "destination changed"):
+                self.run_with_config(module, env, "install", "--component", component, "--force")
+        self.assertEqual((self.inventory(), sorted(outer.rglob("*"))), before)
+        self.run_with_config(module, env, "uninstall", "--component", "marketing")
+        self.assertFalse(outer.exists())
+        self.run_with_config(module, env, "install", "--component", "marketing")
+        self.assertTrue((outer / "skills/brag-slim/SKILL.md").exists())
 
     def test_custom_environment_locations_install_and_uninstall(self):
         module = self.manager()

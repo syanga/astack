@@ -53,6 +53,7 @@ CODEX_POLICY = "policy:\n  allow_implicit_invocation: false\n"
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 MARKETING = "marketing"
 MARKETING_SKILLS = REPO / "components" / MARKETING / "skills"
+ROOT_MARKERS = {"skills": "SKILL.md", "hooks": "hook.py"}
 
 
 def check_links(path, text):
@@ -148,11 +149,34 @@ def target_files(target, harnesses, home, use_env, skills):
     return desired_files(harnesses[target], home, use_env, skills)
 
 
+def is_root_marker(path):
+    return ROOT_MARKERS.get(path.parent.parent.name) == path.name
+
+
+def recorded_roots(old):
+    candidates = {path.parent.parent for path in map(Path, old) if is_root_marker(path)}
+    return {root for root in candidates if candidates.isdisjoint(root.parents)}
+
+
+def containing_root(path, roots):
+    return next((root for root in roots if root in path.parents), None)
+
+
+def is_contained(path, roots, instructions):
+    root = containing_root(path, roots)
+    if root is None:
+        return path.name == instructions
+    return not any(folder.is_symlink() for folder in itertools.takewhile(lambda folder: folder != root, path.parents))
+
+
+def order_keeping_a_root_marker(filenames, desired):
+    return sorted(filenames, key=lambda name: ((name in desired) != is_root_marker(Path(name)), name))
+
+
 def destination_changed(owner, old, harnesses, home, use_env):
     component, _, agent = owner.partition("/")
     if component == MARKETING:
-        root = destination(harnesses[agent]["skills"], home, use_env)
-        return any(root not in Path(filename).parents for filename in old)
+        return recorded_roots(old) != {destination(harnesses[agent]["skills"], home, use_env)}
     return destination_file(owner, harnesses, home, use_env) not in old
 
 
@@ -175,20 +199,12 @@ def remove_bytecode(source):
         cache.rmdir()
 
 
-def prune_folders(path, roots, state):
-    """Remove the removed file's bytecode and each empty parent that is in a managed root or that astack created.
-
-    Remove nothing when a folder below the managed root is a symlink, because the file was outside that root.
-    """
+def prune_folders(path, root, state):
+    """Remove each empty parent of the removed file that is in the root or that astack created."""
     created = state.get("folders", [])
-    folders = list(itertools.takewhile(
-        lambda folder: str(folder) in created or any(folder == root or root in folder.parents for root in roots),
-        path.parents))
-    if any(folder.is_symlink() for folder in itertools.takewhile(lambda folder: folder not in roots, folders)):
-        return
-    if folders and path.suffix == ".py":
-        remove_bytecode(path)
-    for folder in folders:
+    for folder in path.parents:
+        if str(folder) not in created and folder != root and root not in folder.parents:
+            return
         try:
             folder.rmdir()
         except FileNotFoundError:
@@ -299,8 +315,14 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
         old = state["targets"].get(target, {})
         if args.command == "install" and old and destination_changed(target, old, harnesses, home, use_env):
             raise ValueError("{0} destination changed; uninstall {0} before reinstalling".format(target))
-        for filename in sorted(set(old) | set(desired)):
+        roots = recorded_roots(old)
+        instructions = harnesses[target]["instructions"]["suffix"] if target in harnesses else None
+        for filename in order_keeping_a_root_marker(set(old) | set(desired), desired):
             path = Path(filename)
+            root = containing_root(path, roots)
+            if filename not in desired and target != astack_jobgate.NAME and not is_contained(path, roots, instructions):
+                operations.append((target, path, "skip", None, None, False, root))
+                continue
             files.validate_parents(path)
             actual = files.current_hash(path)
             expected = files.fingerprint(*desired[filename]) if filename in desired else None
@@ -311,14 +333,14 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
             action = "write" if filename in desired else "remove"
             if filename in desired and actual == expected and not conflict:
                 action = "keep"
-            operations.append((target, path, action, desired.get(filename), expected, conflict))
+            operations.append((target, path, action, desired.get(filename), expected, conflict, root))
 
     # Keep ownership unambiguous when custom roots or new adapters share paths.
     owners = {}
     for target, records in state["targets"].items():
         for filename in records:
             owners.setdefault(destination_identity(Path(filename)), set()).add(target)
-    for target, path, action, payload, expected, conflict in operations:
+    for target, path, action, payload, expected, conflict, root in operations:
         if payload is not None:
             owners.setdefault(destination_identity(path), set()).add(target)
     if component:
@@ -360,18 +382,17 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
                          "\nReconcile them, or use --force to back them up first.")
 
     backup_root = state_root / "backups" / uuid.uuid4().hex
-    managed_roots = [destination(harness[kind], home, use_env) for harness in harnesses.values() for kind in ("skills", "hooks")]
     # Check all shared settings files again before starting any mutation.
     for change in settings + (component.settings if component else []):
         change.check_unchanged("preview")
-    for target, path, action, payload, expected, conflict in operations:
+    for target, path, action, payload, expected, conflict, root in operations:
         if conflict:
             backup = backup_root / str(path).lstrip("/")
             print("BACKUP {} -> {}".format(path, backup))
             if not args.dry_run:
                 backup.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(path), str(backup))
-        print("{} {}".format(action.upper(), path))
+        print("{} {}{}".format(action.upper(), path, " (not in the folder astack installed into)" if action == "skip" else ""))
         if args.dry_run:
             continue
         if action == "write":
@@ -381,7 +402,9 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
             if path.exists() or path.is_symlink():
                 path.unlink()
             if target != astack_jobgate.NAME:
-                prune_folders(path, managed_roots, state)
+                if path.suffix == ".py":
+                    remove_bytecode(path)
+                prune_folders(path, root, state)
         records = state["targets"].setdefault(target, {})
         if expected is None:
             records.pop(str(path), None)
@@ -414,7 +437,7 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
     for change in settings:
         change.apply(state, state_path, backup_root, dry_run=args.dry_run)
         if not args.dry_run and not change.path.exists():
-            prune_folders(change.path, managed_roots, state)
+            prune_folders(change.path, None, state)
             files.save_manifest(state_path, state)
     for target in agents:
         if target in plugin_configs:
