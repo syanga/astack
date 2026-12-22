@@ -16,7 +16,7 @@ import tempfile
 STATE_FILE = 'run-state.json'
 MODES = ('full-send', 'orchestrate', 'hillclimb', 'hillclimb-council')
 STATUSES = ('active', 'waiting_gate', 'paused', 'done')
-SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID')
+SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID')
 SAFE_ID = re.compile(r'[A-Za-z0-9._-]{1,128}')
 
 

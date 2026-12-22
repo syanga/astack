@@ -54,8 +54,10 @@ The repository defines what gets installed:
 | --- | --- |
 | [instructions/](instructions/) | Shared preferences and additions for each agent |
 | [skills/](skills/) | Available skills and their usage instructions |
+| [hooks/](hooks/) | Scripts that the agents' hooks run, each with a README |
+| [components/marketing/skills/](components/marketing/skills/) | Optional marketing skills |
 | [settings/](settings/) | Settings and plugins to manage |
-| [harnesses.json](harnesses.json) | Supported agents, destinations, and configuration sources |
+| [harnesses.json](harnesses.json) | Supported agents, their destinations and configuration sources, the hooks each one gets, and the skills it does not get |
 
 In a JSON destination, a source value of `{"$entries": [...]}` adds its entries
 to the list at that key and keeps the list's other entries. Uninstall removes
@@ -75,6 +77,22 @@ To trust them:
 
 1. Start Codex (`codex`) and run `/hooks` (or open **Settings > Hooks** in the Codex Desktop app).
 2. Select each untrusted or modified `astack:` hook (`astack: check PR merge gate`, `astack: restore skills (1/8)` through `(8/8)`, and `astack: check long-run guard`) and trust it.
+
+## Install the optional marketing skills
+
+`brag-slim` makes a short promotional video, and `static-ads` makes Meta image ads.
+The default targets and `--target all` never install them. To add them to every
+agent:
+
+```sh
+./install.sh --component marketing
+```
+
+To choose agents, add `--target <agent>`, which also installs that agent's target.
+`./uninstall.sh --component marketing` removes the skills.
+
+If an older version already installed these skills, run `./install.sh` once before
+you add the component.
 
 ## Install the optional Claude router
 
@@ -250,7 +268,8 @@ names and descriptions.
 ## Update or remove
 
 After pulling source changes, rerun the installer with the same targets.
-It updates managed files and removes skill files deleted from the source.
+It updates managed files. It also removes skill files deleted from the source and
+the folders they leave empty.
 Conflicting local edits stop installation. To back up and replace conflicts,
 preview with `--force --dry-run` before running with `--force`.
 

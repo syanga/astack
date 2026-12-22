@@ -8,7 +8,7 @@
           "hooks": [
             {
               "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/claude-background-jobs/scripts/hook.py\" || exit 1",
+              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/claude-background-jobs/hook.py\" || exit 1",
               "timeout": 10
             }
           ]
@@ -18,57 +18,8 @@
           "hooks": [
             {
               "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/claude-merge-gate/scripts/hook.py\" || exit 1",
+              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/merge-gate/hook.py\" || exit 1",
               "timeout": 30
-            }
-          ]
-        }
-      ]
-    },
-    "SessionStart": {
-      "$entries": [
-        {
-          "matcher": "resume|compact",
-          "hooks": [
-            {
-              "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/restore-skills/scripts/hook.py\" 1 || exit 1",
-              "timeout": 10
-            },
-            {
-              "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/restore-skills/scripts/hook.py\" 2 || exit 1",
-              "timeout": 10
-            },
-            {
-              "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/restore-skills/scripts/hook.py\" 3 || exit 1",
-              "timeout": 10
-            },
-            {
-              "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/restore-skills/scripts/hook.py\" 4 || exit 1",
-              "timeout": 10
-            },
-            {
-              "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/restore-skills/scripts/hook.py\" 5 || exit 1",
-              "timeout": 10
-            },
-            {
-              "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/restore-skills/scripts/hook.py\" 6 || exit 1",
-              "timeout": 10
-            },
-            {
-              "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/restore-skills/scripts/hook.py\" 7 || exit 1",
-              "timeout": 10
-            },
-            {
-              "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/restore-skills/scripts/hook.py\" 8 || exit 1",
-              "timeout": 10
             }
           ]
         }
@@ -80,7 +31,7 @@
           "hooks": [
             {
               "type": "command",
-              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/long-run-guard/scripts/hook.py\" || exit 1",
+              "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/long-run-guard/hook.py\" || exit 1",
               "timeout": 10
             }
           ]

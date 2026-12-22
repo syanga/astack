@@ -16,6 +16,7 @@ import unittest
 
 SOURCE = Path(__file__).resolve().parent.parent
 JOBGATE_PATH = os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"])
+AGENT_SKILLS = {"claude": ".claude/skills", "codex": ".agents/skills", "antigravity": ".gemini/config/skills"}
 BOAT_INSTALL = "curl -fsSL https://boat.dev/install | sh"
 FAKE_CURL = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_CURL_LOG"
@@ -98,10 +99,79 @@ class InstallerTests(InstallerFixture):
         self.assertFalse(list(self.home.rglob("replace-with-skill-name")))
         self.assertEqual(set(self.manifest()["targets"]), {"claude", "codex", "antigravity", "jobgate"})
 
-    def test_installed_hooks_of_both_harnesses_run_from_installed_skills(self):
+    def use_real_skills(self):
         shutil.rmtree(self.repo / "skills")
         shutil.copytree(SOURCE / "skills", self.repo / "skills",
                         ignore=shutil.ignore_patterns(".*", "__pycache__", "node_modules"))
+
+    def installed_skills(self):
+        return {agent: {path.name for path in (self.home / root).iterdir()} for agent, root in AGENT_SKILLS.items()}
+
+    def test_each_agent_gets_only_the_skills_it_can_use_and_every_installed_link_resolves(self):
+        self.use_real_skills()
+        self.run_installer("--target", "all")
+        everything = {path.name for path in (self.repo / "skills").iterdir()}
+        self.assertEqual({agent: everything - names for agent, names in self.installed_skills().items()}, {
+            "claude": {"codex-background-jobs"},
+            "codex": {"claude-router"},
+            "antigravity": {"claude-router", "codex-background-jobs", "run-job"},
+        })
+        for root in AGENT_SKILLS.values():
+            for page in (self.home / root).parent.rglob("*.md"):
+                for link in re.findall(r"\]\((\.\.?/[^)\s#]+)", page.read_text(encoding="utf-8")):
+                    self.assertTrue((page.parent / link).exists(), "{} -> {}".format(page, link))
+
+    def test_marketing_installs_only_as_a_component_and_uninstalls_without_a_trace(self):
+        marketing = {"brag-slim", "static-ads"}
+        self.run_installer("--target", "all")
+        self.assertEqual(set(self.installed_skills()["claude"]), {"test-skill"})
+        self.run_installer("--component", "marketing")
+        for agent, names in self.installed_skills().items():
+            self.assertEqual(names, marketing | {"test-skill"}, agent)
+        self.assertNotIn("WRITE", self.run_installer("--component", "marketing").stdout)
+        self.assertNotIn("REMOVE", self.run_installer("--target", "all").stdout)
+        self.run_installer("--component", "marketing", command="uninstall")
+        for agent, names in self.installed_skills().items():
+            self.assertEqual(names, {"test-skill"}, agent)
+
+    def test_marketing_alone_in_a_new_home_leaves_no_folders_after_uninstall(self):
+        self.run_installer("--component", "marketing")
+        self.assertFalse((self.home / ".claude/CLAUDE.md").exists())
+        self.run_installer("--component", "marketing", command="uninstall")
+        self.assertEqual([path.name for path in self.home.iterdir()], [".local"])
+
+    def test_marketing_follows_the_selected_agents(self):
+        self.run_installer("--component", "marketing", "--target", "codex")
+        self.assertTrue((self.home / ".agents/skills/static-ads/SKILL.md").exists())
+        self.assertFalse((self.home / ".claude").exists())
+        result = self.run_installer("--component", "marketing", "--target", "jobgate", success=False)
+        self.assertIn("needs an agent target", result.stderr)
+
+    def test_installed_antigravity_hooks_answer_with_valid_decisions(self):
+        self.run_installer("--target", "antigravity")
+        config = self.home / ".gemini/config"
+        hooks = json.loads((config / "hooks.json").read_text())
+        self.assertEqual(hooks, json.loads((self.repo / "settings/antigravity-hooks.json").read_text()))
+        self.assertEqual({path.name for path in (config / "hooks").iterdir()}, {"merge-gate", "long-run-guard"})
+        gate = hooks["astack-merge-gate"]["PreToolUse"][0]["hooks"][0]["command"]
+        guard = hooks["astack-long-run-guard"]["Stop"][0]["command"]
+        env = dict(os.environ, HOME=str(self.home), ASTACK_CACHE_DIR=str(self.root / "cache"))
+
+        def answer(command, **event):
+            payload = dict(event, conversationId="c", transcriptPath="", cwd=str(self.root))
+            result = subprocess.run(["sh", "-c", command], input=json.dumps(payload), capture_output=True, text=True,
+                                    env=env, cwd=str(config), timeout=60)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            return json.loads(result.stdout)
+
+        call = {"name": "run_command", "args": {"CommandLine": "git status"}}
+        self.assertEqual(answer(gate, toolCall=call), {})
+        call["args"]["CommandLine"] = "gh pr merge 5 && true"
+        self.assertEqual(answer(gate, toolCall=call)["decision"], "deny")
+        self.assertEqual(answer(guard, fullyIdle=True), {})
+
+    def test_installed_hooks_of_both_harnesses_run(self):
+        self.use_real_skills()
         self.run_installer("--target", "claude", "--target", "codex")
         transcript = self.root / "session.jsonl"
         transcript.write_text("")
@@ -117,7 +187,7 @@ class InstallerTests(InstallerFixture):
         env.update(HOME=str(self.home), ASTACK_CACHE_DIR=str(self.root / "cache"), TMPDIR=str(temp))
         for settings in (".claude/settings.json", ".codex/hooks.json"):
             hooks = json.loads((self.home / settings).read_text())["hooks"]
-            self.assertEqual(set(hooks), set(events))
+            self.assertEqual(set(hooks), set(events) - ({"SessionStart"} if ".claude" in settings else set()))
             for event, groups in hooks.items():
                 for handler in (handler for group in groups for handler in group["hooks"]):
                     with self.subTest(settings=settings, command=handler["command"]):

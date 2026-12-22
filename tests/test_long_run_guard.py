@@ -12,7 +12,9 @@ REPO = Path(__file__).resolve().parents[1]
 COMMANDS = {harness: json.loads((REPO / 'settings' / source).read_text())['hooks']['Stop']['$entries'][0]['hooks'][0]
             ['command'] for harness, source in (('claude', 'claude.json'), ('codex', 'codex-hooks.json'))}
 COMMAND = COMMANDS['claude']
-RUN_STATE = REPO / 'skills/long-run-guard/scripts/run_state.py'
+ANTIGRAVITY_COMMAND = json.loads((REPO / 'settings/antigravity-hooks.json').read_text())[
+    'astack-long-run-guard']['Stop'][0]['command']
+RUN_STATE = REPO / 'hooks/long-run-guard/run_state.py'
 # Codex parses Stop output strictly: it rejects keys outside stop.command.output in codex-cli 0.179.0.
 CODEX_STOP_KEYS = {'continue', 'decision', 'reason', 'stopReason', 'suppressOutput', 'systemMessage'}
 HEADER = 'id\ttrack\tstate\tbranch\tpr\tsha\tbrief\tagent\n'
@@ -27,11 +29,12 @@ class FullSendGuardTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.home = self.root / 'home'
-        for skills in ('.claude/skills', '.agents/skills'):
-            shutil.copytree(REPO / 'skills/long-run-guard', self.home / skills / 'long-run-guard',
+        for hooks in ('.claude/hooks', '.agents/hooks', '.gemini/config/hooks'):
+            shutil.copytree(REPO / 'hooks/long-run-guard', self.home / hooks / 'long-run-guard',
                             ignore=shutil.ignore_patterns('__pycache__'))
         self.env = {key: value for key, value in os.environ.items()
-                    if key not in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ASTACK_CACHE_DIR')}
+                    if key not in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID',
+                                   'ASTACK_CACHE_DIR')}
         self.env.update(HOME=str(self.home))
         self.store = self.make_store('program', ('api', 'done'), ('ui', 'pending'))
         self.entries = []
@@ -166,11 +169,12 @@ class RunStateGuardTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.home = self.root / 'home'
-        for skills in ('.claude/skills', '.agents/skills'):
-            shutil.copytree(REPO / 'skills/long-run-guard', self.home / skills / 'long-run-guard',
+        for hooks in ('.claude/hooks', '.agents/hooks', '.gemini/config/hooks'):
+            shutil.copytree(REPO / 'hooks/long-run-guard', self.home / hooks / 'long-run-guard',
                             ignore=shutil.ignore_patterns('__pycache__'))
         self.env = {key: value for key, value in os.environ.items()
-                    if key not in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ASTACK_CACHE_DIR')}
+                    if key not in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID',
+                                   'ASTACK_CACHE_DIR')}
         self.env.update(HOME=str(self.home))
         self.transcript = self.root / 'empty.jsonl'
         self.transcript.write_text('')
@@ -210,6 +214,29 @@ class RunStateGuardTests(unittest.TestCase):
         self.assertIsInstance(output['reason'], str)
         return output['reason']
 
+    def antigravity_stop(self, session='c1', **event):
+        payload = {'executionNum': 1, 'terminationReason': 'NO_TOOL_CALL', 'fullyIdle': True, 'conversationId': session,
+                   'transcriptPath': str(self.transcript), 'hookEventName': 'Stop', 'cwd': str(self.root), **event}
+        result = subprocess.run(['sh', '-c', ANTIGRAVITY_COMMAND], input=json.dumps(payload), capture_output=True,
+                                text=True, env=self.env, cwd=str(self.root), timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        return json.loads(result.stdout)
+
+    def test_antigravity_continues_an_idle_active_run_that_its_conversation_registered(self):
+        store = self.root / 'project/.scratch/run'
+        self.run_state('init', '--store', str(store), '--mode', 'orchestrate', '--unit', 'ui=pending', session='c1',
+                       variable='ANTIGRAVITY_CONVERSATION_ID')
+        output = self.antigravity_stop()
+        self.assertEqual((set(output), output['decision']), ({'decision', 'reason'}, 'continue'))
+        self.assertIn('ui (pending)', output['reason'])
+        self.assertIn(str(self.home / '.gemini/config/hooks/long-run-guard/run_state.py'), output['reason'])
+        for event in ({'continuationActive': True}, {'fullyIdle': False}, {'terminationReason': 'USER_CANCELED'},
+                      {'terminationReason': 'ERROR'}, {'terminationReason': 'MAX_INVOCATIONS'}, {'session': 'c2'}):
+            with self.subTest(event):
+                self.assertEqual(self.antigravity_stop(**event), {})
+        self.run_state('finish', '--store', str(store), session='c1', variable='ANTIGRAVITY_CONVERSATION_ID')
+        self.assertEqual(self.antigravity_stop(), {})
+
     def claude_transcript(self, *messages):
         entries, parent = [], None
         for number, (kind, content) in enumerate(messages):
@@ -239,7 +266,7 @@ class RunStateGuardTests(unittest.TestCase):
                 state = self.init(mode, mode, '--predicate', 'p95 under 200 ms', session=mode)
                 for harness in ('claude', 'codex'):
                     reason = self.stop(harness, session=mode)
-                    for text in (mode + ' run', str(state), 'p95 under 200 ms', str(RUN_STATE).split('/skills/')[1]):
+                    for text in (mode + ' run', str(state), 'p95 under 200 ms', 'hooks/long-run-guard/run_state.py'):
                         self.assertIn(text, reason.replace(str(self.home), ''))
                 for status in ('waiting_gate', 'paused'):
                     self.run_state('update', '--status', status, session=mode)

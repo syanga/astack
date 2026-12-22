@@ -10,7 +10,6 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
-SKILLS = REPO / 'skills'
 LAUNCHER = next(hook['command'] for entry in json.loads((REPO / 'settings/claude.json').read_text())['hooks']['PreToolUse']['$entries']
                 for hook in entry['hooks'] if 'claude-background-jobs' in hook['command'])
 CORE = 'skills/run-job/scripts/run_job.py'
@@ -33,9 +32,8 @@ class HookTests(unittest.TestCase):
         self.env['HOME'] = str(self.home)
 
     def install(self, config):
-        for name in ('claude-background-jobs', 'run-job'):
-            shutil.copytree(SKILLS / name, config / 'skills' / name,
-                            ignore=shutil.ignore_patterns('__pycache__'))
+        for name in ('hooks/claude-background-jobs', 'skills/run-job'):
+            shutil.copytree(REPO / name, config / name, ignore=shutil.ignore_patterns('__pycache__'))
         return '{}/{}'.format(config, CORE)
 
     def hook(self, event, launcher=LAUNCHER, **env):
@@ -114,43 +112,12 @@ class HookTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.decision(command), 'deny')
 
-    def test_denies_a_tool_timeout_that_ends_before_the_deadline(self):
+    def test_the_tool_timeout_does_not_affect_the_decision(self):
         core = self.install(self.home / '.claude')
-        job = 'python3 {} --timeout {} -- make test'
-        cases = [
-            (1800, None, 'deny'),
-            (5400, None, 'deny'),
-            (1770, None, 'allow'),
-            (3600, 3629999, 'deny'),
-            (3600, 3630000, 'allow'),
-            (7171, 7200000, 'deny'),
-            (7170, 7200000, 'allow'),
-            (1e308, 7200000, 'deny'),
-            (0.5, None, 'allow'),
-            (3600.4, 3630399, 'deny'),
-            (3600.4, 3630400, 'allow'),
-        ]
-        for seconds, timeout, expected in cases:
+        for seconds, timeout in ((1800, None), (3600, 1000), (86400, 7200000)):
             with self.subTest(seconds=seconds, timeout=timeout):
-                self.assertEqual(self.decision(job.format(core, seconds), timeout=timeout), expected)
-        for command in ('python3 {} --no-timeout -- npm run dev'.format(core),
-                        "python3 {} --timeout 60 -- sh -c 'make --timeout 9999'".format(core),
-                        'python3 {} --timeout 0 -- make test'.format(core),
-                        'python3 {} --timeout 5400 --no-timeout -- make test'.format(core)):
-            with self.subTest(command=command):
-                self.assertEqual(self.decision(command), 'allow')
-
-    def test_deadline_deny_names_the_timeout_to_send(self):
-        core = self.install(self.home / '.claude')
-        job = 'python3 {} --timeout {} -- make test'
-        self.assertIn('5430000', self.output(job.format(core, 5400))['permissionDecisionReason'])
-        self.assertIn('7170', self.output(job.format(core, 7200))['permissionDecisionReason'])
-
-    def test_reading_the_deadline_leaves_no_bytecode_in_the_installed_skills(self):
-        core = self.install(self.home / '.claude')
-        self.env.pop('PYTHONDONTWRITEBYTECODE', None)
-        self.assertEqual(self.decision('python3 {} --timeout 60 -- make test'.format(core)), 'allow')
-        self.assertEqual(list((self.home / '.claude' / 'skills').rglob('__pycache__')), [])
+                command = 'python3 {} --timeout {} -- make test'.format(core, seconds)
+                self.assertEqual(self.decision(command, timeout=timeout), 'allow')
 
     def test_allowed_commands_run_the_installed_core_in_each_shell(self):
         core = self.install(self.home / '.claude')

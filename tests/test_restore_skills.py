@@ -11,11 +11,10 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
-HOOK = REPO / 'skills/restore-skills/scripts/hook.py'
-ENTRY = json.loads((REPO / 'settings/claude.json').read_text())['hooks']['SessionStart']['$entries'][0]
-LAUNCHERS = [hook['command'] for hook in ENTRY['hooks']]
+HOOK = REPO / 'hooks/restore-skills/hook.py'
 CODEX_ENTRY = json.loads((REPO / 'settings/codex-hooks.json').read_text())['hooks']['SessionStart']['$entries'][0]
 CODEX_LAUNCHERS = [hook['command'] for hook in CODEX_ENTRY['hooks']]
+LAUNCHERS = [launcher.replace('$HOME/.agents', '$HOME/.claude') for launcher in CODEX_LAUNCHERS]
 HEADER = ('Earlier history of this session is no longer in context. Before it dropped out, the user invoked '
           'these skills, in this order: {}. The text of each follows. Continue each unfinished task from '
           'where its work stands, and skip steps already done.')
@@ -78,7 +77,7 @@ class RestoreSkillsHookTests(unittest.TestCase):
         self.home = self.root / 'home'
         self.temp = self.root / 'tmp'
         self.temp.mkdir()
-        shutil.copytree(REPO / 'skills/restore-skills', self.home / '.claude/skills/restore-skills',
+        shutil.copytree(REPO / 'hooks/restore-skills', self.home / '.claude/hooks/restore-skills',
                         ignore=shutil.ignore_patterns('__pycache__'))
         self.env = {key: value for key, value in os.environ.items() if key != 'CLAUDE_CONFIG_DIR'}
         self.env.update(HOME=str(self.home), TMPDIR=str(self.temp))
@@ -359,7 +358,7 @@ class CodexRestoreSkillsTests(unittest.TestCase):
         self.home = self.root / 'home'
         self.temp = self.root / 'tmp'
         self.temp.mkdir()
-        shutil.copytree(REPO / 'skills/restore-skills', self.home / '.agents/skills/restore-skills',
+        shutil.copytree(REPO / 'hooks/restore-skills', self.home / '.agents/hooks/restore-skills',
                         ignore=shutil.ignore_patterns('__pycache__'))
         self.env = {key: value for key, value in os.environ.items() if key != 'CODEX_HOME'}
         self.env.update(HOME=str(self.home), TMPDIR=str(self.temp))
@@ -394,10 +393,8 @@ class CodexRestoreSkillsTests(unittest.TestCase):
         return ('<skill name="{0}">\nBase directory for this skill: {1}/.agents/skills/{0}\n\n{2}\n\n\n'
                 'ARGUMENTS: {3}\n</skill>').format(name, self.home, text, prompt)
 
-    def test_codex_settings_register_each_part_for_resume_and_compact(self):
+    def test_settings_run_the_hook_on_resume_and_compact(self):
         self.assertEqual(CODEX_ENTRY['matcher'], 'resume|compact')
-        self.assertEqual([re.sub(r'\$HOME/\.agents', '', launcher) for launcher in CODEX_LAUNCHERS],
-                         [re.sub(r'\$\{CLAUDE_CONFIG_DIR:-\$HOME/\.claude\}', '', launcher) for launcher in LAUNCHERS])
 
     def test_compact_restores_each_skill_the_user_named_with_its_current_text_and_prompt(self):
         self.skill('council', 'Current council.')

@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 from unittest.mock import patch
@@ -131,6 +132,37 @@ class InstallerLifecycleTests(InstallerFixture):
         self.run_installer("--target", "codex", command="uninstall")
         self.assertEqual((old / "personal.txt").read_text(), "Personal notes")
         self.assertTrue(backups[0].exists())
+
+    def test_retired_skills_and_uninstall_leave_no_empty_folders(self):
+        (self.skill / "scripts/tool.py").write_text("")
+        kept = self.repo / "skills/kept-skill"
+        kept.mkdir()
+        (kept / "SKILL.md").write_text((self.skill / "SKILL.md").read_text().replace("test-skill", "kept-skill"))
+        self.run_installer("--target", "all")
+        roots = [self.home / name for name in (".claude/skills", ".agents/skills", ".gemini/config/skills")]
+        for root in roots:
+            cache = root / "test-skill/scripts/__pycache__"
+            cache.mkdir()
+            (cache / "tool.cpython-39.pyc").write_bytes(b"stale")
+        shutil.rmtree(self.skill)
+        self.run_installer("--target", "all")
+        for root in roots:
+            self.assertEqual([path.name for path in root.iterdir()], ["kept-skill"])
+        self.run_installer("--target", "all", command="uninstall")
+        self.assertEqual({path.name for path in self.home.iterdir()} & {".claude", ".codex", ".agents", ".gemini"}, set())
+
+    def test_removal_keeps_linked_folders_and_bytecode_of_other_files(self):
+        shared = self.root / "dotfiles/skills"
+        shared.mkdir(parents=True)
+        (self.home / ".claude").mkdir(parents=True)
+        (self.home / ".claude/skills").symlink_to(shared, target_is_directory=True)
+        self.run_installer("--target", "claude")
+        cache = shared / "test-skill/scripts/__pycache__"
+        cache.mkdir()
+        (cache / "mine.cpython-39.pyc").write_bytes(b"mine")
+        self.run_installer("--target", "claude", command="uninstall")
+        self.assertTrue((self.home / ".claude/skills").is_symlink())
+        self.assertEqual([path for path in shared.rglob("*") if path.is_file()], [cache / "mine.cpython-39.pyc"])
 
     def test_custom_environment_locations_install_and_uninstall(self):
         module = self.manager()
