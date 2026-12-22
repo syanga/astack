@@ -89,8 +89,8 @@ Aim for 20 arrows or fewer. First coarsen `state()` labels. Merge values that be
 
 One run elaborates `FILE.lean` once and writes up to four files into `--out`:
 
-- `lemmas.mmd` draws the theorem dependency `flowchart TD`, capped at 60 nodes. Each lemma leads with its docstring summary, clipped on word or clause boundaries, above its short name, and the legend notes `Arrows mean uses`. Solid edges cross compiler auxiliaries only. Dotted `via def` edges cross user definitions, opaques, or inductives. Thick edges trace shortest unproven paths.
-- `proof.mmd` draws the proof tree `flowchart TD` when the theorem has tactic steps, capped at 40 blocks. Boxes omit type and binder preambles and strip repeated parent prefixes like `mp.` from nested splits. They translate the standard Lean case tags `mp`, `mpr`, `inl`, `inr`, `zero`, `succ`, `nil`, `cons`, `true`, and `false` into plain English. Without `--tactics`, boxes omit raw tactic scripts and show claims, new local assumptions, invoked lemmas, and outcomes: `Proven`, `Unproven gap (sorry)`, `Failing step`, `Open goal`, or `Depends on unproven gap`.
+- `lemmas.mmd` draws the theorem dependency `flowchart TD` with a target budget of 60 nodes. It can exceed 60 nodes when the target theorem and unproven paths or audit findings require more. Each lemma leads with its docstring summary, clipped on word or clause boundaries, above its short name, and the legend notes `Arrows mean uses`. Solid edges cross compiler auxiliaries only. Dotted `via def` edges cross user definitions, opaques, or inductives. Thick edges trace shortest unproven paths.
+- `proof.mmd` draws the proof tree `flowchart TD` when the theorem has tactic steps, with a target budget of 40 blocks. It collapses clean subtrees toward that target, so the chart can exceed 40 blocks when no collapsible clean subtree remains. Boxes omit type and binder preambles and strip repeated parent prefixes like `mp.` from nested splits. They translate the standard Lean case tags `mp`, `mpr`, `inl`, `inr`, `zero`, `succ`, `nil`, `cons`, `true`, and `false` into plain English. Without `--tactics`, boxes omit raw tactic scripts and show claims, new local assumptions, invoked lemmas, and outcomes: `Proven`, `Unproven gap (sorry)`, `Failing step`, `Open goal`, or `Depends on unproven gap`.
 - `report.md` lists the audit verdict, shortest unproven paths, full axiom list, untruncated hypotheses, goals, and tactic scripts per block, lemma statements, and Lean diagnostics scoped to the target theorem.
 - `facts.json` stores `format: 1` JSON from `scripts/lean/Extract.lean`.
 
@@ -131,7 +131,7 @@ Render charts with Pele per `references/render.md` when the operator asks for an
 
 Give the operator each chart, its Mermaid text, and the command to regenerate the files into a new `--out` folder.
 
-- For TLA+, add one line per bug with the rule, the operator's sentence for that rule, and the numbered path from `report.md`. State what the model leaves out and any steps hidden by `--view`.
+- For TLA+, add one line per bug with the rule, the operator's sentence for that rule, and the numbered path from `report.md`. When `report.md` has no numbered steps for a broken rule, fall back to the raw TLC trace in `tlc-RULE.out` or `tlc.out`. State what the model leaves out and any steps hidden by `--view`.
 - For Lean 4, lead with the plain-English lemma chart `lemmas.mmd` and include `proof.mmd` as an optional drill-down. List each unproven path and the exit verdict from `report.md`, and note any supporting lemmas hidden by `--view`.
 
 When a TLA+ model describes code, replay each bug path against the real code as a test or live repro, one step per action. If a bug does not occur, treat the model as wrong until you prove otherwise.
