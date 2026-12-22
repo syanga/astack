@@ -9,6 +9,15 @@ A reviewer from another model provider reviews the change in a loop. You verify 
 
 Use **report-only** for standalone review requests. Use **fix-and-review** when the user or a calling workflow requests repairs, or an implementation workflow hands off its authorized work. An explicit read-only request wins. A request to loop, harden, or review until clean asks for fix-and-review.
 
+## Review tiers
+
+Choose the review that answers the question. Keep any review the caller requires.
+
+- **Tier 0.** Run the repository's automated checks, including tests, lint, and hooks.
+- **Tier 1.** Use review-pr by default for a fast cross-model review with one reviewer at a time.
+- **Tier 2.** For high-risk changes to security, concurrency, or shared code, require evidence from a run. Use [interrogate](../interrogate/SKILL.md) to reproduce failures independently or [blast-radius](../blast-radius/SKILL.md) to test the safety claim downstream callers depend on.
+- **Tier 3.** Use [council](../council/SKILL.md) for requested scores from several models on subjective design, architecture, UI, or prose.
+
 ## 1. Scope
 
 1. Run `git fetch origin` and `git status --short`. Keep unrelated changes out of the review. Stop and ask when they overlap the change.
