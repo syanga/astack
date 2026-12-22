@@ -1,19 +1,19 @@
 ---
 name: principles
-description: Engineering principles index. Use when writing, changing, or reviewing tests, or when the user cites an engineering principle or asks which one applies.
+description: Engineering principles index. Use when the user cites a principle or asks which principles apply.
 ---
 
 # Principles
 
-Before applying a principle, read its file in full. In the reply, name the decision the principle changed.
+Before applying a principle, read its file in full. In the reply, name the decision it changed.
 
 ## Shaping a change
 
 - [`laziness-protocol.md`](laziness-protocol.md). Refactoring, sizing a diff, or adding a layer.
-- [`foundational-thinking.md`](foundational-thinking.md). Choosing core types and data structures, or sequencing setup before feature work.
-- [`subtract-before-you-add.md`](subtract-before-you-add.md). Sequencing an addition or a refactor.
+- [`foundational-thinking.md`](foundational-thinking.md). Choosing core types, data structures, or shared state, or sequencing setup before feature work.
+- [`subtract-before-you-add.md`](subtract-before-you-add.md). Sequencing an addition, refactor, or rewrite.
 - [`redesign-from-first-principles.md`](redesign-from-first-principles.md). Integrating a new requirement into an existing design.
-- [`attack-the-premise.md`](attack-the-premise.md). Repeated fixes for an imbalance across actors share one premise and have failed the same check.
+- [`attack-the-premise.md`](attack-the-premise.md). Repeated fixes for an imbalance across actors.
 - [`outcome-oriented-execution.md`](outcome-oriented-execution.md). Planned rewrites and migrations with explicit phase boundaries.
 - [`experience-first.md`](experience-first.md). Product, UX, or feature-scope tradeoffs.
 - [`exhaust-the-design-space.md`](exhaust-the-design-space.md). Novel interactions or architectural choices with no established precedent.
@@ -26,7 +26,7 @@ Before applying a principle, read its file in full. In the reply, name the decis
 - [`deep-modules.md`](deep-modules.md). Designing module interfaces, choosing seams, or evaluating abstraction depth.
 - [`model-the-domain.md`](model-the-domain.md). Stateful logic, or code that branches a lot or repeats a shape assumption across files.
 - [`boundary-discipline.md`](boundary-discipline.md). Validation, error handling, framework adapters.
-- [`type-system-discipline.md`](type-system-discipline.md). Designing a type or a signature in a typed language.
+- [`type-system-discipline.md`](type-system-discipline.md). Designing types, reviewing signatures, or writing statically typed code.
 - [`make-operations-idempotent.md`](make-operations-idempotent.md). Commands and loops that must survive crashes and retries.
 - [`migrate-callers-then-delete-legacy-apis.md`](migrate-callers-then-delete-legacy-apis.md). A new internal API while old callers still exist.
 - [`separate-before-serializing-shared-state.md`](separate-before-serializing-shared-state.md). Concurrent actors that might write the same file, branch, or key.
@@ -43,4 +43,4 @@ Before applying a principle, read its file in full. In the reply, name the decis
 
 - [`guard-the-context-window.md`](guard-the-context-window.md). Large outputs, long files, repeated reads, or plans for parallel work.
 - [`never-block-on-the-human.md`](never-block-on-the-human.md). Deciding whether to ask for permission during an authorized task.
-- [`scale-the-workflow.md`](scale-the-workflow.md). Delegation, grounding, review, and delivery in a fix or diagnosis workflow.
+- [`scale-the-workflow.md`](scale-the-workflow.md). Delegation, grounding, review, or delivery in a workflow that links this principle.

@@ -34,6 +34,7 @@ with open(os.environ["FAKE_LOG"], "a") as log:
         "parent_session": os.environ.get("CLAUDECODE"),
         "settings": json.loads((config / "settings.json").read_text(encoding="utf-8")),
         "credentials": (config / ".credentials.json").exists(),
+        "skills_dir": str(config / "skills"),
         "tdd": (config / "skills/tdd/SKILL.md").read_text(encoding="utf-8"),
         "instructions": (config / "CLAUDE.md").read_text(encoding="utf-8"),
         "branch": git("branch", "--show-current"),
@@ -207,7 +208,7 @@ class RunCaseTests(unittest.TestCase):
         for session in sessions:
             self.assertEqual(session["tdd"], (self.checkout / "skills/tdd/SKILL.md").read_text())
             shared = (self.checkout / "instructions/AGENTS.md").read_text().strip()
-            self.assertIn(shared, session["instructions"])
+            self.assertIn(shared.replace("{{SKILLS_DIR}}", session["skills_dir"]), session["instructions"])
             self.assertEqual(session["settings"], {"apiKeyHelper": "cat token",
                                                    "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:1"},
                                                    "model": "opus", "autoMemoryEnabled": False})

@@ -107,6 +107,24 @@ class InstallerTests(InstallerFixture):
     def installed_skills(self):
         return {agent: {path.name for path in (self.home / root).iterdir()} for agent, root in AGENT_SKILLS.items()}
 
+    def test_instructions_point_to_each_agents_installed_principles(self):
+        self.use_real_skills()
+        self.run_installer("--target", "all")
+        names = [path.name for path in (self.repo / "skills/principles").glob("*.md") if path.name != "SKILL.md"]
+        for agent, filename in [
+            ("claude", ".claude/CLAUDE.md"),
+            ("codex", ".codex/AGENTS.md"),
+            ("antigravity", ".gemini/config/GEMINI.md"),
+        ]:
+            with self.subTest(agent=agent):
+                instructions = (self.home / filename).read_text(encoding="utf-8")
+                self.assertNotIn("{{SKILLS_DIR}}", instructions)
+                root = self.home.resolve() / AGENT_SKILLS[agent] / "principles"
+                references = re.findall(r"`([^`\n]+/principles/[^`/\n]+\.md)`", instructions)
+                self.assertCountEqual(references, [str(root / name) for name in names])
+                for path in references:
+                    self.assertTrue(Path(path).is_file(), path)
+
     def test_each_agent_gets_only_the_skills_it_can_use_and_every_installed_link_resolves(self):
         self.use_real_skills()
         self.run_installer("--target", "all")
@@ -283,7 +301,7 @@ class InstallerTests(InstallerFixture):
         with (self.repo / "instructions/AGENTS.md").open("a") as stream:
             stream.write("\nShared preference.\n")
         with (self.repo / "instructions/CLAUDE.md").open("a") as stream:
-            stream.write("\nClaude preference.\n")
+            stream.write("\nClaude preference. Use {{SKILLS_DIR}}.\n")
         with (self.repo / "instructions/ANTIGRAVITY.md").open("a") as stream:
             stream.write("\nAntigravity preference.\n")
         self.run_installer()
@@ -293,7 +311,7 @@ class InstallerTests(InstallerFixture):
         self.assertIn("Shared preference.", claude)
         self.assertIn("Shared preference.", codex)
         self.assertIn("Shared preference.", antigravity)
-        self.assertIn("Claude preference.", claude)
+        self.assertIn(f"Claude preference. Use {self.home.resolve() / '.claude/skills'}.", claude)
         self.assertNotIn("Claude preference.", codex)
         self.assertNotIn("Claude preference.", antigravity)
         self.assertIn("Antigravity preference.", antigravity)

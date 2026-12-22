@@ -8,9 +8,40 @@ Write for a user with PhD-level training in electrical engineering, with depth i
 * Use types to express constraints.
 * Propose larger changes when they meaningfully simplify the solution.
 * Be careful with destructive actions that are not explicitly requested by the user.
-* Add tests when they verify a meaningful behavior change or failure case. When writing or reviewing tests, read and apply `principles/test-behavior-not-implementation.md` from the installed skills.
+* Add tests when they verify a meaningful behavior change or failure case.
 * While you iterate, run only the test files your change affects. Run the full suite once, on the code you hand off for review, after the last rebase. In a repository with several test suites, or when a PR already has published test results, read and follow `open-pr/test-results.md` from the installed skills for that run instead.
 * When adding or changing code comments, read and follow the no-comments skill's keep list.
+
+## Engineering principles
+
+Apply each principle when its condition matches. Before applying a principle, read its file in full. In the reply, name the decision it changed.
+
+* Refactoring, sizing a diff, or adding a layer. `{{SKILLS_DIR}}/principles/laziness-protocol.md`
+* Core types, data structures, shared state, or setup order. `{{SKILLS_DIR}}/principles/foundational-thinking.md`
+* Sequencing additions, refactors, or rewrites. `{{SKILLS_DIR}}/principles/subtract-before-you-add.md`
+* New requirements in an existing design. `{{SKILLS_DIR}}/principles/redesign-from-first-principles.md`
+* Repeated fixes for an imbalance across actors. `{{SKILLS_DIR}}/principles/attack-the-premise.md`
+* Phased rewrites or migrations. `{{SKILLS_DIR}}/principles/outcome-oriented-execution.md`
+* Product, UX, or feature scope tradeoffs. `{{SKILLS_DIR}}/principles/experience-first.md`
+* Novel interactions or architecture without precedent. `{{SKILLS_DIR}}/principles/exhaust-the-design-space.md`
+* Tracing complex code or adding layers or state. `{{SKILLS_DIR}}/principles/minimize-reader-load.md`
+* Work beyond a couple of obvious edits. `{{SKILLS_DIR}}/principles/build-the-lever.md`
+* Repeated instructions, user corrections, or failed tests. `{{SKILLS_DIR}}/principles/encode-lessons-in-structure.md`
+* Module interfaces, seams, or abstraction depth. `{{SKILLS_DIR}}/principles/deep-modules.md`
+* Stateful logic, many branches, or repeated data shapes. `{{SKILLS_DIR}}/principles/model-the-domain.md`
+* Validation, error handling, or framework adapters. `{{SKILLS_DIR}}/principles/boundary-discipline.md`
+* Type design, signature reviews, or statically typed code. `{{SKILLS_DIR}}/principles/type-system-discipline.md`
+* Operations that must survive crashes or retries. `{{SKILLS_DIR}}/principles/make-operations-idempotent.md`
+* Replacing an internal API still in use. `{{SKILLS_DIR}}/principles/migrate-callers-then-delete-legacy-apis.md`
+* Possible concurrent writes to shared state. `{{SKILLS_DIR}}/principles/separate-before-serializing-shared-state.md`
+* Before declaring work complete. `{{SKILLS_DIR}}/principles/prove-it-works.md`
+* Before measuring, estimating runtime, or using a measurement. `{{SKILLS_DIR}}/principles/explain-the-number.md`
+* Debugging. `{{SKILLS_DIR}}/principles/fix-root-causes.md`
+* Multi-step work, stacked commits, or stacked PRs. `{{SKILLS_DIR}}/principles/sequence-verifiable-units.md`
+* Writing, changing, reviewing, or keeping tests. `{{SKILLS_DIR}}/principles/test-behavior-not-implementation.md`
+* Large outputs, long files, repeated reads, or parallel work. `{{SKILLS_DIR}}/principles/guard-the-context-window.md`
+* Deciding whether to ask permission during authorized work. `{{SKILLS_DIR}}/principles/never-block-on-the-human.md`
+* Delegation, grounding, review, or delivery in workflows that link this principle. `{{SKILLS_DIR}}/principles/scale-the-workflow.md`
 
 ## Questions are read-only
 

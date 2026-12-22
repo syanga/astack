@@ -1,10 +1,11 @@
-"""Check the repository's own skills against the installer's rules and against each other, without installing."""
+"""Check the repository's own skills against the installer's rules and against each other."""
 
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 SOURCE = Path(__file__).resolve().parent.parent
@@ -12,6 +13,22 @@ SKILL_ROOTS = (SOURCE / "skills", SOURCE / "components/marketing/skills")
 
 
 class RepositorySkillsTests(unittest.TestCase):
+    def test_shared_instructions_reference_each_principle_once(self):
+        principles = SOURCE / "skills/principles"
+        names = [path.name for path in principles.glob("*.md") if path.name != "SKILL.md"]
+        shared = (SOURCE / "instructions/AGENTS.md").read_text(encoding="utf-8")
+        references = re.findall(r"{{SKILLS_DIR}}/principles/([^/`\s]+\.md)", shared)
+        self.assertCountEqual(references, names)
+
+    def test_antigravity_instructions_stay_under_16000_bytes(self):
+        with tempfile.TemporaryDirectory() as home:
+            subprocess.run(
+                [sys.executable, "-B", str(SOURCE / "scripts/manage.py"), "install",
+                 "--target", "antigravity", "--home", home],
+                check=True, stdout=subprocess.DEVNULL,
+            )
+            self.assertLess((Path(home) / ".gemini/config/GEMINI.md").stat().st_size, 16_000)
+
     def test_harnesses_name_only_skills_and_hooks_that_exist(self):
         for agent, harness in json.loads((SOURCE / "harnesses.json").read_text(encoding="utf-8")).items():
             for name in harness["skills"]["exclude"]:
