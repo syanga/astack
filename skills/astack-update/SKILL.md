@@ -5,7 +5,11 @@ description: Update astack. Use when asked to update, upgrade, or reinstall asta
 
 # Update astack
 
-When the user only asks whether astack is up to date, follow [Check for an update](#check-for-an-update) and stop there. Otherwise treat invocation as authorization to update and reinstall astack without another confirmation.
+Run the update only when the user asks to update, upgrade, or reinstall astack, or accepts the offer in [Check for an update](#check-for-an-update). Either one authorizes the whole update, including a router restart, without another confirmation.
+
+For any other request, install and restart nothing. To answer whether astack is up to date, follow [Check for an update](#check-for-an-update). To answer which targets are installed, read `targets` in the manifest that [Run the update](#run-the-update) names.
+
+## Run the update
 
 Fetch astack's upstream, then fast-forward its `main` worktree to remote main when possible. Leave unrelated untracked files and directories in place. If local edits, unpublished commits, or conflicting paths prevent the fast-forward, install from a separate clean worktree at remote main. Preserve the existing work and task branches.
 
@@ -30,10 +34,10 @@ When the manifest lists `claude-router` under `components`, update the router af
 
 ## Check for an update
 
-Run the check with the manifest path above. It compares each installed target's commit with `main` on the recorded remote and changes nothing.
+Run the check with the manifest path from [Run the update](#run-the-update). It compares each installed target's commit with `main` on the recorded remote and changes nothing.
 
 ```sh
 python3 <this skill's directory>/scripts/check_update.py <manifest>
 ```
 
-Show the user the line it prints. When the line starts with `update available`, ask whether to update now, and run the update above only if they agree.
+Show the user the line it prints. When the line starts with `update available`, ask whether to update now, and [run the update](#run-the-update) only if they agree.
