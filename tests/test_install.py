@@ -370,6 +370,54 @@ class InstallerTests(InstallerFixture):
         self.assertFalse((self.home / ".claude/skills/test-skill/scripts/helper.sh").exists())
         self.assertFalse((self.home / ".gemini/config/skills/test-skill/SKILL.md").exists())
 
+    def test_cache_only_leftover_directories_are_ignored_and_pruned(self):
+        self.run_installer("--target", "all")
+        self.run_installer("--component", "marketing")
+
+        (self.skill / "SKILL.md").unlink()
+        (self.skill / "scripts/helper.sh").unlink()
+        skill_cache = self.skill / "scripts/__pycache__"
+        skill_cache.mkdir()
+        (skill_cache / "tool.cpython-311.pyc").write_bytes(b"stale")
+
+        retired_marketing = self.repo / "components/marketing/skills/brag-slim"
+        shutil.rmtree(retired_marketing)
+        marketing_cache = retired_marketing / "scripts/__pycache__"
+        marketing_cache.mkdir(parents=True)
+        (marketing_cache / "check_pacing.cpython-311.pyc").write_bytes(b"stale")
+
+        retired_hook_cache = self.repo / "hooks/retired-hook/__pycache__"
+        retired_hook_cache.mkdir(parents=True)
+        (retired_hook_cache / "hook.cpython-311.pyc").write_bytes(b"stale")
+
+        self.run_installer("--target", "all")
+        self.run_installer("--component", "marketing")
+        for root in AGENT_SKILLS.values():
+            self.assertFalse((self.home / root / "test-skill").exists())
+            self.assertFalse((self.home / root / "brag-slim").exists())
+            self.assertTrue((self.home / root / "static-ads/SKILL.md").is_file())
+        for hooks_root in (".claude/hooks", ".agents/hooks", ".gemini/config/hooks"):
+            self.assertFalse((self.home / hooks_root / "retired-hook").exists())
+
+    def test_skill_missing_skill_md_with_non_cache_files_fails_before_writes(self):
+        (self.skill / "SKILL.md").unlink()
+        cache = self.skill / "scripts/__pycache__"
+        cache.mkdir()
+        (cache / "helper.cpython-311.pyc").write_bytes(b"stale")
+        result = self.run_installer(success=False)
+        self.assertIn("SKILL.md", result.stderr)
+        self.assertFalse(self.home.exists())
+
+    def test_marketing_skill_missing_skill_md_with_non_cache_files_fails_before_writes(self):
+        broken = self.repo / "components/marketing/skills/brag-slim"
+        (broken / "SKILL.md").unlink()
+        cache = broken / "scripts/__pycache__"
+        cache.mkdir()
+        (cache / "check_pacing.cpython-311.pyc").write_bytes(b"stale")
+        result = self.run_installer("--component", "marketing", success=False)
+        self.assertIn("SKILL.md", result.stderr)
+        self.assertFalse(self.home.exists())
+
     def test_empty_skills_directory_installs(self):
         shutil.rmtree(self.skill)
         self.run_installer()
