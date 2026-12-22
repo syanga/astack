@@ -10,8 +10,8 @@ Before creating, importing, or modifying a skill, follow the repository-local
 
 Put reusable lessons in the applicable skill or principle, and change history in
 the PR. Keep adaptation records in the manifest and PR instead of separate
-adaptation reports. Discover skills through `astack-help` and installed metadata;
-do not maintain skill inventories in the README or other overview documents.
+adaptation reports. Discover skills through installed metadata; do not maintain
+skill inventories in the README or other overview documents.
 
 ## Verification
 
@@ -24,7 +24,7 @@ exception to the Python script convention. The scripts in
 `skills/run-job/`, `skills/claude-background-jobs/`,
 `skills/codex-background-jobs/`, `skills/restore-skills/`,
 `skills/long-run-guard/`, `skills/claude-merge-gate/`, and
-`skills/hillclimb-council/` also run on Python 3.9. Agents, Claude Code hooks,
+`skills/hillclimb/` also run on Python 3.9. Agents, Claude Code hooks,
 and Codex hooks run them with the system `python3`, which is 3.9 on stock macOS.
 `scripts/jobgate.py` and the vendored `scripts/_vendor/tomllib` also run on
 Python 3.9, because repositories' commands run jobgate with the `python3` on

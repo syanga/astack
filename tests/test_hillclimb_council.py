@@ -1,4 +1,4 @@
-"""Offline unit tests for skills/hillclimb-council/scripts/ballot.py."""
+"""Offline unit tests for skills/hillclimb/scripts/ballot.py."""
 import json
 from pathlib import Path
 import subprocess
@@ -8,7 +8,7 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
-BALLOT = REPO / 'skills/hillclimb-council/scripts/ballot.py'
+BALLOT = REPO / 'skills/hillclimb/scripts/ballot.py'
 
 
 class BallotScriptTests(unittest.TestCase):

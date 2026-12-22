@@ -83,12 +83,12 @@ sys.exit(code)
 
 
 class HookTests(HookFixture):
-    def install_stale(self, *extra):
+    def install_stale(self):
         shipped = self.root / "stale-scripts"
         shutil.copytree(SCRIPTS, shipped)
         runner = shipped / "gitleaks_pre_push.py"
         runner.write_text(runner.read_text().replace('"--text", ', ''))
-        self.manage("install", *extra, scripts=shipped)
+        self.manage(scripts=shipped)
 
     def payload_snapshot(self):
         return {p.name: (p.read_bytes(), git_hooks.record(p))
@@ -292,26 +292,6 @@ class HookTests(HookFixture):
         old.chmod(0o755)
         self.manage()
         self.assertNotEqual(self.invoke().returncode, 0)
-
-    def test_replace_gstack_skips_guard_chains_local_and_restores(self):
-        old = self.hooks / "pre-push"
-        old.write_bytes(b"#!/bin/sh\n" + git_hooks.GSTACK_MARKER + b"\nexit 9\n")
-        old.chmod(0o755)
-        before = old.read_bytes()
-        local = self.hooks / "pre-push.local"
-        local.write_text('#!/bin/sh\ncat > "$(dirname "$0")/local-seen"\n')
-        local.chmod(0o755)
-        self.manage(ok=False)
-        self.assertEqual(old.read_bytes(), before)
-        self.install_stale("--replace-gstack")
-        before_local = git_hooks.record(local)
-        self.manage()
-        self.assertEqual(git_hooks.record(local), before_local)
-        self.assertEqual(self.invoke().returncode, 0)
-        self.assertTrue((self.hooks / "local-seen").exists())
-        self.manage("uninstall")
-        self.assertEqual(old.read_bytes(), before)
-        self.assertTrue(local.exists())
 
     def test_refuses_custom_hooks_path_symlinks_and_unrelated_backups(self):
         custom = self.root / "shared-hooks"

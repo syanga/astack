@@ -14,7 +14,7 @@ Follow [STATE.md's resume procedure](../orchestrate/STATE.md#resume) for ownersh
 
 ## Resume other work
 
-1. Reconstruct the current state. Check the branch and worktree, what landed, pending work, and recorded decisions. For Wayfinder, read the map and current claims through its chosen tracker. Confirm the prior owner has stopped or transferred the scope before taking over writes. Apply recorded holds before verification or writes. A session change alone does not release a hold.
+1. Reconstruct the current state. Check the branch and worktree, what landed, pending work, and recorded decisions. For a decision map, read the map and current claims through its chosen tracker. Confirm the prior owner has stopped or transferred the scope before taking over writes. Apply recorded holds before verification or writes. A session change alone does not release a hold.
 2. Verify inherited claims against the original goal through [prove it works](../principles/prove-it-works.md). Reuse evidence that identifies the current artifact and meets the receiving skill's acceptance rules. Recheck claims when relevant code, environment, or acceptance criteria changed, or supporting evidence is missing. Explain why a repeated check is needed. Report any check prevented by a hold as pending.
 3. Select the next action from the verified state. Decide whether to continue execution, deliver completed findings, revisit a prior conclusion, or investigate a failed run. Keep the action within the hold's scope and remaining approvals.
 4. Continue through the matching astack skill within the user's authorization. That skill owns execution and task-specific acceptance.

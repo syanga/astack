@@ -12,5 +12,3 @@ Make the compiler reject impossible states, mismatched primitives, and unhandled
 - **Make matches exhaustive**, so that a new variant fails compilation until every match handles it.
 - **Derive types from authoritative schemas.** When a schema file owns a shape, derive the type from it instead of hand-rolling a parallel one, per [encode lessons in structure](encode-lessons-in-structure.md).
 - **Strengthen a type only where partiality appears.** A runtime assertion or a "should never happen" throw marks a type that is too weak. Push the check into the type, then stop. Prefer total functions. `sum` takes a plain list, and `head` takes a non-empty one.
-
-For TypeScript syntax, read [typescript-best-practices](../typescript-best-practices/SKILL.md).

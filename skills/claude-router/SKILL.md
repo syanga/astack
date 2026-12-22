@@ -59,7 +59,7 @@ terminal, and say which reason applies:
 | `claude-router stop` | Stops the router. |
 | `claude-router start` | Starts the router and turns it on at login. |
 | `claude-router direct` | Stops the router and restores Claude Code's settings. |
-| `cd CHECKOUT && ./install.sh --component claude-router` | Builds the router. Over an activated router, it restarts the service. `astack-update` runs it itself, because invoking that skill authorizes the restart. |
+| `cd CHECKOUT && ./install.sh --component claude-router` | Builds the router. Over an activated router, it restarts the service. `astack-update` runs it itself, but only after the user asks to update, upgrade, or reinstall astack, or accepts its update offer. That authorizes the restart. Asking for astack's status does not. |
 
 `NAME` is the user's label for an account, such as `work`. With `-no-browser`,
 `setup`, `account add`, and `login` print the sign-in URL. `account remove`
