@@ -19,6 +19,20 @@ the session's working directory and allows the merge when all of these hold:
   Skipped and neutral checks count as neither.
 - No human reviewer's latest approval, change request, or dismissal is a change
   request. Change requests from bot accounts do not block.
+- When the PR changes a UI file, its body has visual evidence or says why there
+  is none.
+
+A UI file is one whose name ends, in any case, in `.tsx`, `.jsx`, `.css`,
+`.scss`, `.sass`, `.less`, `.html`, `.svelte`, `.vue`, `.swift`, or `.kt`. Visual
+evidence is an image or video URL that starts with
+`https://github.com/user-attachments/assets/` or
+`https://user-images.githubusercontent.com/`. A PR that changes no visual output
+needs this line instead, with nothing else on it and at least three characters
+of reason:
+
+```text
+Visual evidence: none (<reason>)
+```
 
 `--disable-auto`, `--help`, and `-h` pass without a check.
 
@@ -30,9 +44,9 @@ commit message that mentions `gh pr merge`. Its deny message asks for the lone
 form and says how to write or search for text that mentions a PR merge.
 
 Once the hook checks a merge, it fails closed. It denies the merge when `gh`
-fails or times out. If the event is malformed, or the script
-or `python3` is missing, the hook exits with code 1, and the harness reports the
-hook error and runs the command.
+fails, times out, or returns no usable file list. If the event is malformed, or
+the script or `python3` is missing, the hook exits with code 1, and the harness
+reports the hook error and runs the command.
 
 Claude Code gets a denial as `hookSpecificOutput` JSON with
 `permissionDecision: "deny"`. Codex gets it as exit code 2 with the reason on
@@ -49,4 +63,6 @@ otherwise.
 The hook has no override. It misses merges in the GitHub web interface, in
 tools other than the shell tool, through `gh` or shell aliases, in scripts that run the merge
 themselves, in text built to hide the words, and pushes straight to the base
-branch. It checks that the head is verified, not that anyone reviewed it.
+branch. It checks that the head is verified, not that anyone reviewed it. It
+checks that visual evidence exists, not that it shows the change. `gh pr view`
+lists only a PR's first 100 files, so the hook misses a UI file after those.

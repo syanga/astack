@@ -25,6 +25,9 @@ PASSED = {'SUCCESS'}
 IGNORED = {'NEUTRAL', 'SKIPPED'}
 FAILED = {'FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'}
 DECIDING_REVIEWS = {'APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'}
+UI_EXTENSIONS = ('.tsx', '.jsx', '.css', '.scss', '.sass', '.less', '.html', '.svelte', '.vue', '.swift', '.kt')
+VISUAL_EVIDENCE = re.compile(r'https://(?:github\.com/user-attachments/assets|user-images\.githubusercontent\.com)/\w|'
+                             r'^[ \t]*Visual evidence: none \((?:[^\S\n]*\S){3}.*\)\s*$', re.MULTILINE)
 GH_TIMEOUT_SECONDS = 25
 NOT_ALONE = ('This command mentions a PR merge in a form the merge gate cannot check. Run the merge alone on one '
              'line, with literal values, separate flags, and no quotes or shell syntax: gh pr merge <number> '
@@ -35,6 +38,9 @@ NOT_ALONE = ('This command mentions a PR merge in a form the merge gate cannot c
 UNVERIFIED = ('{url} at head {head} is not verified: {problems}. Run the tests that cover the change and publish them '
               'with python3 {script} post-tests, as {results} describes, wait for pending checks, fix failing ones, '
               'and address change requests. If the user wants this merge anyway, ask them to merge it themselves.')
+NO_VISUAL_EVIDENCE = ('missing visual evidence for UI changes (attach screenshots or a recording with gh pr edit '
+                      '--attach, or, when no visual output changed, add "Visual evidence: none (<reason>)" on its own '
+                      'line in the PR body)')
 UNPINNED = 'Pass --match-head-commit {head} so the merge lands the verified head of {url}.'
 
 
@@ -93,7 +99,7 @@ def check_state(check: dict) -> str | None:
     return check.get('conclusion') if check.get('status') == 'COMPLETED' else 'PENDING'
 
 
-def problems(checks: list, reviews: list) -> list:
+def problems(checks: list, reviews: list, paths: list, body: str) -> list:
     states = [(check.get('name') or check.get('context'), check_state(check)) for check in checks]
     found = ['{} check {}'.format(state.lower(), name) for name, state in states if state in FAILED]
     found += ['pending check {}'.format(name) for name, state in states
@@ -106,6 +112,8 @@ def problems(checks: list, reviews: list) -> list:
             decisions[review['login']] = review['state']
     found += ['changes requested by {}'.format(login) for login, state in decisions.items()
               if state == 'CHANGES_REQUESTED']
+    if any(path.lower().endswith(UI_EXTENSIONS) for path in paths) and not VISUAL_EVIDENCE.search(body):
+        found.append(NO_VISUAL_EVIDENCE)
     return found
 
 
@@ -115,19 +123,22 @@ def refusal(request: MergeRequest, cwd: str) -> str | None:
     try:
         pr = json.loads(gh(['pr', 'view', *([request.selector] if request.selector else []),
                             *(['--repo', request.repo] if request.repo else []),
-                            '--json', 'url,headRefOid,statusCheckRollup'], cwd, deadline))
+                            '--json', 'url,headRefOid,statusCheckRollup,files,body'], cwd, deadline))
         head = pr['headRefOid']
         if not isinstance(head, str) or not head:
             raise ValueError('gh returned no head commit')
         url = pr.get('url') or label
         if request.head != head:
             return UNPINNED.format(head=head, url=url)
+        if not isinstance(pr.get('files'), list):
+            raise ValueError('gh returned no file list')
+        paths = [file['path'] for file in pr['files']]
         host, owner, name, _, number = url.split('/')[2:7]
         reviews = [json.loads(line) for line in gh(
             ['api', '--hostname', host, '--paginate', 'repos/{}/{}/pulls/{}/reviews'.format(owner, name, number),
              '--jq', '.[] | {login: .user.login, type: .user.type, state: .state}'], cwd, deadline).splitlines()
             if line.strip()]
-        found = problems(pr.get('statusCheckRollup') or [], reviews)
+        found = problems(pr.get('statusCheckRollup') or [], reviews, paths, pr.get('body') or '')
     except Exception as error:
         return 'Could not check PR {}: {}'.format(label, error)
     if found:
