@@ -38,7 +38,8 @@ def python_comments(source):
             header = False
 
 
-JSX_OPEN = re.compile(r"<(?:>|([a-zA-Z_$][\w$.:-]*)(?!\s+extends\b)(?=[\s/>]))")
+JSX_OPEN = re.compile(r"<(?:>|(?!const\s+)[a-zA-Z_$][\w$.:-]*(?!\s*(?:extends\b|=))(?=[\s/<>]))")
+TSX_GENERIC = re.compile(r"<[a-zA-Z_$][\w$]*\s*>\s*\((?:(?!</).)*?\)\s*=>", re.S)
 TEMPLATE_PART = re.compile(r"(?:\\[\s\S]|[^$`\\]|\$(?!\{))+")
 JSX_TEXT = re.compile(r"[^{<]+")
 
@@ -75,6 +76,12 @@ def slash_comments(source, suffix):
             expression = False
         elif mode == "text" and (match := JSX_TEXT.match(source, pos)):
             pos = match.end()
+        elif mode in ("tag", "type") and char == "<":
+            modes.append("type")
+            pos += 1
+        elif mode == "type" and char == ">" and source[pos - 1] != "=":
+            modes.pop()
+            pos += 1
         elif mode == "tag" and source.startswith("/>", pos):
             modes.pop()
             pos += 2
@@ -82,7 +89,9 @@ def slash_comments(source, suffix):
         elif mode == "tag" and char == ">":
             modes[-1] = "text"
             pos += 1
-        elif jsx and (mode == "text" or expression) and JSX_OPEN.match(source, pos):
+        elif (jsx and (mode == "text" or (mode == "code" and expression))
+              and JSX_OPEN.match(source, pos)
+              and not (suffix == ".tsx" and mode == "code" and TSX_GENERIC.match(source, pos))):
             header = False
             modes.append("tag")
             pos += 1
@@ -116,6 +125,7 @@ def slash_comments(source, suffix):
                 expression = token in {
                     "(", "[", "{", "=", ":", ",", ";", "!", "?", "&", "|", "+", "-", "*",
                     "%", "~", "^", ">", "return", "throw", "case", "yield", "await", "typeof",
+                    "}", "else", "do", "in", "of", "void", "delete", "instanceof", "new",
                 }
                 if token == "(":
                     parens.append(previous in {"if", "while", "for", "with"})
@@ -132,7 +142,7 @@ def slash_comments(source, suffix):
 def suppressed_rules(text):
     text = URL.sub("", text)
     for match in SUPPRESSION.finditer(text):
-        kind = re.sub(r":\s*", ": ", match.group().lower())
+        kind = re.sub(r"\s+", " ", re.sub(r":\s*", ": ", match.group().lower()))
         tail = text[match.end():].strip().removesuffix("*/").strip()
         rules = ""
         if kind.startswith("eslint-disable"):
@@ -148,7 +158,7 @@ def suppressed_rules(text):
             yield kind
 
 
-def violation(path, comment, allowed):
+def violation(path, comment, allowed, license_header):
     line, text, header = comment
     rules = set(suppressed_rules(text))
     if rules:
@@ -156,7 +166,7 @@ def violation(path, comment, allowed):
         if missing:
             return "unapproved suppression: " + ", ".join(missing)
         return None
-    if URL.search(text) or (header and LICENSE.match(text.lstrip("#/*! \t\n"))):
+    if license_header or URL.search(text):
         return None
     if header and line == 1 and text.startswith("#!"):
         return None
@@ -215,14 +225,21 @@ def check(path, lines, allowed):
             comments = python_comments(stream.read())
     else:
         comments = slash_comments(path.read_text(encoding="utf-8-sig"), path.suffix)
+    next_license_line = None
     for comment in comments:
         line = comment.line
+        line_comment = comment.text.startswith(("#", "//"))
+        license_header = comment.header and (
+            (line_comment and line == next_license_line)
+            or LICENSE.match(comment.text.lstrip("#/*! \t\n")) is not None
+        )
+        next_license_line = line + 1 if license_header and line_comment else None
         if lines is not None:
             end = line + comment.text.count("\n")
             line = next((n for n in range(line, end + 1) if n in lines), None)
             if line is None:
                 continue
-        reason = violation(path, comment, allowed)
+        reason = violation(path, comment, allowed, license_header)
         if reason:
             yield f"{path}:{line}: {reason}"
 

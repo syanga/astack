@@ -45,6 +45,31 @@ class CommentLintTests(unittest.TestCase):
                    "/* See\n * https://example.com/issue/2 */\n")
         self.check("tool.py", "lib.py", "mod.ts", "app.go")
 
+    def test_license_headers_end_at_blank_lines_or_code(self):
+        self.write("lib.py", "# Copyright 2026 Acme\n# All rights reserved.\n\n# narrate\n")
+        self.write("lib.go", "// Copyright 2026 The Go Authors. All rights reserved.\n"
+                   "// Use of this source code is governed by a BSD-style\n"
+                   "// license that can be found in the LICENSE file.\n"
+                   "package lib // narrate\n")
+        output = self.check("lib.py", "lib.go", status=1)
+        self.assertEqual([line.split(": ")[0] for line in output.splitlines()], ["lib.py:4", "lib.go:4"])
+
+    def test_license_continuation_still_requires_suppression_approval(self):
+        self.write("lib.py", "# Copyright 2026 Acme\n# noqa: F401\n")
+        self.assertIn("lib.py:2: unapproved suppression: F401", self.check("lib.py", status=1))
+
+    def test_diff_accepts_continuation_of_unchanged_license(self):
+        self.git("init")
+        self.write("lib.py", "# Copyright 2026 Acme\n")
+        self.commit_base()
+        self.write("lib.py", "# Copyright 2026 Acme\n# All rights reserved.\n")
+        self.check("--diff", "HEAD")
+
+    def test_coverage_approval_ignores_extra_spaces(self):
+        self.write("a.py", "x = 1  # pragma:  no  cover\n")
+        self.assertIn("unapproved suppression: pragma: no cover", self.check("a.py", status=1))
+        self.check("a.py", "--allow-suppression", "a.py:pragma: no cover")
+
     def test_approved_python_rules_and_unapproved_codes(self):
         self.write("a.py", "x = 1  # noqa: F401, E501\ny = 0  # type: ignore[attr-defined]\n")
         args = ["a.py", "--allow-suppression", "a.py:attr-defined", "--allow-suppression", "a.py:F401"]
@@ -75,6 +100,11 @@ const t = `// eslint-disable
 const s = "https://example.com/\" // text";
 ''')
         self.check(*files)
+
+    def test_regex_literals_after_block_and_else(self):
+        self.write("a.js", "if (ok) { foo(); }\n/[/*]/.test(s);\n"
+                   "if (ok) foo();\nelse /[//]/.test(s);\n")
+        self.check("a.js")
 
     def test_template_expressions_contain_real_code(self):
         self.write("app.ts", "const s = `a ${`b ${{x: 1}.x /* narrate */}`} // text`;\n"
@@ -157,6 +187,37 @@ const tail = 1; // narrate
         self.assertEqual(len(output.splitlines()), 2)
         self.assertIn("view.tsx:4:", output)
         self.assertIn("view.tsx:5:", output)
+
+    def test_tsx_generic_signatures_do_not_hide_comments(self):
+        for signature in ("const fn = <const T>(x: T) => x;", "type Fn = <T = string>(x: T) => T;"):
+            with self.subTest(signature=signature):
+                self.write("fn.tsx", signature + " // narrate should be caught\n")
+                self.assertIn("fn.tsx:1: remove comment", self.check("fn.tsx", status=1))
+
+    def test_tsx_single_type_parameter_keeps_following_comments(self):
+        for signature in ("type G = <T>(x: T) => T;",
+                          "type G = <Item>(x: { a: Item; b: List<Item> }) => Item;"):
+            with self.subTest(signature=signature):
+                self.write("fn.tsx", signature + "\n// add one\n")
+                self.assertIn("fn.tsx:2: remove comment", self.check("fn.tsx", status=1))
+
+    def test_tsx_generic_components_keep_attribute_and_trailing_comments(self):
+        self.write("view.tsx", """const node = <div>
+  <List<string>
+    // narrate
+    items={items} />
+  <Action<Plan, Result>
+    // @ts-ignore
+    run={run} />
+  <p>(optional) // text</p>
+</div>;
+// add one
+""")
+        output = self.check("view.tsx", status=1)
+        self.assertEqual(len(output.splitlines()), 3)
+        self.assertIn("view.tsx:3: remove comment", output)
+        self.assertIn("view.tsx:6: unapproved suppression: @ts-ignore", output)
+        self.assertIn("view.tsx:10: remove comment", output)
 
     def test_diff_recognizes_renames_and_local_additions(self):
         self.git("init")
