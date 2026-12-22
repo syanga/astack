@@ -11,6 +11,7 @@ Write for a user with PhD-level training in electrical engineering, with depth i
 * Add tests when they verify a meaningful behavior change or failure case.
 * While you iterate, run only the test files your change affects. Run the full suite once, on the code you hand off for review, after the last rebase. In a repository with several test suites, or when a PR already has published test results, read and follow `open-pr/test-results.md` from the installed skills for that run instead.
 * When adding or changing code comments, read and follow the no-comments skill's keep list.
+* When starting a repo or adding its first package without boundary or comment lint, offer `{{SKILLS_DIR}}/setup-repo-guardrails/SKILL.md`.
 
 ## Engineering principles
 

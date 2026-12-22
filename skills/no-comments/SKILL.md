@@ -15,22 +15,22 @@ Use the files or diff the caller names. With no caller scope, use the current di
 
 ## Keep list
 
-Only these comments survive. Each of the first four survives only with proof that it concerns something outside this repository or a contract this repository publishes. The last two need the lookups they describe:
+Keep only these comments.
 
-- A legal or license header.
-- Behaviour forced by an external dependency, platform, vendor, or protocol we cannot change. Behaviour a reader would not expect from the names and types in our own code does not qualify. Delete that comment and flag the symbol.
-- A doc comment that defines a public API contract.
-- An issue or RFC link that explains a constraint the code cannot express.
-- `// prettier-ignore`, and a lint or type suppression whose rule is faulty, pedantic, or style-only. Look up the rule for every `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, and similar suppression in scope, including the ones you did not write. If the rule catches real bugs or protects correctness or safety and the next entry does not keep the suppression, delete it and flag the symbol.
-- A suppression that the repository's agent rule table, in `AGENTS.md` or else `CLAUDE.md`, records as an approved exception for that file and rule, with an approver and an expiry date that has not passed.
+- A legal or license header, such as an SPDX identifier, copyright notice, or MIT license.
+- An external `http://` or `https://` link to an issue, RFC, spec, vendor document, or upstream tracker that explains a constraint the code cannot express.
+- A public API doc comment required by the documentation contract of an SDK or library this repo publishes to external users.
+- A tool directive, such as a first-line shebang, `// prettier-ignore`, `//go:build`, `// +build`, `//go:embed`, `//go:generate`, or a Python encoding declaration such as `# coding: utf-8`.
 
-When unsure whether a keep-list entry applies, delete the comment.
+Check the rule table in `AGENTS.md` or, if absent, `CLAUDE.md` for every type, lint, or coverage suppression. This includes `# type: ignore`, `# noqa`, `//nolint`, `eslint-disable`, `@ts-ignore`, `@ts-nocheck`, and `@ts-expect-error`. Keep a suppression only if the row names that file and rule, an approver, and an expiry date that has not passed. A URL never grants approval. Delete unchecked suppressions and flag the symbol.
+
+When unsure, delete the comment. To enforce URL-only comments and suppression approvals in CI, use [setup-repo-guardrails](../setup-repo-guardrails/SKILL.md).
 
 ## Delete these
 
 Delete the whole comment rather than shortening it.
 
-- Narration, banners, commented-out code, and workaround justifications. In a test or verify script the assertion message documents the step.
+- Narration, banners, commented-out code, and workaround justifications without a qualifying URL. In a test or verify script the assertion message documents the step.
 - A claim comment, such as `IMPORTANT`, `too risky`, or `fine for now`, and any long justification. A claim is not proof. Read the nearby code, run `git log -L <start>,<end>:<file>` on the lines, and read the PR that introduced the comment. The history decides whether the claim is still true on a live path. A claim that is still true and matches a keep-list entry stays. Anything else goes.
 - A constraint comment, such as `do not remove`, `do not change wording`, or `talk to X before changing`. First apply the keep-list test above. When the constraint concerns something we can change, offer the cheapest in-scope type, runtime check, test, or lint, local or CI, that encodes it, and wait for the user's approval. Unattended, treat it as not approved. If approved, encode the constraint, then delete the comment. Otherwise delete the comment, report the constraint open, and sketch the encoding.
 
