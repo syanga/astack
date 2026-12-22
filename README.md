@@ -68,9 +68,14 @@ For contribution rules, see [AGENTS.md](AGENTS.md).
 
 astack installs Codex hooks from
 [settings/codex-hooks.json](settings/codex-hooks.json) into
-`$CODEX_HOME/hooks.json`. Codex skips a new or changed hook until you trust it.
-After an install that changes the hooks, start Codex, run `/hooks`, and trust
-the astack hooks.
+`$CODEX_HOME/hooks.json`. Codex skips any new or modified hook until you trust
+it. `./install.sh` checks your Codex hook trust state read-only and prints a
+`TODO Codex hook trust` reminder while any astack hook still needs approval.
+
+To trust them:
+
+1. Start Codex (`codex`) and run `/hooks` (or open **Settings > Hooks** in the Codex Desktop app).
+2. Select each untrusted or modified `astack:` hook (`astack: check PR merge gate`, `astack: restore skills (1/8)` through `(8/8)`, and `astack: check long-run guard`) and trust it.
 
 ## Install the optional Claude router
 
