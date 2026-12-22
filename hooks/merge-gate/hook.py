@@ -26,8 +26,25 @@ IGNORED = {'NEUTRAL', 'SKIPPED'}
 FAILED = {'FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'}
 DECIDING_REVIEWS = {'APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'}
 UI_EXTENSIONS = ('.tsx', '.jsx', '.css', '.scss', '.sass', '.less', '.html', '.svelte', '.vue', '.swift', '.kt')
-VISUAL_EVIDENCE = re.compile(r'https://(?:github\.com/user-attachments/assets|user-images\.githubusercontent\.com)/\w|'
-                             r'^[ \t]*Visual evidence: none \((?:[^\S\n]*\S){3}.*\)\s*$', re.MULTILINE)
+HIDDEN_MARKDOWN = re.compile(
+    r'<!--.*?-->|^ {0,3}<!--(?!.*-->).*|'
+    r'^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?(?:^[ \t>]*(?P=fence)[`~]*[ \t]*$|\Z)|'
+    r'(?P<inline_code>(?<![`\\])(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`))',
+    re.DOTALL | re.MULTILINE)
+UNLINK_INLINE_CODE = str.maketrans({'/': '_', '\n': ' '})
+INDENTED_BLOCK = re.compile(r'(?:\A|^[ \t]*\n)(?:(?: {4}|\t)[^\n]*\n?)+', re.MULTILINE)
+UNINDENTED_LINE = re.compile(r'^\S.*', re.MULTILINE)
+LIST_ITEM = re.compile(r'(?:[-*+]|\d+[.)])[ \t]')
+ATTACHMENT = (r'https://(?:github\.com/user-attachments/assets/[\w-]+|user-images\.githubusercontent\.com/(?:[\w-]+/)+'
+              r'[\w.%-]+\.(?:png|jpe?g|gif|webp|svg|bmp|mp4|mov|webm))(?:[?#][^\s"\'<>()]*)?')
+LINKS = re.compile(
+    r'(?P<attachment>!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*' + ATTACHMENT + r'(?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\)|'
+    r'<(?:img|video)(?:\s+(?!src[\s=])[^\s=<>"\'/]+(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\'<>]+))?)*'
+    r'\s+src\s*=\s*(?P<quote>["\']?)' + ATTACHMENT + r'(?P=quote)(?=[\s/>])[^<>]*>|'
+    r'(?<!\S)' + ATTACHMENT + r'(?!\S))|'
+    r'!?\[[^\[\]]*\]\([^)]*\)|</?[a-z](?:"[^"]*"|\'[^\']*\'|[^"\'<>])*>', re.IGNORECASE)
+NO_VISUAL_CHANGE = re.compile(r'^ {0,3}Visual evidence: none \((?![\s`]*<[^<>\n]*>[\s`]*\)[ \t]*$)'
+                              r'(?:[^\S\n]*\S){3}.*\)[ \t]*$', re.MULTILINE)
 GH_TIMEOUT_SECONDS = 25
 NOT_ALONE = ('This command mentions a PR merge in a form the merge gate cannot check. Run the merge alone on one '
              'line, with literal values, separate flags, and no quotes or shell syntax: gh pr merge <number> '
@@ -38,9 +55,13 @@ NOT_ALONE = ('This command mentions a PR merge in a form the merge gate cannot c
 UNVERIFIED = ('{url} at head {head} is not verified: {problems}. Run the tests that cover the change and publish them '
               'with python3 {script} post-tests, as {results} describes, wait for pending checks, fix failing ones, '
               'and address change requests. If the user wants this merge anyway, ask them to merge it themselves.')
-NO_VISUAL_EVIDENCE = ('missing visual evidence for UI changes (attach screenshots or a recording with gh pr edit '
-                      '--attach, or, when no visual output changed, add "Visual evidence: none (<reason>)" on its own '
-                      'line in the PR body)')
+ADD_VISUAL_EVIDENCE = ('(attach screenshots or a recording with gh pr edit --attach, or, when no visual output changed, '
+                       'add "Visual evidence: none (<reason>)" on its own line in the PR body, with a reason of at least '
+                       '3 non-whitespace characters)')
+NO_VISUAL_EVIDENCE = 'missing visual evidence for UI changes ' + ADD_VISUAL_EVIDENCE
+UNLISTED_FILES = ('missing visual evidence for a PR with files the gate cannot see: it changes {changed} files, and gh '
+                  'truncated the list to {listed} (it lists at most 100), so the rest may include UI changes '
+                  + ADD_VISUAL_EVIDENCE)
 UNPINNED = 'Pass --match-head-commit {head} so the merge lands the verified head of {url}.'
 
 
@@ -99,7 +120,40 @@ def check_state(check: dict) -> str | None:
     return check.get('conclusion') if check.get('status') == 'COMPLETED' else 'PENDING'
 
 
-def problems(checks: list, reviews: list, paths: list, body: str) -> list:
+def visible_markdown(body: str) -> str:
+    text = HIDDEN_MARKDOWN.sub(lambda hidden: (hidden['inline_code'] or ' ').translate(UNLINK_INLINE_CODE),
+                               body.replace('\r\n', '\n'))
+
+    def drop_unless_in_list(block: re.Match) -> str:
+        above = UNINDENTED_LINE.findall(text, 0, block.start())
+        return block[0] if above and LIST_ITEM.match(above[-1]) else '\n'
+
+    return INDENTED_BLOCK.sub(drop_unless_in_list, text)
+
+
+def has_visual_evidence(body: str) -> bool:
+    text = visible_markdown(body)
+    return (NO_VISUAL_CHANGE.search(text) is not None
+            or any(link['attachment'] for link in LINKS.finditer(text)))
+
+
+def visual_evidence_problem(paths: list, changed_files: int, body: str) -> str | None:
+    changes_ui = any(path.lower().endswith(UI_EXTENSIONS) for path in paths)
+    if not (changes_ui or changed_files > len(paths)) or has_visual_evidence(body):
+        return None
+    return NO_VISUAL_EVIDENCE if changes_ui else UNLISTED_FILES.format(changed=changed_files, listed=len(paths))
+
+
+def changed_paths(files: object) -> list:
+    if not isinstance(files, list):
+        raise ValueError('gh returned no file list')
+    paths = [file.get('path') if isinstance(file, dict) else None for file in files]
+    if not all(isinstance(path, str) and path for path in paths):
+        raise ValueError('gh returned a changed file without a path')
+    return paths
+
+
+def problems(checks: list, reviews: list) -> list:
     states = [(check.get('name') or check.get('context'), check_state(check)) for check in checks]
     found = ['{} check {}'.format(state.lower(), name) for name, state in states if state in FAILED]
     found += ['pending check {}'.format(name) for name, state in states
@@ -112,8 +166,6 @@ def problems(checks: list, reviews: list, paths: list, body: str) -> list:
             decisions[review['login']] = review['state']
     found += ['changes requested by {}'.format(login) for login, state in decisions.items()
               if state == 'CHANGES_REQUESTED']
-    if any(path.lower().endswith(UI_EXTENSIONS) for path in paths) and not VISUAL_EVIDENCE.search(body):
-        found.append(NO_VISUAL_EVIDENCE)
     return found
 
 
@@ -123,22 +175,27 @@ def refusal(request: MergeRequest, cwd: str) -> str | None:
     try:
         pr = json.loads(gh(['pr', 'view', *([request.selector] if request.selector else []),
                             *(['--repo', request.repo] if request.repo else []),
-                            '--json', 'url,headRefOid,statusCheckRollup,files,body'], cwd, deadline))
+                            '--json', 'url,headRefOid,statusCheckRollup,files,changedFiles,body'], cwd, deadline))
         head = pr['headRefOid']
         if not isinstance(head, str) or not head:
             raise ValueError('gh returned no head commit')
         url = pr.get('url') or label
         if request.head != head:
             return UNPINNED.format(head=head, url=url)
-        if not isinstance(pr.get('files'), list):
-            raise ValueError('gh returned no file list')
-        paths = [file['path'] for file in pr['files']]
+        paths, changed_files, body = changed_paths(pr.get('files')), pr.get('changedFiles'), pr.get('body')
+        if type(changed_files) is not int:
+            raise ValueError('gh returned no changed file count')
+        if not isinstance(body, str):
+            raise ValueError('gh returned no PR body')
         host, owner, name, _, number = url.split('/')[2:7]
         reviews = [json.loads(line) for line in gh(
             ['api', '--hostname', host, '--paginate', 'repos/{}/{}/pulls/{}/reviews'.format(owner, name, number),
              '--jq', '.[] | {login: .user.login, type: .user.type, state: .state}'], cwd, deadline).splitlines()
             if line.strip()]
-        found = problems(pr.get('statusCheckRollup') or [], reviews, paths, pr.get('body') or '')
+        found = problems(pr.get('statusCheckRollup') or [], reviews)
+        evidence_problem = visual_evidence_problem(paths, changed_files, body)
+        if evidence_problem:
+            found.append(evidence_problem)
     except Exception as error:
         return 'Could not check PR {}: {}'.format(label, error)
     if found:

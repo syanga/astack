@@ -24,15 +24,30 @@ the session's working directory and allows the merge when all of these hold:
 
 A UI file is one whose name ends, in any case, in `.tsx`, `.jsx`, `.css`,
 `.scss`, `.sass`, `.less`, `.html`, `.svelte`, `.vue`, `.swift`, or `.kt`. Visual
-evidence is an image or video URL that starts with
-`https://github.com/user-attachments/assets/` or
-`https://user-images.githubusercontent.com/`. A PR that changes no visual output
-needs this line instead, with nothing else on it and at least three characters
-of reason:
+evidence is an image or video attached to GitHub, at one of these URLs:
+
+- `https://github.com/user-attachments/assets/<id>`
+- `https://user-images.githubusercontent.com/<path>`, where the path ends in
+  `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`, `.bmp`, `.mp4`, `.mov`, or
+  `.webm`
+
+The body must show it as a bare URL with only whitespace around it, a Markdown
+image, or the `src` of an `<img>` or `<video>` tag. An attachment URL inside
+another URL does not count, and neither does a plain Markdown link. A PR that
+changes no visual output needs this line instead, with nothing else on it:
 
 ```text
 Visual evidence: none (<reason>)
 ```
+
+The reason needs at least three non-whitespace characters. A placeholder in angle
+brackets, such as the literal `<reason>`, does not count. The hook ignores
+evidence and exemption lines in code and HTML comments.
+
+`gh pr view` lists only a PR's first 100 files. When the PR's `changedFiles` count
+is higher than the number of files listed and no listed file is a UI file, the hook
+cannot rule out a UI change. It then requires visual evidence or the exemption
+line, even if the PR changes no UI file.
 
 `--disable-auto`, `--help`, and `-h` pass without a check.
 
@@ -44,9 +59,9 @@ commit message that mentions `gh pr merge`. Its deny message asks for the lone
 form and says how to write or search for text that mentions a PR merge.
 
 Once the hook checks a merge, it fails closed. It denies the merge when `gh`
-fails, times out, or returns no usable file list. If the event is malformed, or
-the script or `python3` is missing, the hook exits with code 1, and the harness
-reports the hook error and runs the command.
+fails, times out, or returns an unusable file list, file count, or PR body. If the
+event is malformed, or the script or `python3` is missing, the hook exits with
+code 1, and the harness reports the hook error and runs the command.
 
 Claude Code gets a denial as `hookSpecificOutput` JSON with
 `permissionDecision: "deny"`. Codex gets it as exit code 2 with the reason on
@@ -64,5 +79,4 @@ The hook has no override. It misses merges in the GitHub web interface, in
 tools other than the shell tool, through `gh` or shell aliases, in scripts that run the merge
 themselves, in text built to hide the words, and pushes straight to the base
 branch. It checks that the head is verified, not that anyone reviewed it. It
-checks that visual evidence exists, not that it shows the change. `gh pr view`
-lists only a PR's first 100 files, so the hook misses a UI file after those.
+checks that visual evidence exists, not that it shows the change.

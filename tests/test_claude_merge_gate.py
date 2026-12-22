@@ -18,10 +18,11 @@ LAUNCHER = next(hook['command'] for entry in ENTRIES for hook in entry['hooks'] 
 HEAD = 'a' * 40
 OLD = 'b' * 40
 URL = 'https://github.com/o/r/pull/5'
-VIEW_FIELDS = ['--json', 'url,headRefOid,statusCheckRollup,files,body']
+VIEW_FIELDS = ['--json', 'url,headRefOid,statusCheckRollup,files,changedFiles,body']
 REVIEWS_CALL = ['api', '--hostname', 'github.com', '--paginate', 'repos/o/r/pulls/5/reviews',
                 '--jq', '.[] | {login: .user.login, type: .user.type, state: .state}']
 ANTIGRAVITY_ENTRY, = json.loads((REPO / 'settings/antigravity-hooks.json').read_text())['astack-merge-gate']['PreToolUse']
+ASSET = 'https://github.com/user-attachments/assets/1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed'
 CODEX_LAUNCHER = LAUNCHER.replace('hook.py"', 'hook.py" --codex').replace(' || exit 1', '')
 
 
@@ -91,10 +92,12 @@ class MergeGateTests(unittest.TestCase):
         self.respond(checks=[])
 
     def respond(self, checks=None, reviews=(), code=0, stderr='', head=HEAD, sleep=0, reviews_code=0,
-                paths=('server/app.py',), body='', **fields):
+                paths=('server/app.py',), body='', omit=None, **fields):
         files = [{'path': path, 'additions': 1, 'deletions': 0, 'changeType': 'MODIFIED'} for path in paths]
-        view = json.dumps({'url': URL, 'headRefOid': head, 'statusCheckRollup': checks, 'files': files,
-                           'body': body, **fields}) if code == 0 else ''
+        pr = {'url': URL, 'headRefOid': head, 'statusCheckRollup': checks, 'files': files,
+              'changedFiles': len(files), 'body': body, **fields}
+        pr.pop(omit, None)
+        view = json.dumps(pr) if code == 0 else ''
         listed = ''.join(json.dumps(entry) + '\n' for entry in reviews)
         (self.state / 'response.json').write_text(json.dumps({
             'pr': {'code': code, 'stdout': view, 'stderr': stderr, 'sleep': sleep},
@@ -236,67 +239,137 @@ class MergeGateTests(unittest.TestCase):
                 self.assertEqual((set(output), output['decision']), ({'decision', 'reason'}, 'deny'))
                 self.assertIn(reason, output['reason'])
 
-    def merge_denials(self):
+    def merge_outcomes(self):
         merge = 'gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)
-        _, claude, _ = self.run_hook(bash(merge))
+        claude = self.run_hook(bash(merge))[:2]
         codex = subprocess.run(['sh', '-c', CODEX_LAUNCHER], input=json.dumps(bash(merge)), capture_output=True,
                                text=True, env=self.env, timeout=60)
-        self.assertEqual((codex.returncode, codex.stdout), (2 if codex.stderr else 0, ''))
-        output, _ = self.run_antigravity(antigravity(merge))
-        self.assertIn(output.get('decision'), (None, 'deny'))
-        return {'claude': claude, 'codex': codex.stderr, 'antigravity': output.get('reason', '')}
+        return claude, codex, self.run_antigravity(antigravity(merge))[0]
+
+    def assert_every_agent_denies(self, *texts):
+        (decision, claude_reason), codex, antigravity_output = self.merge_outcomes()
+        self.assertEqual(decision, 'deny')
+        self.assertEqual((codex.returncode, codex.stdout), (2, ''))
+        self.assertEqual(antigravity_output.get('decision'), 'deny')
+        for agent, reason in (('claude', claude_reason), ('codex', codex.stderr),
+                              ('antigravity', antigravity_output['reason'])):
+            for text in texts:
+                self.assertIn(text, reason, agent)
+
+    def assert_every_agent_allows(self):
+        claude, codex, antigravity_output = self.merge_outcomes()
+        self.assertEqual(claude, ('allow', ''))
+        self.assertEqual((codex.returncode, codex.stdout, codex.stderr), (0, '', ''))
+        self.assertEqual(antigravity_output, {})
 
     def test_every_agent_denies_a_ui_pr_without_visual_evidence(self):
+        exemption = 'Visual evidence: none (pure state refactor)'
+        image = '![after]({})'.format(ASSET)
         cases = {
-            'empty body': (['web/App.tsx'], ''),
-            'upper case extension beside other files': (['server/app.py', 'web/Theme.CSS'], 'Restyles the page.'),
-            'exemption without a reason': (['web/App.tsx'], 'Visual evidence: none'),
-            'exemption with an empty reason': (['web/App.tsx'], 'Visual evidence: none ()'),
-            'exemption with a blank reason': (['web/App.tsx'], 'Visual evidence: none (    )'),
-            'exemption with a two character reason': (['web/App.tsx'], 'Visual evidence: none (n a)'),
-            'exemption inside a sentence': (['web/App.tsx'], 'Add Visual evidence: none (pure state refactor) here.'),
-            'attached log file': (['web/App.tsx'], 'https://github.com/user-attachments/files/123/build.log'),
-            'image hosted elsewhere': (['web/App.tsx'], '![after](https://example.com/after.png)'),
+            'empty body': '',
+            'exemption without a reason': 'Visual evidence: none',
+            'exemption with an empty reason': 'Visual evidence: none ()',
+            'exemption with a blank reason': 'Visual evidence: none (    )',
+            'exemption with a two character reason': 'Visual evidence: none (n a)',
+            'exemption with the template placeholder': 'Visual evidence: none (<reason>)',
+            'exemption with the placeholder as code': 'Visual evidence: none (`<reason>`)',
+            'exemption inside a sentence': 'Add Visual evidence: none (pure state refactor) here.',
+            'exemption in a fence': 'Example:\n\n```text\n{}\n```\n'.format(exemption),
+            'exemption in a fence with web editor line endings': '```text\r\n{}\r\n```\r\n'.format(exemption),
+            'exemption in a tilde fence': '~~~\n{}\n~~~'.format(exemption),
+            'exemption in a fence that holds a shorter fence': '````\n```\n```\n{}\n````'.format(exemption),
+            'exemption in an unclosed fence': '```\n{}'.format(exemption),
+            'exemption in a fence in a list': '- ```\n  {}\n  ```'.format(exemption),
+            'exemption in indented code': 'Example:\n\n    {}\n'.format(exemption),
+            'exemption in a comment': '<!--\n{}\n-->\nRestyles the page.'.format(exemption),
+            'exemption in an unclosed comment': 'Restyles the page.\n\n<!--\n{}'.format(exemption),
+            'image in a fence': '```md\n{}\n```'.format(image),
+            'image in a comment': 'Restyles. <!-- {} -->'.format(image),
+            'image in inline code': 'Write `{}` in the body.'.format(image),
+            'image in indented code': 'Example:\n\n    {}\n'.format(image),
+            'attached log file': 'https://github.com/user-attachments/files/123/build.log',
+            'log file as an image': '![log](https://github.com/user-attachments/files/123/build.log)',
+            'log file on the older host': 'https://user-images.githubusercontent.com/1/build.txt',
+            'attachment URL without an id': 'https://github.com/user-attachments/assets/',
+            'image hosted elsewhere': '![after](https://example.com/after.png)',
+            'attachment URL in a link query': '[demo](https://evil.example/?u={})'.format(ASSET),
+            'attachment URL in an image query': '![demo](https://evil.example/?u={})'.format(ASSET),
+            'attachment URL in a bare URL query': 'https://evil.example/?u={}'.format(ASSET),
+            'attachment URL in a bare URL path': 'https://evil.example/{}'.format(ASSET),
+            'attachment URL in an image tag query': '<img src="https://evil.example/?u={}">'.format(ASSET),
+            'attachment URL in another attribute': '<img alt="{0}" data-src="{0}" src="https://evil.example/a.png">'
+                                                   .format(ASSET),
+            'attachment URL in a link title': '[demo](https://evil.example "see {} here")'.format(ASSET),
+            'attachment host as a prefix': '![after](https://github.com.evil.example/user-attachments/assets/1b9d)',
         }
-        for name, (paths, body) in cases.items():
+        for name, body in cases.items():
             with self.subTest(name):
-                self.respond(checks=[status()], paths=paths, body=body)
-                for agent, reason in self.merge_denials().items():
-                    self.assertIn('missing visual evidence for UI changes', reason, agent)
-                    self.assertIn('gh pr edit --attach', reason, agent)
-                    self.assertIn('Visual evidence: none (<reason>)', reason, agent)
+                self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
+                self.assert_every_agent_denies('missing visual evidence for UI changes', 'gh pr edit --attach',
+                                               'Visual evidence: none (<reason>)')
+
+    def test_a_ui_file_counts_in_any_case_and_beside_other_files(self):
+        self.respond(checks=[status()], paths=['server/app.py', 'web/Theme.CSS'], body='Restyles the page.')
+        self.assert_every_agent_denies('missing visual evidence for UI changes')
 
     def test_every_agent_allows_a_ui_pr_with_visual_evidence_or_a_reason_for_none(self):
-        asset = 'https://github.com/user-attachments/assets/1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed'
         cases = {
-            'attached image': '## Verification\n\n![after]({})'.format(asset),
-            'attached video': 'Opens the menu:\n\n{}\n'.format(asset),
-            'image tag': '<img width="600" alt="after" src="{}" />'.format(asset),
-            'video tag': '<video src="{}" controls></video>'.format(asset),
-            'older attachment host': '![after](https://user-images.githubusercontent.com/1/2-3f.png)',
+            'attached image': '## Verification\n\n![after]({})'.format(ASSET),
+            'attached image with a title': '![after [dark]]({} "After")'.format(ASSET),
+            'attached image that links elsewhere': '[![after]({})](https://example.com)'.format(ASSET),
+            'attached images in a table': '|Before|After|\n|-|-|\n|![a]({0})|![b]({0})|'.format(ASSET),
+            'attached image in a list': '1. Open the menu:\n\n    ![after]({})'.format(ASSET),
+            'attached video': 'Opens the menu:\n\n{}\n'.format(ASSET),
+            'image tag': '<img width="600" alt="after" src="{}" />'.format(ASSET),
+            'video tag': "<video controls src='{}'></video>".format(ASSET),
+            'older attachment host': '![after](https://user-images.githubusercontent.com/1/2-3f.PNG)',
+            'image after a fence and a comment': '```sh\nmake\n```\n<!-- after -->\n![after]({})'.format(ASSET),
+            'image after a comment marker in code': 'Strips `<!--` from text.\n\n![after]({})'.format(ASSET),
             'exemption': '## Verification\n\nVisual evidence: none (pure state refactor)\n\nTests pass.',
+            'exemption with a three character reason': 'Visual evidence: none (a b c)',
+            'exemption with nested parentheses': 'Visual evidence: none (renames load() (and save()))',
+            'exemption that names a tag': 'Visual evidence: none (<Menu> keeps its markup)',
             'exemption with web editor line endings': 'Tests pass.\r\nVisual evidence: none (renames `load()`)\r\nDone.',
         }
         for name, body in cases.items():
             with self.subTest(name):
                 self.respond(checks=[status()], paths=['server/app.py', 'web/App.tsx'], body=body)
-                self.assertEqual(self.merge_denials(), {'claude': '', 'codex': '', 'antigravity': ''})
+                self.assert_every_agent_allows()
 
     def test_every_agent_allows_a_pr_without_ui_files_or_visual_evidence(self):
         self.respond(checks=[status()], paths=['server/app.py', 'web/store.ts', 'docs/app.tsx.md', 'css'])
-        self.assertEqual(self.merge_denials(), {'claude': '', 'codex': '', 'antigravity': ''})
+        self.assert_every_agent_allows()
+
+    def test_a_truncated_file_list_needs_visual_evidence(self):
+        paths = ['server/module_{}.py'.format(index) for index in range(100)]
+        self.respond(checks=[status()], paths=paths, changedFiles=101)
+        self.assert_every_agent_denies('changes 101 files', 'truncated the list to 100',
+                                       'Visual evidence: none (<reason>)')
+        self.respond(checks=[status()], paths=paths, changedFiles=101, body='Visual evidence: none (server only)')
+        self.assert_every_agent_allows()
+        self.respond(checks=[status()], paths=paths, changedFiles=100)
+        self.assert_every_agent_allows()
 
     def test_visual_evidence_does_not_replace_a_passing_check(self):
         self.respond(checks=[], paths=['web/App.tsx'], body='Visual evidence: none (pure state refactor)')
-        for agent, reason in self.merge_denials().items():
-            self.assertIn('is not verified: no passing check or commit status.', reason, agent)
+        self.assert_every_agent_denies('is not verified: no passing check or commit status.')
 
-    def test_denies_when_gh_returns_no_usable_file_list(self):
-        for files in (None, {}, 'web/App.tsx', ['web/App.tsx'], [{}], [{'path': None}]):
-            with self.subTest(files):
-                self.respond(checks=[status()], files=files)
-                for agent, reason in self.merge_denials().items():
-                    self.assertIn('Could not check PR 5: ', reason, agent)
+    def test_denies_when_gh_returns_unusable_pr_fields(self):
+        exemption = 'Visual evidence: none (pure state refactor)'
+        cases = [{'files': files, 'body': exemption} for files in (
+            None, {}, 'web/App.tsx', ['web/App.tsx'], [{}], [{'path': None}], [{'path': ''}],
+            [{'path': 'web/App.tsx'}, {'path': None}])]
+        cases += [{'body': None}, {'body': {}}, {'changedFiles': None}, {'changedFiles': '1'}]
+        for fields in cases:
+            with self.subTest(fields):
+                self.respond(checks=[status()], **fields)
+                self.assert_every_agent_denies('Could not check PR 5: gh returned ')
+
+    def test_denies_when_gh_omits_a_pr_field(self):
+        for field in ('files', 'body', 'changedFiles'):
+            with self.subTest(field):
+                self.respond(checks=[status()], omit=field)
+                self.assert_every_agent_denies('Could not check PR 5: gh returned ')
 
     def test_antigravity_checks_the_pr_in_the_folder_the_command_runs_in(self):
         self.respond(checks=[status()])
