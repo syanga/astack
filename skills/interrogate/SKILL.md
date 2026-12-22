@@ -15,7 +15,7 @@ Use the scope the user names. Otherwise, review the branch diff from its merge b
 
 Follow [arena](../arena/SKILL.md) Phase A steps 3 and 4 and Phase B. Give each adversary an isolated worktree at the same revision. Include all in-scope uncommitted changes, including new files.
 
-- In T3 Code, use `delegate_task` with `isolation: "worktree"`. The checkout starts at the parent commit. Supply the uncommitted patch and new files separately.
+- In T3 Code, use `delegate_task` with `isolation: "worktree"`. The worktree starts at the parent thread's commit. Give each adversary the pinned candidate head SHA, the in-scope uncommitted patch, and any in-scope untracked files. Tell each adversary to fetch the commit if needed and check out that SHA first. Then have them apply the patch and copy the untracked files into their worktree.
 - Elsewhere, follow [provider execution](../arena/PROVIDERS.md). For read-only runners, apply their proposed probes and run them yourself in their assigned worktrees.
 
 Give each adversary the scope, intent, and this brief in place of arena's task and rationale.

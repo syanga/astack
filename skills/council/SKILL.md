@@ -5,8 +5,9 @@ description: Multi-model council review. Use when asked for scored feedback from
 
 # Council
 
-Use Tier 3 for scored feedback from several models on design, architecture,
-UI, or prose. For a standard review, use [review-pr](../review-pr/SKILL.md#review-tiers).
+Council is Tier 3 of the [review tiers](../review-pr/SKILL.md#review-tiers).
+Use it when the user asks several models to score code, design, architecture,
+UI, or prose. For a standard review, use [review-pr](../review-pr/SKILL.md).
 For Tier 2 evidence on high-risk changes, use [interrogate](../interrogate/SKILL.md)
 to reproduce failures or [blast-radius](../blast-radius/SKILL.md) to test downstream safety.
 

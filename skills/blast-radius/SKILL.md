@@ -22,7 +22,7 @@ For each safety claim, go as far as practical and report the highest level you r
 1. Read the diff and the PR's commits when available. Identify the symbols the change adds, modifies, or removes. Trace what now behaves differently.
 2. Find the one fact that would rule out most of the risk. For example, "this call only drops already-dead cache entries and does nothing else."
 3. Check the library's source at the pinned version and any local patches. Trace timing through microtasks, unmount, and teardown. Follow data through API responses, database columns, wire formats, feature flags, and consumers in other languages.
-4. Separate confirmed risks from cases you ruled out. Cite the code and estimate each risk's likelihood and cost.
+4. Separate confirmed risks from cases you ruled out. Cite the code and estimate each risk's likelihood and cost. A search that finds nothing is still an answer. Never make up a caller or an API.
 5. Prove the key fact by running real code. One small script can import the library the app ships and call the exact function in question. If you can't run it or the result is inconclusive, mark the fact unproven.
 6. For a broad change, use [arena](../arena/SKILL.md) to ask independent models the same question and combine their evidence.
 

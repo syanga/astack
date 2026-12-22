@@ -5,18 +5,18 @@ description: Cross-model code review. Use for review or hardening requests, impl
 
 # Review PR
 
-A reviewer from another model provider reviews the change in a loop. You verify each finding, fix the real ones, and stop when no `blocker` or `should` finding remains open.
+A reviewer from another model provider reviews the change in a loop. You verify each finding, fix the real ones, and check for convergence in step 6.
 
 Use **report-only** for standalone review requests. Use **fix-and-review** when the user or a calling workflow requests repairs, or an implementation workflow hands off its authorized work. An explicit read-only request wins. A request to loop, harden, or review until clean asks for fix-and-review.
 
 ## Review tiers
 
-Choose the review that answers the question. Keep any review the caller requires.
+Keep any review the caller requires.
 
 - **Tier 0.** Run the repository's automated checks, including tests, lint, and hooks.
 - **Tier 1.** Use review-pr by default for a fast cross-model review with one reviewer at a time.
-- **Tier 2.** For high-risk changes to security, concurrency, or shared code, require evidence from a run. Use [interrogate](../interrogate/SKILL.md) to reproduce failures independently or [blast-radius](../blast-radius/SKILL.md) to test the safety claim downstream callers depend on.
-- **Tier 3.** Use [council](../council/SKILL.md) for requested scores from several models on subjective design, architecture, UI, or prose.
+- **Tier 2.** For high-risk changes to security, concurrency, or shared code, require evidence from a run in addition to the review-pr loop. Use [interrogate](../interrogate/SKILL.md) to reproduce failures independently or [blast-radius](../blast-radius/SKILL.md) to test the safety claim downstream callers depend on.
+- **Tier 3.** Use [council](../council/SKILL.md) for requested scores from several models on code, design, architecture, UI, or prose.
 
 ## 1. Scope
 
@@ -85,7 +85,7 @@ S1 [blocker|should|nit] <file>:<line> <issue>. Fix: <suggestion>
 
 ## 4. Handle findings
 
-Verify each finding and its severity against the code yourself. A rare edge case, another code path, a bare request for a test, a style preference, or a wording change is a nit however the reviewer labels it.
+Run any required Tier 2 check against the same candidate. Include its verified findings alongside the reviewer's findings. Verify each finding and its severity against the code yourself. A rare edge case, another code path, a bare request for a test, a style preference, or a wording change is a nit however the reviewer labels it.
 
 - **Agree.** In fix-and-review mode, make the smallest fix, preferring to delete or narrow code over adding helpers, caches, or options. Prove the fix directly with a reproduction, a scenario run, or a temporary test. Keep a permanent test only when it guards a realistic regression that existing checks miss and clears the repository's testing bar. Read [test-behavior-not-implementation.md](../principles/test-behavior-not-implementation.md) before adding one. Apply [no-comments](../no-comments/SKILL.md) to changed code.
 - **Disagree.** Record concrete evidence: `file:line`, a test, or output.
@@ -103,7 +103,14 @@ For a visual change whose fixes affect rendering, refresh the affected head scre
 
 ## 6. Finish
 
-In report-only mode, finish with the report below without a direction assessment or PR edits. In fix-and-review mode, the run **converges** when a pass reviewed the current behavior, no `blocker` or `should` finding is open, and required checks pass. A fix that changes behavior after the last allowed pass leaves the run unconverged. When the last allowed pass does not converge, the run **stops at its pass limit**. That is not approval. Assess the direction: whether the open findings share a cause, whether fixes reopened earlier findings, and whether the direction misses a requirement. Recommend keeping the direction with the repairs it still needs, or a new direction that you name. Then ask the user how to proceed, and start a new run only as they direct.
+In report-only mode, finish with the report below without a direction assessment or PR edits. In fix-and-review mode, the run **converges** when all of these conditions hold.
+
+- A Tier 1 pass covered the current behavior.
+- You have completed any required Tier 2 run on the current behavior.
+- No `blocker` or `should` finding remains open.
+- All required checks pass.
+
+A fix that changes behavior after the last allowed pass leaves the run unconverged. When the last allowed pass does not converge, the run **stops at its pass limit**. That is not approval. Assess the direction: whether the open findings share a cause, whether fixes reopened earlier findings, and whether the direction misses a requirement. Recommend keeping the direction with the repairs it still needs, or a new direction that you name. Then ask the user how to proceed, and start a new run only as they direct.
 
 In fix-and-review mode on an existing PR, [finalize the PR](../ship-pr/pr-work.md#finalize-reviewed-prs), including committing and pushing verified repairs. A fix made while finalizing, such as a CI fix, needs another pass when it changes behavior. Then add the verdict line or the pass-limit alert that [posting.md](../ship-pr/posting.md) describes, unless the user limited publication. Without a PR, return the reviewed changes to the caller's delivery workflow.
 

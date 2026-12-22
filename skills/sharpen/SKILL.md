@@ -13,3 +13,5 @@ Keep the task's scope. Before rewriting the prompt, answer four questions.
 4. What independent evidence would show the result is right?
 
 Rewrite the prompt to ask for exactly that. For each choice an experiment can settle, ask the agent to [prototype](../prototype/SKILL.md) the options and recommend one based on what it observes. Leave product and preference choices that no experiment can settle to the user.
+
+Return the rewritten prompt and stop without running the task.
