@@ -37,7 +37,7 @@ Before applying a principle, read its file in full. In the reply, name the decis
 - [`explain-the-number.md`](explain-the-number.md). Before you measure or estimate a run time, and before you trust, report, or act on a measured number.
 - [`fix-root-causes.md`](fix-root-causes.md). Debugging.
 - [`sequence-verifiable-units.md`](sequence-verifiable-units.md). Multi-step work, and stacking commits and PRs.
-- [`test-behavior-not-implementation.md`](test-behavior-not-implementation.md). Writing, changing, or keeping a test.
+- [`test-behavior-not-implementation.md`](test-behavior-not-implementation.md). Writing, changing, reviewing, or keeping a test.
 
 ## Managing the work
 

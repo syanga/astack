@@ -17,8 +17,8 @@ class RepositorySkillsTests(unittest.TestCase):
         principles = SOURCE / "skills/principles"
         names = [path.name for path in principles.glob("*.md") if path.name != "SKILL.md"]
         shared = (SOURCE / "instructions/AGENTS.md").read_text(encoding="utf-8")
-        references = re.findall(r"{{SKILLS_DIR}}/principles/([^/`\s]+\.md)", shared)
-        self.assertCountEqual(references, names)
+        references = re.findall(r"[^`\s]*principles/[^`\s]+\.md\b", shared)
+        self.assertCountEqual(references, ["{{SKILLS_DIR}}/principles/" + name for name in names])
 
     def test_antigravity_instructions_stay_under_16000_bytes(self):
         with tempfile.TemporaryDirectory() as home:
