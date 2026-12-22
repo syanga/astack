@@ -95,6 +95,8 @@ def skill_files(root=REPO / "skills"):
         if len(name) > 64 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
             raise ValueError("Invalid skill directory name: {}".format(name))
         entry = folder / "SKILL.md"
+        if not entry.exists() and not folder_files(folder):
+            continue
         content = entry.read_text(encoding="utf-8")
         frontmatter = content.split("---", 2)
         if len(frontmatter) != 3 or frontmatter[0].strip():
