@@ -318,17 +318,9 @@ def deploy(args, harnesses, selected, home, use_env, state_root, state_path, sta
         )
     )
     codex_hooks_preview = None
-    if args.command == "install" and args.dry_run and codex_hooks_change and codex_hooks_change.rendered is not None and codex_hooks_change.owned_keys:
-        codex_commands = set()
-        for spec in harnesses.get("codex", {}).get("settings", []):
-            if spec.get("suffix") == "hooks.json":
-                source_hooks = json.loads((REPO / "settings" / spec["source"]).read_text(encoding="utf-8")).get("hooks", {})
-                if isinstance(source_hooks, dict):
-                    for value in source_hooks.values():
-                        if isinstance(value, dict):
-                            codex_commands |= astack_reminders.commands_from_groups(value.get(astack_settings.ENTRIES))
-        if codex_commands:
-            codex_hooks_preview = (codex_hooks_change.path, codex_hooks_change.rendered, codex_commands)
+    if args.command == "install" and args.dry_run and codex_hooks_change is not None:
+        planned_keys = dict(codex_hooks_change._record["keys"]) if codex_hooks_change._record else {}
+        codex_hooks_preview = (codex_hooks_change.path, codex_hooks_change.rendered, planned_keys)
     for change in settings:
         change.apply(state, state_path, backup_root, dry_run=args.dry_run)
     for target in agents:

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import select
 import shlex
 import shutil
@@ -12,6 +13,8 @@ import tempfile
 import time
 from typing import Callable
 
+from _vendor.tomllib import loads as toml_loads
+import astack_settings
 import claude_router
 import memory_guard
 
@@ -38,6 +41,7 @@ CODEX_TRUST_STEPS = (
     "Run `codex`, enter `/hooks`, select each untrusted or modified `astack:` hook, "
     "and trust it (or open Settings > Hooks in the Codex Desktop app)."
 )
+CODEX_HOOK_KEY_SUFFIX = re.compile(r":([a-z][a-z0-9_]*:\d+:\d+)$")
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,71 @@ def _read_rpc_response(stream, target_id: int, deadline: float, buffer: bytearra
         buffer.extend(chunk)
 
 
+def _to_snake_case(name: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+def _build_probe_config(real_config: Path, hooks_path: Path, tmp_hooks: Path) -> str | None:
+    if not real_config.exists():
+        return ""
+    try:
+        parsed = toml_loads(real_config.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    lines: list[str] = []
+    features = parsed.get("features")
+    if isinstance(features, dict):
+        feature_lines = [
+            "{} = {}".format(name, "true" if features[name] else "false")
+            for name in ("hooks", "codex_hooks")
+            if isinstance(features.get(name), bool)
+        ]
+        if feature_lines:
+            lines.append("[features]")
+            lines.extend(feature_lines)
+            lines.append("")
+    hooks = parsed.get("hooks")
+    state = hooks.get("state") if isinstance(hooks, dict) else None
+    if isinstance(state, dict):
+        resolved_hooks = hooks_path.resolve()
+        resolved_str = str(resolved_hooks)
+        raw_str = str(hooks_path)
+        rewritten: dict[str, dict] = {}
+        exact_matches: set[str] = set()
+        for raw_key, entry in state.items():
+            if not isinstance(raw_key, str) or not isinstance(entry, dict):
+                continue
+            match = CODEX_HOOK_KEY_SUFFIX.search(raw_key)
+            if not match:
+                continue
+            key_path = raw_key[:match.start()]
+            suffix = match.group(1)
+            is_exact = key_path == resolved_str
+            matches = is_exact or key_path == raw_str
+            if not matches:
+                try:
+                    matches = Path(key_path).resolve() == resolved_hooks
+                except (OSError, ValueError):
+                    matches = False
+            if matches:
+                if is_exact or suffix not in exact_matches:
+                    rewritten[suffix] = entry
+                    if is_exact:
+                        exact_matches.add(suffix)
+        tmp_prefix = str(tmp_hooks) + ":"
+        for suffix, entry in rewritten.items():
+            entry_lines = []
+            if isinstance(entry.get("trusted_hash"), str):
+                entry_lines.append("trusted_hash = {}".format(json.dumps(entry["trusted_hash"], ensure_ascii=False)))
+            if isinstance(entry.get("enabled"), bool):
+                entry_lines.append("enabled = {}".format("true" if entry["enabled"] else "false"))
+            if entry_lines:
+                lines.append("[hooks.state.{}]".format(json.dumps(tmp_prefix + suffix, ensure_ascii=False)))
+                lines.extend(entry_lines)
+                lines.append("")
+    return "\n".join(lines)
+
+
 def probe_codex_hooks(hooks_path: Path, rendered: str | None = None) -> list[dict] | None:
     if not shutil.which("codex"):
         return None
@@ -89,19 +158,20 @@ def probe_codex_hooks(hooks_path: Path, rendered: str | None = None) -> list[dic
         tmp_dir = Path(tmp).resolve()
         tmp_hooks = tmp_dir / "hooks.json"
         tmp_hooks.write_bytes(payload)
-        real_config = hooks_path.parent / "config.toml"
-        if real_config.exists():
-            config_text = real_config.read_text(encoding="utf-8")
-            for old in {str(hooks_path), str(hooks_path.resolve())}:
-                config_text = config_text.replace(old + ":", str(tmp_hooks) + ":")
-            (tmp_dir / "config.toml").write_text(config_text, encoding="utf-8")
+        probe_config = _build_probe_config(hooks_path.parent / "config.toml", hooks_path, tmp_hooks)
+        if probe_config is None:
+            return None
+        if probe_config:
+            (tmp_dir / "config.toml").write_text(probe_config, encoding="utf-8")
 
-        env = dict(os.environ, CODEX_HOME=str(tmp_dir))
+        env = {key: value for key, value in os.environ.items() if not key.startswith("CODEX_")}
+        env["CODEX_HOME"] = str(tmp_dir)
         process = subprocess.Popen(
             ["codex", "app-server", "--listen", "stdio://"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            cwd=str(tmp_dir),
             env=env,
         )
         try:
@@ -131,6 +201,9 @@ def probe_codex_hooks(hooks_path: Path, rendered: str | None = None) -> list[dic
             if not isinstance(entries, list):
                 return None
             found = []
+            tmp_prefix = str(tmp_hooks) + ":"
+            resolved_hooks = str(hooks_path.resolve())
+            resolved_prefix = resolved_hooks + ":"
             for entry in entries:
                 if not isinstance(entry, dict):
                     continue
@@ -141,7 +214,15 @@ def probe_codex_hooks(hooks_path: Path, rendered: str | None = None) -> list[dic
                         continue
                     source = hook.get("sourcePath")
                     if isinstance(source, str) and Path(source).resolve() == tmp_hooks:
-                        found.append(hook)
+                        normalized = dict(hook)
+                        normalized["sourcePath"] = resolved_hooks
+                        key = normalized.get("key")
+                        if isinstance(key, str):
+                            for prefix in (tmp_prefix, source + ":"):
+                                if key.startswith(prefix):
+                                    normalized["key"] = resolved_prefix + key[len(prefix):]
+                                    break
+                        found.append(normalized)
             return found
         finally:
             try:
@@ -212,34 +293,60 @@ def best_effort(step: Callable[[], list[str]]) -> list[str]:
         return []
 
 
-def commands_from_groups(groups: object) -> set[str]:
-    commands = set()
-    if not isinstance(groups, list):
-        return commands
-    for group in groups:
-        if not isinstance(group, dict):
-            continue
-        for hook in group.get("hooks", []):
-            if isinstance(hook, dict) and isinstance(hook.get("command"), str):
-                commands.add(hook["command"])
-    return commands
-
-
-def installed_codex_hooks(state: dict) -> tuple[Path | None, set[str]]:
+def installed_codex_hooks(state: dict) -> tuple[Path | None, dict]:
     codex_settings = state.get("settings", {}).get("codex", {})
     if not isinstance(codex_settings, dict):
-        return None, set()
+        return None, {}
     for filename, record in codex_settings.items():
         path = Path(filename)
         if path.name != "hooks.json" or not isinstance(record, dict):
             continue
-        commands = set()
-        for entry in (record.get("keys") or {}).values():
-            if isinstance(entry, dict):
-                commands |= commands_from_groups(entry.get("entries"))
-        if commands:
-            return path, commands
-    return None, set()
+        keys = record.get("keys")
+        if isinstance(keys, dict) and keys:
+            return path, keys
+    return None, {}
+
+
+def expected_codex_hook_keys(hooks_path: Path, rendered: str | None, owned_keys: dict) -> set[str]:
+    if rendered is not None:
+        text = rendered
+    elif hooks_path.exists():
+        text = hooks_path.read_text(encoding="utf-8")
+    else:
+        return set()
+    document = json.loads(text)
+    hooks_table = document.get("hooks") if isinstance(document, dict) else None
+    if not isinstance(hooks_table, dict):
+        return set()
+    suffixes: set[str] = set()
+    for raw_key, entry in owned_keys.items():
+        try:
+            key_path = json.loads(raw_key)
+        except ValueError:
+            continue
+        if not (isinstance(key_path, list) and len(key_path) == 2 and key_path[0] == "hooks" and isinstance(key_path[1], str)):
+            continue
+        event = key_path[1]
+        owned_groups = entry.get("entries") if isinstance(entry, dict) else None
+        actual_groups = hooks_table.get(event)
+        if not isinstance(owned_groups, list) or not isinstance(actual_groups, list):
+            continue
+        snake_event = _to_snake_case(event)
+        matched_indices: set[int] = set()
+        for owned_group in owned_groups:
+            for group_index, actual_group in enumerate(actual_groups):
+                if group_index in matched_indices:
+                    continue
+                if astack_settings.same(actual_group, owned_group):
+                    matched_indices.add(group_index)
+                    handlers = actual_group.get("hooks") if isinstance(actual_group, dict) else None
+                    if isinstance(handlers, list):
+                        for handler_index, handler in enumerate(handlers):
+                            if isinstance(handler, dict):
+                                suffixes.add(":{}:{}:{}".format(snake_event, group_index, handler_index))
+                    break
+    bases = {str(hooks_path), str(hooks_path.resolve())}
+    return {base + suffix for base in bases for suffix in suffixes}
 
 
 def format_pending_events(hooks: list[dict]) -> str:
@@ -251,14 +358,17 @@ def codex_hooks_step(
     state: dict,
     host: Host,
     codex_hooks_changed: bool = False,
-    codex_hooks_preview: tuple[Path, str, set[str]] | None = None,
+    codex_hooks_preview: tuple[Path, str | None, dict] | None = None,
 ) -> list[str]:
     if codex_hooks_preview is not None:
-        hooks_path, rendered, owned_commands = codex_hooks_preview
+        hooks_path, rendered, owned_keys = codex_hooks_preview
     else:
-        hooks_path, owned_commands = installed_codex_hooks(state)
+        hooks_path, owned_keys = installed_codex_hooks(state)
         rendered = None
-    if hooks_path is None or not owned_commands:
+    if hooks_path is None or not owned_keys:
+        return todo("Codex hook trust", CODEX_HOOKS_README, CODEX_TRUST_STEPS) if codex_hooks_changed else []
+    expected_keys = expected_codex_hook_keys(hooks_path, rendered, owned_keys)
+    if not expected_keys:
         return todo("Codex hook trust", CODEX_HOOKS_README, CODEX_TRUST_STEPS) if codex_hooks_changed else []
 
     probed = None
@@ -268,10 +378,7 @@ def codex_hooks_step(
         except Exception:
             probed = None
     if probed is not None:
-        ours = [
-            hook for hook in probed
-            if hook.get("handlerType") == "command" and hook.get("command") in owned_commands
-        ]
+        ours = [hook for hook in probed if hook.get("key") in expected_keys]
         if ours:
             pending_hooks = [hook for hook in ours if hook.get("trustStatus") not in ("trusted", "managed")]
             if not pending_hooks:
@@ -290,7 +397,7 @@ def pending(
     state: dict,
     host: Host | None = None,
     codex_hooks_changed: bool = False,
-    codex_hooks_preview: tuple[Path, str, set[str]] | None = None,
+    codex_hooks_preview: tuple[Path, str | None, dict] | None = None,
 ) -> list[str]:
     machine = host or real_host()
     return (

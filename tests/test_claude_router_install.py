@@ -73,7 +73,7 @@ class ComponentFixture(InstallerFixture):
         go.write_text(FAKE_GO)
         go.chmod(0o755)
         self.router_log = self.root / "router.log"
-        self.env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+        self.env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + self.clean_path,
                         FAKE_ROUTER_LOG=str(self.router_log))
         for name in ("FAKE_GOVERSION", "FAKE_GOOS", "FAKE_GOARCH", "FAKE_BUILD", "FAKE_BUILD_FAIL"):
             self.env.pop(name, None)
