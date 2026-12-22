@@ -283,23 +283,46 @@ class MergeGateTests(unittest.TestCase):
             'exemption in indented code': 'Example:\n\n    {}\n'.format(exemption),
             'exemption in a comment': '<!--\n{}\n-->\nRestyles the page.'.format(exemption),
             'exemption in an unclosed comment': 'Restyles the page.\n\n<!--\n{}'.format(exemption),
+            'exemption in a bullet item': '- {}'.format(exemption),
+            'exemption in a blockquote': '> {}'.format(exemption),
             'image in a fence': '```md\n{}\n```'.format(image),
+            'image inside a quoted fence': '> ```sh\n> echo ok\n>\n> {}'.format(image),
             'image in a comment': 'Restyles. <!-- {} -->'.format(image),
             'image in inline code': 'Write `{}` in the body.'.format(image),
             'image in indented code': 'Example:\n\n    {}\n'.format(image),
+            'image indented as code inside a bullet item': '- Example:\n\n      {}'.format(image),
+            'image indented as code inside a numbered item': '1. Open the menu:\n\n       {}'.format(image),
+            'image indented as code right after a heading': '## Example\n    {}'.format(image),
+            'image indented as code right after a setext heading': 'Example\n---\n    {}'.format(image),
             'attached log file': 'https://github.com/user-attachments/files/123/build.log',
             'log file as an image': '![log](https://github.com/user-attachments/files/123/build.log)',
+            'log file as a link': '[log](https://github.com/user-attachments/files/123/build.log)',
+            'log file as an autolink': '<https://github.com/user-attachments/files/123/build.log>',
             'log file on the older host': 'https://user-images.githubusercontent.com/1/build.txt',
+            'unquoted image src with trailing path':
+                '<img src=https://user-images.githubusercontent.com/1/preview.png/build.txt>',
+            'unquoted image src with trailing slash': '<img src={}/>'.format(ASSET),
+            'unquoted video src with trailing path':
+                '<video src=https://user-images.githubusercontent.com/1/demo.mp4/extra></video>',
+            'quoted image src with trailing path':
+                '<img src="https://user-images.githubusercontent.com/1/preview.png/build.txt">',
             'attachment URL without an id': 'https://github.com/user-attachments/assets/',
             'image hosted elsewhere': '![after](https://example.com/after.png)',
             'attachment URL in a link query': '[demo](https://evil.example/?u={})'.format(ASSET),
+            'attachment URL in an angled link query': '[demo](<https://evil.example/?u={}>)'.format(ASSET),
+            'attachment URL in an autolink query': '<https://evil.example/?u={}>'.format(ASSET),
             'attachment URL in an image query': '![demo](https://evil.example/?u={})'.format(ASSET),
             'attachment URL in a bare URL query': 'https://evil.example/?u={}'.format(ASSET),
             'attachment URL in a bare URL path': 'https://evil.example/{}'.format(ASSET),
             'attachment URL in an image tag query': '<img src="https://evil.example/?u={}">'.format(ASSET),
             'attachment URL in another attribute': '<img alt="{0}" data-src="{0}" src="https://evil.example/a.png">'
                                                    .format(ASSET),
+            'src text inside another attribute': '<img alt="src={}" src="https://evil.example/a.png">'.format(ASSET),
+            'duplicate src attribute after another host': '<img src="https://evil.example/a.png" src="{}">'.format(ASSET),
             'attachment URL in a link title': '[demo](https://evil.example "see {} here")'.format(ASSET),
+            'attachment URL in a parenthesized link title': '[demo](https://evil.example (see {} here))'.format(ASSET),
+            'attachment URL as link label to another host': '[{}](https://evil.example)'.format(ASSET),
+            'angled attachment URL as link label to another host': '[<{}>](https://evil.example)'.format(ASSET),
             'attachment host as a prefix': '![after](https://github.com.evil.example/user-attachments/assets/1b9d)',
         }
         for name, body in cases.items():
@@ -315,15 +338,23 @@ class MergeGateTests(unittest.TestCase):
     def test_every_agent_allows_a_ui_pr_with_visual_evidence_or_a_reason_for_none(self):
         cases = {
             'attached image': '## Verification\n\n![after]({})'.format(ASSET),
+            'attached image in angle brackets': '![after](<{}>)'.format(ASSET),
+            'attached image in angle brackets with a title': '![after](<{}> "After")'.format(ASSET),
             'attached image with a title': '![after [dark]]({} "After")'.format(ASSET),
             'attached image that links elsewhere': '[![after]({})](https://example.com)'.format(ASSET),
+            'attached recording link': '[recording]({})'.format(ASSET),
+            'attached recording link in angle brackets with a title': '[recording](<{}> "Demo")'.format(ASSET),
+            'attached autolink': '<{}>'.format(ASSET),
             'attached images in a table': '|Before|After|\n|-|-|\n|![a]({0})|![b]({0})|'.format(ASSET),
             'attached image in a list': '1. Open the menu:\n\n    ![after]({})'.format(ASSET),
             'attached video': 'Opens the menu:\n\n{}\n'.format(ASSET),
             'image tag': '<img width="600" alt="after" src="{}" />'.format(ASSET),
+            'unquoted image tag': '<img src={}>'.format(ASSET),
+            'unquoted image tag before another attribute': '<img src={} alt="after">'.format(ASSET),
             'video tag': "<video controls src='{}'></video>".format(ASSET),
             'older attachment host': '![after](https://user-images.githubusercontent.com/1/2-3f.PNG)',
             'image after a fence and a comment': '```sh\nmake\n```\n<!-- after -->\n![after]({})'.format(ASSET),
+            'image after an unclosed quoted fence': '> ```sh\n> echo ok\n\n![after]({})'.format(ASSET),
             'image after a comment marker in code': 'Strips `<!--` from text.\n\n![after]({})'.format(ASSET),
             'exemption': '## Verification\n\nVisual evidence: none (pure state refactor)\n\nTests pass.',
             'exemption with a three character reason': 'Visual evidence: none (a b c)',
@@ -359,7 +390,9 @@ class MergeGateTests(unittest.TestCase):
         cases = [{'files': files, 'body': exemption} for files in (
             None, {}, 'web/App.tsx', ['web/App.tsx'], [{}], [{'path': None}], [{'path': ''}],
             [{'path': 'web/App.tsx'}, {'path': None}])]
-        cases += [{'body': None}, {'body': {}}, {'changedFiles': None}, {'changedFiles': '1'}]
+        cases += [{'body': None}, {'body': {}}, {'changedFiles': None}, {'changedFiles': '1'},
+                  {'changedFiles': True}, {'changedFiles': -1}, {'changedFiles': 0},
+                  {'paths': (), 'changedFiles': -1}]
         for fields in cases:
             with self.subTest(fields):
                 self.respond(checks=[status()], **fields)

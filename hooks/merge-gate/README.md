@@ -31,10 +31,12 @@ evidence is an image or video attached to GitHub, at one of these URLs:
   `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`, `.bmp`, `.mp4`, `.mov`, or
   `.webm`
 
-The body must show it as a bare URL with only whitespace around it, a Markdown
-image, or the `src` of an `<img>` or `<video>` tag. An attachment URL inside
-another URL does not count, and neither does a plain Markdown link. A PR that
-changes no visual output needs this line instead, with nothing else on it:
+The body must show it as a bare URL with only whitespace around it, an
+angle-bracket autolink (`<https://...>`), a Markdown image or link (with or
+without angle brackets around the URL), or the `src` of an `<img>` or `<video>`
+tag. An attachment URL inside another URL, a link title, or another HTML
+attribute does not count. A PR that changes no visual output needs this line
+instead, with nothing else on it:
 
 ```text
 Visual evidence: none (<reason>)

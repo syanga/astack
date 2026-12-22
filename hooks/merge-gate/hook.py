@@ -26,23 +26,32 @@ IGNORED = {'NEUTRAL', 'SKIPPED'}
 FAILED = {'FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'}
 DECIDING_REVIEWS = {'APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'}
 UI_EXTENSIONS = ('.tsx', '.jsx', '.css', '.scss', '.sass', '.less', '.html', '.svelte', '.vue', '.swift', '.kt')
-HIDDEN_MARKDOWN = re.compile(
-    r'<!--.*?-->|^ {0,3}<!--(?!.*-->).*|'
-    r'^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?(?:^[ \t>]*(?P=fence)[`~]*[ \t]*$|\Z)|'
+ATX_HEADING = re.compile(r'#{1,6}(?:[ \t]|$)')
+THEMATIC_BREAK = re.compile(r'(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$')
+SETEXT_UNDERLINE = re.compile(r'(?:=+|-+)[ \t]*$')
+LIST_MARKER = re.compile(r'(?P<marker>[-*+]|\d{1,9}[.)])(?P<space>[ \t]+|$)')
+FENCE_OPEN = re.compile(r'(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})')
+INLINE_HIDDEN = re.compile(
+    r'<!--.*?-->|'
     r'(?P<inline_code>(?<![`\\])(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`))',
-    re.DOTALL | re.MULTILINE)
+    re.DOTALL)
 UNLINK_INLINE_CODE = str.maketrans({'/': '_', '\n': ' '})
-INDENTED_BLOCK = re.compile(r'(?:\A|^[ \t]*\n)(?:(?: {4}|\t)[^\n]*\n?)+', re.MULTILINE)
-UNINDENTED_LINE = re.compile(r'^\S.*', re.MULTILINE)
-LIST_ITEM = re.compile(r'(?:[-*+]|\d+[.)])[ \t]')
 ATTACHMENT = (r'https://(?:github\.com/user-attachments/assets/[\w-]+|user-images\.githubusercontent\.com/(?:[\w-]+/)+'
               r'[\w.%-]+\.(?:png|jpe?g|gif|webp|svg|bmp|mp4|mov|webm))(?:[?#][^\s"\'<>()]*)?')
-LINKS = re.compile(
-    r'(?P<attachment>!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*' + ATTACHMENT + r'(?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\)|'
-    r'<(?:img|video)(?:\s+(?!src[\s=])[^\s=<>"\'/]+(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\'<>]+))?)*'
-    r'\s+src\s*=\s*(?P<quote>["\']?)' + ATTACHMENT + r'(?P=quote)(?=[\s/>])[^<>]*>|'
-    r'(?<!\S)' + ATTACHMENT + r'(?!\S))|'
-    r'!?\[[^\[\]]*\]\([^)]*\)|</?[a-z](?:"[^"]*"|\'[^\']*\'|[^"\'<>])*>', re.IGNORECASE)
+ATTACHMENT_FULL = re.compile(ATTACHMENT, re.IGNORECASE)
+MD_LINK_BODY = re.compile(
+    r'\s*(?:<(?P<angled>[^<>\n]*)>|(?P<bare>[^\s<>()]+))'
+    r'(?:\s+(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\([^()]*\)))?\s*\Z',
+    re.DOTALL)
+HTML_ATTR = re.compile(
+    r'(?P<name>[^\s=<>"\'/]+)(?:\s*=\s*(?:"(?P<dq>[^"]*)"|\'(?P<sq>[^\']*)\'|(?P<uq>[^\s<>]+)))?')
+TOKENS = re.compile(
+    r'<(?P<autolink>https?://[^\s<>]+)>|'
+    r'<(?P<closing>/)?(?P<tag>[a-z][a-z0-9-]*)(?=[\s/>])(?P<attrs>(?:"[^"]*"|\'[^\']*\'|[^"\'<>])*)>|'
+    r'(?P<bang>!?)\[(?P<label>(?:[^\[\]]+|\[[^\[\]]*\])*)\]\('
+    r'(?P<body>(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\([^()]*\)|[^()"\']+)*)\)|'
+    r'(?<!\S)(?P<bare>' + ATTACHMENT + r')(?!\S)',
+    re.IGNORECASE)
 NO_VISUAL_CHANGE = re.compile(r'^ {0,3}Visual evidence: none \((?![\s`]*<[^<>\n]*>[\s`]*\)[ \t]*$)'
                               r'(?:[^\S\n]*\S){3}.*\)[ \t]*$', re.MULTILINE)
 GH_TIMEOUT_SECONDS = 25
@@ -120,21 +129,184 @@ def check_state(check: dict) -> str | None:
     return check.get('conclusion') if check.get('status') == 'COMPLETED' else 'PENDING'
 
 
+def strip_quotes(line: str) -> tuple:
+    depth, idx = 0, 0
+    while True:
+        spaces = 0
+        while idx + spaces < len(line) and line[idx + spaces] == ' ' and spaces < 3:
+            spaces += 1
+        if idx + spaces < len(line) and line[idx + spaces] == '>':
+            depth += 1
+            idx += spaces + 1
+            if idx < len(line) and line[idx] == ' ':
+                idx += 1
+            elif idx < len(line) and line[idx] == '\t':
+                line = line[:idx] + '  ' + line[idx + 1:]
+        else:
+            return depth, line[idx:]
+
+
+def leading_indent(text: str, start_col: int = 0) -> tuple:
+    col = start_col
+    for idx, ch in enumerate(text):
+        if ch == ' ':
+            col += 1
+        elif ch == '\t':
+            col += 4 - (col % 4)
+        else:
+            return col, text[idx:]
+    return col, ''
+
+
 def visible_markdown(body: str) -> str:
-    text = HIDDEN_MARKDOWN.sub(lambda hidden: (hidden['inline_code'] or ' ').translate(UNLINK_INLINE_CODE),
-                               body.replace('\r\n', '\n'))
+    visible: list = []
+    fence = None
+    comment_quote_depth = None
+    list_indents: list = []
+    in_paragraph = False
+    empty_list_item = False
+    prev_quote_depth = 0
 
-    def drop_unless_in_list(block: re.Match) -> str:
-        above = UNINDENTED_LINE.findall(text, 0, block.start())
-        return block[0] if above and LIST_ITEM.match(above[-1]) else '\n'
+    for raw_line in body.replace('\r\n', '\n').split('\n'):
+        quote_depth, after_quotes = strip_quotes(raw_line)
+        col, rest = leading_indent(after_quotes)
+        is_blank = rest == ''
 
-    return INDENTED_BLOCK.sub(drop_unless_in_list, text)
+        if comment_quote_depth is not None:
+            if quote_depth < comment_quote_depth:
+                comment_quote_depth = None
+            else:
+                if '-->' in after_quotes:
+                    comment_quote_depth = None
+                continue
+
+        if fence is not None:
+            f_quote, f_list, f_char, f_len = fence
+            if quote_depth < f_quote or (not is_blank and quote_depth == f_quote and col < f_list):
+                fence = None
+            else:
+                if quote_depth == f_quote and col - f_list <= 3:
+                    stripped = rest.rstrip(' \t')
+                    if len(stripped) >= f_len and set(stripped) == {f_char}:
+                        fence = None
+                continue
+
+        while list_indents and list_indents[-1][0] > quote_depth:
+            list_indents.pop()
+            empty_list_item = False
+        if quote_depth > prev_quote_depth:
+            in_paragraph = False
+            empty_list_item = False
+        prev_quote_depth = quote_depth
+
+        if is_blank:
+            in_paragraph = False
+            if empty_list_item and list_indents:
+                list_indents.pop()
+                empty_list_item = False
+            visible.append('')
+            continue
+
+        empty_list_item = False
+        while list_indents and list_indents[-1][0] == quote_depth and col < list_indents[-1][1]:
+            list_indents.pop()
+
+        base = list_indents[-1][1] if (list_indents and list_indents[-1][0] == quote_depth) else 0
+        rel_col = col - base
+
+        if rel_col >= 4 and not in_paragraph:
+            continue
+
+        while rel_col <= 3:
+            if THEMATIC_BREAK.match(rest) or (in_paragraph and SETEXT_UNDERLINE.match(rest)):
+                break
+            marker_match = LIST_MARKER.match(rest)
+            if not marker_match:
+                break
+            marker = marker_match['marker']
+            marker_end_col = col + len(marker)
+            after_space_col, after_space = leading_indent(rest[len(marker):], marker_end_col)
+            if in_paragraph and (not after_space or (marker[0].isdigit() and marker[:-1] != '1')):
+                break
+            space_width = after_space_col - marker_end_col
+            content_col = marker_end_col + 1 if (not after_space or space_width >= 5) else after_space_col
+            list_indents.append((quote_depth, content_col))
+            in_paragraph = False
+            empty_list_item = not after_space
+            col, rest, base = after_space_col, after_space, content_col
+            rel_col = col - base
+            if not rest:
+                break
+
+        if not rest:
+            visible.append(raw_line)
+            continue
+
+        if rel_col >= 4 and not in_paragraph:
+            continue
+
+        if rel_col <= 3:
+            fence_match = FENCE_OPEN.match(rest)
+            if fence_match:
+                opening = fence_match['fence']
+                fence = (quote_depth, base, opening[0], len(opening))
+                in_paragraph = False
+                continue
+            if rest.startswith('<!--'):
+                if '-->' not in rest:
+                    comment_quote_depth = quote_depth
+                in_paragraph = False
+                continue
+            if ATX_HEADING.match(rest) or THEMATIC_BREAK.match(rest) or (in_paragraph and SETEXT_UNDERLINE.match(rest)):
+                in_paragraph = False
+                visible.append(raw_line)
+                continue
+
+        in_paragraph = True
+        visible.append(raw_line)
+
+    text = '\n'.join(visible)
+    return INLINE_HIDDEN.sub(lambda hidden: (hidden['inline_code'] or ' ').translate(UNLINK_INLINE_CODE), text)
+
+
+def html_src_is_attachment(attrs: str) -> bool:
+    for attr in HTML_ATTR.finditer(attrs):
+        if attr['name'].lower() == 'src':
+            value = attr['dq'] if attr['dq'] is not None else attr['sq'] if attr['sq'] is not None else attr['uq']
+            return value is not None and ATTACHMENT_FULL.fullmatch(value) is not None
+    return False
+
+
+def markdown_destination_is_attachment(body: str) -> bool:
+    match = MD_LINK_BODY.match(body)
+    if not match:
+        return False
+    dest = match['angled'] if match['angled'] is not None else match['bare']
+    return ATTACHMENT_FULL.fullmatch(dest) is not None
+
+
+def has_attachment_token(text: str, allow_links: bool = True) -> bool:
+    for token in TOKENS.finditer(text):
+        if token['autolink']:
+            if allow_links and ATTACHMENT_FULL.fullmatch(token['autolink']):
+                return True
+        elif token['tag']:
+            if not token['closing'] and token['tag'].lower() in ('img', 'video') and html_src_is_attachment(token['attrs']):
+                return True
+        elif token['label'] is not None:
+            is_image = token['bang'] == '!'
+            if (is_image or allow_links) and markdown_destination_is_attachment(token['body']):
+                return True
+            if not is_image and has_attachment_token(token['label'], allow_links=False):
+                return True
+        elif token['bare'] and allow_links:
+            return True
+    return False
 
 
 def has_visual_evidence(body: str) -> bool:
     text = visible_markdown(body)
-    return (NO_VISUAL_CHANGE.search(text) is not None
-            or any(link['attachment'] for link in LINKS.finditer(text)))
+    return NO_VISUAL_CHANGE.search(text) is not None or has_attachment_token(text)
 
 
 def visual_evidence_problem(paths: list, changed_files: int, body: str) -> str | None:
@@ -185,6 +357,8 @@ def refusal(request: MergeRequest, cwd: str) -> str | None:
         paths, changed_files, body = changed_paths(pr.get('files')), pr.get('changedFiles'), pr.get('body')
         if type(changed_files) is not int:
             raise ValueError('gh returned no changed file count')
+        if changed_files < len(paths):
+            raise ValueError('gh returned an unusable changed file count')
         if not isinstance(body, str):
             raise ValueError('gh returned no PR body')
         host, owner, name, _, number = url.split('/')[2:7]
