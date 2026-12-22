@@ -31,8 +31,10 @@ class InstallerLifecycleTests(InstallerFixture):
 
     def run_with_config(self, module, env, *arguments):
         # Exercise production environment handling without changing the real HOME.
+        effective_env = dict(env)
+        effective_env.setdefault("PATH", self.clean_path)
         with patch.object(module.Path, "home", return_value=self.home), \
-                patch.dict(module.os.environ, env, clear=True), \
+                patch.dict(module.os.environ, effective_env, clear=True), \
                 patch.object(module.sys, "argv", ["manage.py", *arguments]), \
                 redirect_stdout(io.StringIO()):
             module.main()

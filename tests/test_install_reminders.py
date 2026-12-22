@@ -453,13 +453,23 @@ class CodexHookReminderTests(InstallerFixture):
         self.home.mkdir(parents=True, exist_ok=True)
         codex_link = self.home / ".codex"
         codex_link.symlink_to(real_codex)
-        env = self.fake_codex_env(TMPDIR=str(codex_link))
+        tmpdir_target = self.home / ".CODEX" if (self.home / ".CODEX").exists() else codex_link
+        env = self.fake_codex_env(TMPDIR=str(tmpdir_target))
 
         mtime_before = real_codex.stat().st_mtime_ns
         preview = self.run_installer("--target", "codex", "--dry-run", env=env).stdout
         self.assertIn("10 astack hooks need approval", preview)
         self.assertEqual(list(real_codex.iterdir()), [])
         self.assertEqual(real_codex.stat().st_mtime_ns, mtime_before)
+
+        default_codex = self.root / "default-home/.codex"
+        default_codex.mkdir(parents=True)
+        default_mtime_before = default_codex.stat().st_mtime_ns
+        default_env = self.fake_codex_env(HOME=str(default_codex.parent), TMPDIR=str(default_codex))
+        default_preview = self.run_installer("--target", "codex", "--dry-run", env=default_env).stdout
+        self.assertIn("10 astack hooks need approval", default_preview)
+        self.assertEqual(list(default_codex.iterdir()), [])
+        self.assertEqual(default_codex.stat().st_mtime_ns, default_mtime_before)
 
         self.run_installer("--target", "codex", env=env)
         alias_hooks_path = self.home.resolve() / ".codex/hooks.json"

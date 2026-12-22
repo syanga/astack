@@ -82,16 +82,42 @@ def _to_snake_case(name: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
-def _is_inside(path: Path, directory: Path) -> bool:
+def _is_inside(path: Path, forbidden_dirs: list[Path]) -> bool:
     try:
         resolved = path.resolve()
     except (OSError, ValueError):
         return True
-    return resolved == directory or directory in resolved.parents
+    ancestors = (resolved, *resolved.parents)
+    for forbidden in forbidden_dirs:
+        try:
+            resolved_forbidden = forbidden.resolve()
+        except (OSError, ValueError):
+            continue
+        forbidden_exists = resolved_forbidden.exists()
+        for ancestor in ancestors:
+            if ancestor == resolved_forbidden:
+                return True
+            if forbidden_exists:
+                try:
+                    if os.path.samefile(ancestor, resolved_forbidden):
+                        return True
+                except OSError:
+                    pass
+    return False
 
 
 def _probe_temp_dir(codex_home: Path) -> str | None:
-    forbidden = codex_home.resolve()
+    forbidden_dirs = [codex_home]
+    try:
+        forbidden_dirs.append(Path.home() / ".codex")
+    except RuntimeError:
+        pass
+    env_codex_home = os.environ.get("CODEX_HOME")
+    if env_codex_home:
+        try:
+            forbidden_dirs.append(Path(env_codex_home).expanduser())
+        except RuntimeError:
+            pass
     raw_candidates = [os.environ.get(name) for name in ("TMPDIR", "TEMP", "TMP")]
     raw_candidates.extend(["/tmp", "/var/tmp"])
     seen: set[Path] = set()
@@ -105,7 +131,7 @@ def _probe_temp_dir(codex_home: Path) -> str | None:
         if resolved in seen:
             continue
         seen.add(resolved)
-        if _is_inside(resolved, forbidden):
+        if _is_inside(resolved, forbidden_dirs):
             continue
         if resolved.is_dir() and os.access(resolved, os.W_OK | os.X_OK):
             return str(resolved)
