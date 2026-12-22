@@ -1,13 +1,13 @@
 ---
 name: full-send
-description: Autonomous delivery. Use when asked to full-send, full-stop, or take a settled task through PRs, merge, and cleanup unattended. For merging an existing PR, use ship-pr.
+description: Autonomous delivery. Use when asked to full-send, full-stop, relay full-send to another thread, or take a settled task through PRs, merge, and cleanup unattended. For an existing PR, use ship-pr.
 ---
 
 # Full send
 
 **You own the task from prompt to landed PRs. The user is not watching.** Invoking this skill authorizes execution, PR delivery, merging, follow-up issues, lane cleanup, reversible picks, and direct verification (lifting ask-first rules for apps, browsers, devices, or screenshots). An [admin merge](#5-merge) is authorized only when the user explicitly names `full-send` or authorizes bypassing required approvals. [Gates](#4-gates) and approval prompts still stop. When a linked skill ends with its report or stops for an authorization above, continue. Every other stop holds.
 
-When asked for a separate thread to run this skill, follow [RELAY.md](RELAY.md) instead.
+When asking another thread to run this skill, answering a thread asking whether to run it, or relaying messages for a thread running it, follow [RELAY.md](RELAY.md) instead.
 
 ## Relay guard
 

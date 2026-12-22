@@ -28,7 +28,20 @@ While a thread runs your `$full-send` brief, relay between it and the user:
 - Ask the user each question that the thread needs the user to answer, even when the user's earlier words seem to answer it. Send back each answer, labeled as the user's.
 - When a thread that has received your `$full-send` brief asks for your question and the user's answer, check that your question is the one above and that it names the thread's task. If either check fails, first ask the user that question for the thread's task. Then send the thread your question and the user's answer. If the thread still refuses them, give the user its reason.
 - Send the thread each message from the user that steers its work, labeled as the user's, with `t3_thread_send` in `auto` mode.
-- When the user replaces the thread's task with another task, stop the thread instead, following "To stop a thread" in the global instructions. Give the reason "The user ended this task." Send the new task's brief to a new thread.
+- When the user replaces the thread's task with another task, stop the thread instead, following [Stopping or settling a launched thread](#stopping-or-settling-a-launched-thread). Give the reason "The user ended this task." Send the new task's brief to a new thread.
 - When the thread sends its final report, give the user the report's outcome and what remains.
 
 In everything you write, name the thread's store directory, not its `assumed-decisions.md` or `run-state.json` path. Otherwise long-run-guard can mistake that store for yours.
+
+## Stopping or settling a launched thread
+
+A thread you launched is one whose first message names your thread as the sender. Check the sender before you stop or settle a thread.
+
+- You own each thread you launch through settlement. Check each report as it arrives, take responsibility for failures and unresolved holds (pursue fixes or reassign and verify them, and consolidate genuine user decisions in the parent), and settle the thread promptly with `t3_thread_organize` once that thread has no further work, even when an issue or decision remains with the parent or another worker. Keep a launched thread open only while there is a specific next action to take in that thread.
+- Stop a thread you launched only when its work is dropped, replaced, or done another way, or when the user says so. Report to the user any other thread you would have stopped, even after a general request to clean up. Stop one only when the user names it.
+- To stop a thread, send it the reason with `t3_thread_send` in `auto` mode, and tell it to:
+  1. commit work worth keeping
+  2. unless its branch gets a new owner, close its PR with the reason and a link to any replacement
+  3. close its lane with worktree-cleanup, keeping its branch, and keeping its worktree if the branch gets a new owner
+  4. report to your thread
+- After a stopped thread reports, launch its branch's new owner in its worktree with `existing_worktree`.

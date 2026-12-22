@@ -18,7 +18,7 @@ Read [STATE.md](STATE.md) before creating or updating the store. Keep shared fil
 
 **Worker preamble.** Start every worker and sub-coordinator kickoff with `Read <orchestrate dir>/worker.md before anything else.` using the absolute path to [worker.md](worker.md). That preamble holds workers to the kickoff bar, forbids extra gates, authorizes reversible choices, and requires ready PRs with concise bodies.
 
-**Fresh workers by default.** Give fix rounds, retries, and follow-ups to a fresh worker with consolidated context (original brief, later directives, prior report, and branch). Reuse a worker only when it holds costly local state such as uncommitted edits or a running server or simulator.
+**Fresh workers by default.** Give fix rounds, retries, and follow-ups to a fresh worker with consolidated context (original brief, later directives, prior report, and branch). Reuse a worker only when it holds costly local state such as uncommitted edits or a running server or simulator. When stopping or settling a top-level T3 Code thread you launched, follow [Stopping or settling a launched thread](../full-send/RELAY.md#stopping-or-settling-a-launched-thread).
 
 ## Store layout
 
@@ -58,7 +58,7 @@ Collapse this template to a short paragraph for a trivial unit, keeping goal, sc
 2. **Initialize or resume.** Follow [STATE.md](STATE.md) to set up or reconcile the store, `preferences.md`, `decisions.tsv`, and `run-state.json`, recording execution and merge authorization.
 3. **Pilot.** Run one unit end to end (brief, owner, verification, and authorized merge or merge-ready) to validate briefs, verification, and sizing before fanning out. On near-identical cheap units, the first normal unit is the pilot.
 4. **Scale.** Dispatch a rolling window of ready units up to available slots, marking each `running` in `run-state.json`. Relay upstream reports downstream and keep sibling communication upward only.
-5. **Drain and verify.** Treat completions as queue events, not interrupts. Finish your current write or decision, then drain in batches: inspect receipts and live [`pr.py status`](../ship-pr/pr-work.md), dispatch independent verifiers for code-ready heads instead of deep-reviewing inline, update `run-state.json`, reconcile checkouts per [account for worker checkouts](../worktree-cleanup/PROGRAM.md#account-for-worker-checkouts), and append an `overview.md` handoff.
+5. **Drain and verify.** Treat completions as queue events, not interrupts. Finish your current write or decision, then drain in batches: inspect receipts and live [`pr.py status`](../ship-pr/pr-work.md), dispatch independent verifiers for code-ready heads instead of deep-reviewing inline, update `run-state.json`, reconcile checkouts per [account for worker checkouts](../worktree-cleanup/PROGRAM.md#account-for-worker-checkouts), settle finished launched threads per [Stopping or settling a launched thread](../full-send/RELAY.md#stopping-or-settling-a-launched-thread), and append an `overview.md` handoff.
 6. **Land.** Within merge authorization, land verified PRs continuously via [ship-pr](../ship-pr/SKILL.md) and confirm merged state before advancing dependents. Otherwise keep them merge-ready. Watch merged PRs for post-merge CI breaks.
 7. **Close.** Drain remaining completions, reconcile every worker, verify the done predicate against live PR state and final-head receipts, audit `decisions.tsv`, and follow [STATE.md#close](STATE.md#close) (which calls `run_state.py finish` only when no outer workflow owns `run-state.json`).
 
