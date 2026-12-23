@@ -40,13 +40,13 @@ Before posting, reread the body and cut each clause a reviewer could learn from 
 
 ## Create, link, and review
 
-Create or update the PR with the body in a file. Open it ready for review, not as a draft, so review bots run, and confirm it targets the intended base. When `gh pr create` fails because the GraphQL rate limit is used up, create it through REST:
+When you use `gh` to create or update a PR, pass the body from a file. Open the PR ready for review, not as a draft, so review bots run, and confirm it targets the intended base. When `gh pr create` fails because the GraphQL rate limit is used up, create it through REST:
 
 ```bash
 gh api repos/<owner>/<repo>/pulls -f title=<title> -f head=<branch> -f base=<base> -F body=@<body file>
 ```
 
-In T3 Code, `pull_request_create` opens and links the PR with an inline body. If you create the PR with `gh`, link it with `link_pull_request` when available.
+In T3 Code, use `pull_request_create` or `pull_request_update` with an inline body for text-only creates and updates. `pull_request_create` also links the PR. If you create the PR with `gh`, link it with `link_pull_request` when available.
 
 Finish the requested phase or stack first. Then run [review-pr](../review-pr/SKILL.md) on each PR you opened or pushed to, unless the user declines review. Use fix-and-review mode unless the user asks for report-only review. When the PR description has a verdict line for a commit the branch still contains, pass that commit to review-pr as the fixed point.
 
