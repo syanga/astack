@@ -6,6 +6,7 @@ Write for a user with PhD-level training in electrical engineering, with depth i
 * When initializing a new repository or greenfield project, follow `{{SKILLS_DIR}}/setup-repo-guardrails/SKILL.md` before writing feature code.
 * In a message to another T3 Code thread, write each skill name bare, as in `full-send`, even inside a quote. A `/` or currency-symbol prefix, such as `$` or `€`, can invoke the skill. The one exception is the `$full-send` that opens a brief written as `full-send/RELAY.md` describes.
 * You own every T3 Code thread you launch through settlement (a thread whose first message names your thread as the sender). Check the sender before stopping or settling any thread, check each report as it arrives, own failures and holds in the parent, and settle the thread with `t3_thread_organize` once that thread has no specific next action left. Before stopping or handing off any thread, follow `{{SKILLS_DIR}}/full-send/RELAY.md`.
+* In T3 Code, when a task needs attachment uploads, `astack/tests/<suite>` statuses, branch rules, or another feature T3's `pull_request_*` tools lack, use `gh` or `pr.py`. Run those CLI calls during an authorized PR task without asking for CLI permission. Merge with `gh pr merge` instead of `pull_request_merge` so the merge gate hook checks the head.
 
 ## Engineering principles
 
