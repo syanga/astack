@@ -20,6 +20,15 @@ class RepositorySkillsTests(unittest.TestCase):
         references = re.findall(r"[^`\s]*principles/[^`\s]+\.md\b", shared)
         self.assertCountEqual(references, ["{{SKILLS_DIR}}/principles/" + name for name in names])
 
+    def test_shared_instructions_skill_paths_exist(self):
+        skills_root = (SOURCE / "skills").resolve()
+        shared = (SOURCE / "instructions/AGENTS.md").read_text(encoding="utf-8")
+        paths = re.findall(r"\{\{SKILLS_DIR\}\}/([^`\s]+)", shared)
+        self.assertTrue(paths)
+        for rel in paths:
+            resolved = (skills_root / rel).resolve()
+            self.assertTrue(resolved.is_relative_to(skills_root) and resolved.is_file(), rel)
+
     def test_antigravity_instructions_stay_under_16000_bytes(self):
         with tempfile.TemporaryDirectory() as home:
             subprocess.run(
