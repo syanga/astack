@@ -184,7 +184,7 @@
     "path": "pstack/skills/reflect",
     "commit": "6e5454d3122958dd6a90e7299668a37cf2440ec3",
     "license": "MIT, copied from pstack/LICENSE to skills/reflect/LICENSE",
-    "note": "Adopts the one-file, no-subagent text from upstream 2f87c85. Keeps astack's model-facing description, workflow capture into new skills, routing of shared lessons to principles and standing preferences to instructions, and prior edit authorization. Replaces upstream's plugins/cache copy rule and no-PR rule with writing-for-agents' source-editing workflow, which opens the PR for approved astack changes."
+    "note": "Astack sends session findings to correct for diagnosis so the user can approve structural and guidance changes together. Keeps astack's model-facing description, workflow capture into new skills, routing of shared lessons to principles and standing preferences to instructions, and prior edit authorization. Replaces upstream's plugins/cache copy rule and no-PR rule with writing-for-agents' source-editing workflow, which opens the PR for approved astack changes."
   },
   "correct": {
     "repository": "https://github.com/cursor/plugins.git",
@@ -194,7 +194,7 @@
     "files": {
       "SKILL.md": "skills/correct/SKILL.md"
     },
-    "note": "Upstream assumes the agent owns the repository. astack's scope and destructive-action rules do not, so a diagnosis-only request changes nothing, old ways that external users depend on stay, and only the operator grants an exception. Exceptions live in the rule table because no-comments deletes justification comments on the line."
+    "note": "Astack keeps the recurrence threshold for repository audits. A supplied finding can justify prevention after one failure. Upstream assumes the agent owns the repository. astack's scope and destructive-action rules do not, so a diagnosis-only request changes nothing, old ways that external users depend on stay, and only the operator grants an exception. Exceptions live in the rule table because no-comments deletes justification comments on the line."
   },
   "retro": {
     "repository": "https://github.com/mattpocock/skills.git",
@@ -205,7 +205,7 @@
       "SKILL.md": "skills/reflect/SKILL.md",
       "agents/openai.yaml": null
     },
-    "note": "Imports only the automated-checks, no-ops, and information-access categories, as one sentence in reflect. Reflect is transcript-scoped, so each finding needs session evidence, and a no-op must be an instruction the agent followed so a broken rule is not deleted."
+    "note": "Reflect imports only the automated-checks, no-ops, and information-access categories. Reflect is transcript-scoped, so each finding needs session evidence, and a no-op must be an instruction the agent followed so a broken rule is not deleted."
   },
   "create-verification-skill": {
     "repository": "https://github.com/cursor/plugins.git",

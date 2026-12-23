@@ -1,16 +1,19 @@
 # Encode lessons in structure
 
-Apply when you catch yourself writing the same instruction a second time, or notice a recurring correction.
+Apply when the user corrects you, a test fails, or you find yourself repeating an instruction.
 
-Encode a recurring fix as a mechanism instead of a textual instruction. Every error, human correction, and unexpected outcome is a learning signal.
+Ask what let the mistake happen. Check whether an existing safeguard already catches it. If the safeguard failed or never ran, fix that gap first.
 
-**Pattern:**
-When you catch yourself writing the same instruction a second time:
-1. Ask whether a mechanism can enforce it. Pick the strongest the situation allows: an unrepresentable state that cannot compile, then a lint or banned API that fails CI, then a canonical helper, then a runtime check. Agents copy whatever the surrounding code already does, and a weaker guard becomes the next template.
-2. If one can, encode it and delete the instruction. When a structural fix exists, the instruction it replaces is the symptom.
-3. If none can, because the rule needs judgment, make the instruction more prominent and add an example of the failure mode.
+One demonstrated failure can justify a cheap, reliable check. Investigate a design flaw even on its first occurrence. Before proposing a redesign, trace how the design permits the failure and which callers would change. Give priority to repeated failures, especially when an explicit instruction failed. Drop isolated incidents with no lasting cause.
 
-**Feedback loop:**
-- **Capture every correction.** When the human intervenes or tests fail, decide if it is a one-off or a pattern.
-- **Route to the right layer.** Put recurring fixes in a skill or lint rule, and systemic lessons in a principle.
-- **Close the loop.** Apply now or create a concrete todo. "I'll keep that in mind" does not persist.
+Choose the first option that addresses the cause at a cost the evidence justifies.
+
+1. Remove the wrong path. Give state one owner, derive synchronized lists from one source, or provide one canonical helper.
+2. Use types to make invalid states impossible to express.
+3. Reject misuse with a lint or CI check. Name the replacement in the error.
+4. Validate external input at the boundary.
+5. Test the [observable behavior](test-behavior-not-implementation.md) that escaped the existing checks.
+6. Give the agent the missing tool, access to evidence, or an automatic verification step.
+7. When the decision needs judgment, improve the relevant guidance. Show the failure with an example.
+
+Once you verify enforcement, remove the instruction it replaces within the approved scope. Keep any judgment the mechanism cannot enforce. Apply the fix within your authority or propose a concrete next step.
