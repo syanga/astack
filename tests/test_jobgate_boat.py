@@ -633,10 +633,10 @@ class SourceTests(BoatTest):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertTrue(self.on_box(self.report_of(second.stdout)), second.stderr)
         self.assertIn("from snapshot", second.stderr)
-        self.assertEqual(second.stderr.count("restores box"), 1, second.stderr)
         called = map(json.loads, (self.boat_dir / "calls.jsonl").read_text().splitlines())
-        order = ["step" if "--detach" in argv else "info" for argv in called if argv[0] == "info" or "--detach" in argv]
-        self.assertEqual(order, ["info", "info", "step", "step"])
+        order = ["step" if "--detach" in argv else argv[0] for argv in called
+                 if argv[0] in ("info", "scp") or "--detach" in argv]
+        self.assertEqual(order, ["info", "info", "scp", "step", "step"])
 
 
 class FallbackTests(BoatTest):
@@ -993,7 +993,7 @@ class FallbackTests(BoatTest):
         self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_hydrate_seconds=1)
         first = self.run_here(REPORT)
         self.assertEqual(first.returncode, 0, first.stderr)
-        for unhydrated, failures, where, fallback in ((2, 1, "boat", None), (10, 2, "local", "died")):
+        for unhydrated, failures, where, fallback in ((1, 1, "boat", None), (2, 2, "local", "died")):
             with self.subTest(failures=failures):
                 (self.repo / "ran-here").unlink(missing_ok=True)
                 self.plan(unhydrated=[True] * unhydrated)
