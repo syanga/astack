@@ -121,5 +121,5 @@ Report:
 - each finding with its severity and disposition: fixed, disputed with evidence, or declined
 - the checks and their results, and `Visual: not reviewed` with the reason when a visual change had no screenshots
 - any required Tier 2 check with its skill and result, or why it did not run
-- the follow-ups
+- the follow-ups. When findings repeat across passes from a shared cause, recommend running [correct](../correct/SKILL.md) as a separate hardening pass and name the mistake class and candidate structural check
 - when the run stopped at its pass limit, `Not converged after <n> review-pr passes. Do not merge.` first, and the direction assessment last
