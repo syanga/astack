@@ -401,7 +401,8 @@ class CodexHookReminderTests(InstallerFixture):
         hooks_path = self.home / ".codex/hooks.json"
         key_base = key_hooks_path if key_hooks_path is not None else hooks_path.resolve()
         data = json.loads(hooks_path.read_text(encoding="utf-8"))
-        lines = [extra_config] if extra_config else []
+        config = self.home / ".codex/config.toml"
+        lines = [extra_config, config.read_text(encoding="utf-8")]
         for event, groups in data.get("hooks", {}).items():
             snake_event = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
             for group_index, group in enumerate(groups):
@@ -410,7 +411,7 @@ class CodexHookReminderTests(InstallerFixture):
                     digest = "sha256:" + hashlib.sha256(json.dumps(hook, sort_keys=True).encode()).hexdigest()
                     lines.append("[hooks.state.{}]".format(json.dumps(key)))
                     lines.append("trusted_hash = {}".format(json.dumps(digest)))
-        (self.home / ".codex/config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        config.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def test_codex_hook_trust_reminder_detects_untrusted_hooks_until_trusted_and_keeps_home_clean(self):
         sqlite_outside = self.root / "sqlite-outside"
@@ -425,7 +426,8 @@ class CodexHookReminderTests(InstallerFixture):
 
         first = self.run_installer("--target", "codex", env=env).stdout
         self.assertIn("10 astack hooks need approval", first)
-        self.assertEqual(sorted(p.name for p in (self.home / ".codex").iterdir()), ["AGENTS.md", "hooks.json"])
+        self.assertEqual(sorted(p.name for p in (self.home / ".codex").iterdir()),
+                         ["AGENTS.md", "config.toml", "hooks.json"])
         self.assertFalse(sqlite_outside.exists())
 
         second = self.run_installer("--target", "codex", env=env).stdout

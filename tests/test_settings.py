@@ -29,9 +29,9 @@ class SettingsTests(InstallerFixture):
         path.chmod(0o640)
         return path
 
-    def test_defaults_install_both_harnesses_hooks_and_never_read_codex_config(self):
-        codex = self.config("codex", "not even valid TOML; leave untouched\n")
-        before = codex.read_bytes(), codex.stat().st_mtime_ns
+    def test_defaults_install_hooks_and_enable_codex_skill_descriptions(self):
+        original = "[features]\nmulti_agent = true\nomit_skill_descriptions = true\n"
+        codex = self.config("codex", original)
         self.run_installer()
 
         def installed(source):
@@ -51,13 +51,16 @@ class SettingsTests(InstallerFixture):
         self.assertTrue(labels)
         self.assertTrue(all(isinstance(label, str) and label.strip() for label in labels))
         self.assertEqual(len(labels), len(set(labels)))
-        self.assertEqual(before, (codex.read_bytes(), codex.stat().st_mtime_ns))
+        features = self.manager().astack_settings.toml_loads(codex.read_text())["features"]
+        self.assertIs(features["omit_skill_descriptions"], False)
+        self.assertIs(features["multi_agent"], True)
         self.assertEqual(self.manifest()["version"], 3)
-        self.assertEqual(list(self.manifest()["settings"]["codex"]), [str(self.home.resolve() / ".codex/hooks.json")])
+        self.assertEqual(set(self.manifest()["settings"]["codex"]),
+                         {str(codex.resolve()), str(codex.resolve().with_name("hooks.json"))})
         self.run_installer(command="uninstall")
         self.assertFalse((self.home / ".claude/settings.json").exists())
         self.assertFalse((self.home / ".codex/hooks.json").exists())
-        self.assertEqual(codex.read_bytes(), before[0])
+        self.assertEqual(codex.read_text(), original)
 
     def test_codex_hooks_join_user_hooks_beside_config_toml_and_restore_both_exactly(self):
         self.source("codex", {"model_reasoning_effort": "high"})
@@ -233,8 +236,16 @@ class SettingsTests(InstallerFixture):
         self.assertEqual(path.read_text(), original)
 
     def test_absent_defaults_do_not_create_codex_config(self):
+        self.source("codex", {})
         self.run_installer("--target", "codex")
         self.assertFalse((self.home / ".codex/config.toml").exists())
+
+    def test_absent_defaults_leave_invalid_codex_config_untouched(self):
+        self.source("codex", {})
+        codex = self.config("codex", "not even valid TOML; leave untouched\n")
+        before = codex.read_bytes(), codex.stat().st_mtime_ns
+        self.run_installer("--target", "codex")
+        self.assertEqual(before, (codex.read_bytes(), codex.stat().st_mtime_ns))
 
     def test_toml_header_whitespace_preserved_on_update_and_restore(self):
         self.source("codex", {"features": {"memories": False, "apps": True}})
