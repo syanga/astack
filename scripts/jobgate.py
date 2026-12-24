@@ -86,6 +86,7 @@ BOAT_EXTEND_SECONDS = 600
 BOAT_OFF_SECONDS = 3600
 BOAT_SAVE_SECONDS = 900
 BOAT_SAVE_POLL_SECONDS = 10
+BOAT_HYDRATE_SECONDS = 900
 BOAT_LOST_SECONDS = 600
 BOAT_PAUSE_SECONDS = 5
 BOAT_SILENT_SECONDS = 60
@@ -1625,6 +1626,39 @@ class Box:
             raise BoatUnavailable(code, describe(failure), failure.get("status"))
         raise AssertionError("unreachable")
 
+    def wait_for_restore(self) -> None:
+        # boat replaces the mount at /home/user when the restore ends. A process that started earlier keeps its
+        # current directory on the old mount, under /var/lib/ascii-lazy/retired.
+        limit = float(test_readings().get("boat_hydrate_seconds") or BOAT_HYDRATE_SECONDS)
+        lost = float(test_readings().get("boat_lost_seconds") or BOAT_LOST_SECONDS)
+        self.log.note("boat restores box {} from the snapshot, so jobgate waits up to {} for the restore to end".format(
+            self.id, duration(limit)))
+        deadline, lost_at = time.monotonic() + limit, None
+        while True:
+            now = time.monotonic()
+            if lost_at is not None and now >= lost_at:
+                raise BoatDied("start", "lost contact with the box for {}".format(duration(lost)))
+            if now >= deadline:
+                raise BoatDied("start", "the restore from the snapshot did not end within {}".format(duration(limit)))
+            stop = deadline if lost_at is None else min(deadline, lost_at)
+            result, objects = self.call(["info", str(self.id), "--json"], min(60.0, stop - now))
+            failure = boat_failure(result, objects)
+            if failure is not None and (failure.get("code") == "not_found" or failure.get("status") == 404):
+                raise BoatDied("start", "the box is gone")
+            sandbox = None if failure else next((v["sandbox"] for v in objects if isinstance(v.get("sandbox"), dict)), None)
+            now = time.monotonic()
+            if lost_at is not None and now >= lost_at:
+                continue
+            if sandbox is None:
+                lost_at = lost_at or (now + lost)
+            elif sandbox.get("hydrated") is True and now <= deadline:
+                return
+            else:
+                lost_at = None
+            stop = deadline if lost_at is None else min(deadline, lost_at)
+            if now < stop:
+                time.sleep(min(stop - now, BOAT_PAUSE_SECONDS if lost_at is None else min(BOAT_PAUSE_SECONDS, lost / 2)))
+
     def new(self, args: list[str], expected: tuple[str, ...]) -> tuple[subprocess.CompletedProcess, list[dict]]:
         argv = [self.cli, *args]
         lines: list[str] = []
@@ -1952,6 +1986,8 @@ def boat_attempt(cli: str, settings: BoatSettings, source: Source, plan: Plan, s
             profile.name, settings.type, box.id,
             "from snapshot " + plan.name if from_snapshot else "new, so the setup script runs first"))
         heartbeat = Heartbeat(box)
+        if from_snapshot:
+            box.wait_for_restore()
         step = "upload"
         basis = box.fetch(".jobgate/state.json").get("basis") if from_snapshot else None
         spec = dict(spec, bundle=make_bundle(source, settings, basis, scratch / "run.bundle"))
