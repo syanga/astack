@@ -36,6 +36,6 @@ decision-log helper.
 
 ## After merging
 
-After merging a PR into `main`, fast-forward the main checkout and run
-`./install.sh` to reinstall `astack` across the installed targets before
-closing out, unless the user asks to leave the local installation unchanged.
+After merging a PR into `main`, update the local `astack` installation using
+[astack-update](skills/astack-update/SKILL.md#run-the-update) before closing
+out, unless the user asks to leave the local installation unchanged.

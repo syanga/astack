@@ -46,9 +46,10 @@ description: Create, import, or modify skills in the astack repository. Use for 
    Explain the behavior change, the before and after run counts on the final
    text, and untested branches. Keep private transcript details out of the PR.
    Report publication blockers with the local diff. Merge only when authorized.
-   If the PR merges into `main`, fast-forward the main checkout and reinstall
-   `astack` before closing out, unless the user asks to leave the local
-   installation unchanged.
+   If the PR merges into `main`, update the local `astack` installation using
+   [astack-update](../../../skills/astack-update/SKILL.md#run-the-update)
+   before closing out, unless the user asks to leave the local installation
+   unchanged.
 
 ## Upstream imports
 
