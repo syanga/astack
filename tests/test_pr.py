@@ -355,6 +355,21 @@ class TestResultTests(unittest.TestCase):
         self.assertEqual({key: listed["records"][0][key] for key in result()}, result())
         self.assertEqual(listed["records"][0]["commit"], HEAD)
 
+    def test_sha256_commits_post_and_read_back(self):
+        head64, older64, base64 = "a" * 64, "b" * 64, "c" * 64
+        github = FakeGitHub(commits=(older64, head64))
+        payload = result(tested=head64, base=base64, heads=[older64, head64])
+        posted = github.post(payload, commit=head64)
+        self.assertEqual(posted, {"url": "comment-0", "commit": head64, "on_head": True, "states": {"api": "success"}})
+        listed = github.call("tests", "--pr", "12")
+        self.assertEqual(listed["ignored"], 0)
+        self.assertEqual(listed["records"][0]["commit"], head64)
+        self.assertEqual(listed["records"][0]["heads"], [older64, head64])
+        invalid = FakeGitHub(commits=(older64, head64))
+        self.assertIsNone(invalid.post(result(tested="a" * 50, base=base64), commit=head64))
+        self.assertEqual((invalid.exit_code, invalid.comments, invalid.statuses), (2, [], []))
+        self.assertIn("40- or 64-character commit SHA", invalid.errors)
+
     def test_each_suite_has_its_own_status_showing_its_newest_result(self):
         github = FakeGitHub()
         github.seed(dict(result(suites={"api": "fail", "web": "pass"}), commit=HEAD), minute=1)

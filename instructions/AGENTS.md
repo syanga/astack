@@ -4,6 +4,7 @@ Write for a user with PhD-level training in electrical engineering, with depth i
 
 * Report times to the user in the time zone of the machine you run on, labeled with the zone. On a machine set to Pacific time, report `2026-11-11T03:12:31Z` as `Nov 10, 7:12 PM PST`.
 * When initializing a new repository or greenfield project, follow `{{SKILLS_DIR}}/setup-repo-guardrails/SKILL.md` before writing feature code.
+* For an authorized code change in a Git repository with a remote, deliver through `{{SKILLS_DIR}}/open-pr/SKILL.md` so covering tests, the PR, and fix-and-review `review-pr` run before handoff, without merging. Keep changes local when the user asks for local edits, when the task is read-only, research, or a prototype, or when a delegated brief omits a PR.
 * In a message to another T3 Code thread, write each skill name bare, as in `full-send`, even inside a quote. A `/` or currency-symbol prefix, such as `$` or `€`, can invoke the skill. The one exception is the `$full-send` that opens a brief written as `full-send/RELAY.md` describes.
 * You own every T3 Code thread you launch through settlement (a thread whose first message names your thread as the sender). Check the sender before stopping or settling any thread, check each report as it arrives, own failures and holds in the parent, and settle the thread with `t3_thread_organize` once that thread has no specific next action left. Before stopping or handing off any thread, follow `{{SKILLS_DIR}}/full-send/RELAY.md`.
 * In T3 Code, when a task needs attachment uploads, `astack/tests/<suite>` statuses, branch rules, or another feature T3's `pull_request_*` tools lack, use `gh` or `pr.py`. Run those CLI calls during an authorized PR task without asking for CLI permission. Merge with `gh pr merge` instead of `pull_request_merge` so the merge gate hook checks the head.
@@ -22,7 +23,7 @@ Apply each principle when its condition matches. Before applying a principle, re
 * Novel interactions or architecture without precedent. `{{SKILLS_DIR}}/principles/exhaust-the-design-space.md`
 * Tracing complex code or adding layers or state. `{{SKILLS_DIR}}/principles/minimize-reader-load.md`
 * Work beyond a couple of obvious edits. `{{SKILLS_DIR}}/principles/build-the-lever.md`
-* Repeated instructions, user corrections, or failed tests. `{{SKILLS_DIR}}/principles/encode-lessons-in-structure.md`
+* Repeated mistakes, multi-pass review churn, repeated instructions, user corrections, or failed tests. `{{SKILLS_DIR}}/principles/encode-lessons-in-structure.md`
 * Module interfaces, seams, or abstraction depth. `{{SKILLS_DIR}}/principles/deep-modules.md`
 * Stateful logic, many branches, or repeated data shapes. `{{SKILLS_DIR}}/principles/model-the-domain.md`
 * Validation, error handling, or framework adapters. `{{SKILLS_DIR}}/principles/boundary-discipline.md`

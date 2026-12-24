@@ -19,7 +19,7 @@ Before applying a principle, read its file in full. In the reply, name the decis
 - [`exhaust-the-design-space.md`](exhaust-the-design-space.md). Novel interactions or architectural choices with no established precedent.
 - [`minimize-reader-load.md`](minimize-reader-load.md). Reviewing code that is hard to trace, or adding a layer or a piece of state.
 - [`build-the-lever.md`](build-the-lever.md). Work beyond a couple of obvious edits.
-- [`encode-lessons-in-structure.md`](encode-lessons-in-structure.md). Writing the same instruction twice, or handling a correction from the user or a failed test.
+- [`encode-lessons-in-structure.md`](encode-lessons-in-structure.md). Repeated mistakes, multi-pass review churn, repeated instructions, user corrections, or failed tests.
 
 ## Designing structure
 

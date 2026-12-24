@@ -80,7 +80,7 @@ RECORD_PREFIX = "<!-- astack-test-result "
 TEST_RECORD = re.compile(re.escape(RECORD_PREFIX) + r"(\{.*\}) -->")
 OUTCOMES_WORST_FIRST = ("fail", "incomplete", "pass")
 STATUS_BY_OUTCOME = {"fail": "failure", "incomplete": "error", "pass": "success"}
-FULL_SHA = re.compile(r"[0-9a-f]{40}")
+FULL_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 STATUS_DESCRIPTION_LIMIT = 140
 
 PASSED = {"SUCCESS"}
@@ -363,7 +363,7 @@ def test_result_problem(result):
         return "it must be an object"
     for key in ("tested", "base"):
         if not isinstance(result.get(key), str) or not FULL_SHA.fullmatch(result[key]):
-            return "{} must be a full 40-character commit SHA".format(key)
+            return "{} must be a full 40- or 64-character commit SHA".format(key)
     for key in ("command", "summary", "scope"):
         if not isinstance(result.get(key), str) or not result[key].strip():
             return "{} must be a nonempty string".format(key)

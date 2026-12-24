@@ -1,6 +1,6 @@
 # Encode lessons in structure
 
-Apply when the user corrects you, a test fails, or you find yourself repeating an instruction.
+Apply on repeated mistakes, multi-pass review churn, repeated instructions, user corrections, or failed tests.
 
 Ask what let the mistake happen. Check whether an existing safeguard already catches it. If the safeguard failed or never ran, fix that gap first.
 
@@ -16,4 +16,4 @@ Choose the first option that addresses the cause at a cost the evidence justifie
 6. Give the agent the missing tool, access to evidence, or an automatic verification step.
 7. When the decision needs judgment, improve the relevant guidance. Show the failure with an example.
 
-Once you verify enforcement, remove the instruction it replaces within the approved scope. Keep any judgment the mechanism cannot enforce. Apply the fix within your authority or propose a concrete next step.
+Once you verify enforcement, remove the instruction it replaces within the approved scope. Keep any judgment the mechanism cannot enforce. Use [correct](../correct/SKILL.md) to harden the repository against recurring mistakes. Fix a cheap safeguard inside the current task when it stays in scope. When repeated mistakes or multi-pass review churn point to broader lint, type, or architectural work during an unrelated feature or fix, keep the current PR narrow and propose running [correct](../correct/SKILL.md) in the reply or PR follow-ups, naming the mistake class and candidate structural fix. Otherwise apply the fix within your authority or propose a concrete next step.
