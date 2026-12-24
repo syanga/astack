@@ -33,3 +33,9 @@ Python 3.9, because repositories' commands run jobgate with the `python3` on
 `PATH`. `scripts/memory_guard.py` also runs on Python 3.9, because the README
 tells users to run it with `python3`. The Python suite also tests the imported
 decision-log helper.
+
+## After merging
+
+After merging a PR into `main`, fast-forward the main checkout and run
+`./install.sh` to reinstall `astack` across the installed targets before
+closing out, unless the user asks to leave the local installation unchanged.
