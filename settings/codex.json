@@ -1,1 +1,5 @@
-{}
+{
+  "features": {
+    "omit_skill_descriptions": false
+  }
+}
