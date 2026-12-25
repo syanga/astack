@@ -125,10 +125,20 @@
   },
   "worktree-cleanup": {
     "repository": "https://github.com/cursor/plugins.git",
-    "path": "pstack/skills/poteto-mode/playbooks/worktree-cleanup.md",
-    "commit": "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
+    "path": [
+      "pstack/skills/poteto-mode/playbooks/worktree-cleanup.md",
+      "pstack/skills/poteto-mode/scripts/worktree-audit.sh"
+    ],
+    "commit": [
+      "ab1f702ce8e8b6557edb56b09f52cde8bfb83f17",
+      "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb"
+    ],
     "license": "MIT, kept in skills/worktree-cleanup/LICENSE",
-    "note": "Adapted for model invocation on cleanup, resource audits, and lane closeout. Checks unfinished work first and reports blockers before cleanup or handoff writes. Uses Git inventory, T3 thread ownership, and task resource evidence instead of Cursor-specific auditing. Covers processes, Docker storage, disposable test databases, and t3-preview HTML and quick tunnels. Preserves shared resources and the daily-driver T3 connection. Adds preview ownership records; simulator and cache cleanup remains optional. Prose trimmed to task-specific rules and teardown hazards."
+    "files": {
+      "pstack/skills/poteto-mode/playbooks/worktree-cleanup.md": "skills/worktree-cleanup/SKILL.md",
+      "pstack/skills/poteto-mode/scripts/worktree-audit.sh": "skills/worktree-cleanup/scripts/worktree_audit.py"
+    },
+    "note": "Adapted for model invocation on cleanup, resource audits, and lane closeout. Checks unfinished work first and reports blockers before cleanup or handoff writes. Uses Git inventory, T3 thread ownership, and task resource evidence instead of Cursor-specific auditing. Covers processes, Docker storage, disposable test databases, and t3-preview HTML and quick tunnels. Preserves shared resources and the daily-driver T3 connection. Adds preview ownership records; simulator and cache cleanup remains optional. Prose trimmed to task-specific rules and teardown hazards. worktree_audit.py reimplements worktree-audit.sh in Python 3.9+ stdlib without fetching or Cursor transcript scans, reports facts and hold reasons only (never a safe bucket), checks actual PR base refs, post-squash commits, hidden index flags, ignored files, and queued retirements."
   },
   "ship-pr": {
     "repository": [

@@ -11,7 +11,7 @@ First, check the lane's conversation, notes, and linked PRs for unfinished work 
 
 For authorized cleanup, process [queued retirements](RETIREMENTS.md) before the current lane's resources.
 
-Inventory worktrees and associated resources, including leftovers outside deleted worktrees. Establish ownership from thread and launch records. Retain unknown targets and resources shared outside the cleanup scope. Retain active, pinned, or data-bearing targets whose disposal is undecided. Current-thread tools cannot establish other threads' inactivity.
+Run `python3 <worktree-cleanup>/scripts/worktree_audit.py` for a read-only inventory of worktrees, Git state, PRs, and queued retirements; it reports facts and hold reasons, never disposal permission. Inventory associated resources too, including leftovers outside deleted worktrees. Establish ownership from thread and launch records. Retain unknown targets and resources shared outside the cleanup scope. Retain active, pinned, or data-bearing targets whose disposal is undecided. Current-thread tools cannot establish other threads' inactivity.
 
 For artifacts from orchestrate or multi-phase-plan, follow [program closeout](PROGRAM.md) before removing their stores or workspaces. A worker lane's cleanup does not authorize disposal of its shared program store.
 
