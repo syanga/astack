@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -18,6 +18,8 @@ MODES = ('full-send', 'orchestrate', 'hillclimb', 'hillclimb-council')
 STATUSES = ('active', 'waiting_gate', 'paused', 'done')
 SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID')
 SAFE_ID = re.compile(r'[A-Za-z0-9._-]{1,128}')
+UTC_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
+UTC_TIMESTAMP = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)')
 
 
 class RunStateError(ValueError):
@@ -40,7 +42,28 @@ def session_from_environment() -> str | None:
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    return datetime.now(timezone.utc).strftime(UTC_FORMAT)
+
+
+def parse_utc(value: str) -> datetime:
+    if isinstance(value, str) and UTC_TIMESTAMP.fullmatch(value):
+        try:
+            return datetime.strptime(value, '%Y-%m-%dT%H:%M:%S' + ('.%f' if '.' in value else '') + '%z')
+        except ValueError:
+            pass
+    raise RunStateError('expected a UTC timestamp, got {!r}'.format(value))
+
+
+def deadline(value: str, start: str) -> str:
+    duration = re.fullmatch(r'([0-9]+)([smh])', value)
+    if not duration:
+        parse_utc(value)
+        return value
+    try:
+        seconds = int(duration[1]) * {'s': 1, 'm': 60, 'h': 3600}[duration[2]]
+        return (parse_utc(start) + timedelta(seconds=seconds)).strftime(UTC_FORMAT)
+    except (ValueError, OverflowError):
+        raise RunStateError('--stuck-after duration is too large') from None
 
 
 def atomic_write_json(path: Path, value: dict):
@@ -59,6 +82,18 @@ def atomic_write_json(path: Path, value: dict):
         raise
 
 
+def valid_unit(unit: object) -> bool:
+    if not isinstance(unit, dict) or not {'id', 'state'} <= unit.keys() <= {
+            'id', 'state', 'worker', 'pr', 'started_at', 'stuck_after'}:
+        return False
+    for key, value in unit.items():
+        if not isinstance(value, str) or not value.strip():
+            return False
+        if key in ('started_at', 'stuck_after'):
+            parse_utc(value)
+    return True
+
+
 def validate(state: object) -> dict:
     if not isinstance(state, dict):
         raise RunStateError('run state must be a JSON object')
@@ -70,9 +105,7 @@ def validate(state: object) -> dict:
         'budget': lambda v: v is None or (isinstance(v, int) and not isinstance(v, bool) and v >= 0),
         'pr': lambda v: v is None or isinstance(v, str),
         'merge_authorized': lambda v: isinstance(v, bool),
-        'units': lambda v: isinstance(v, list) and all(
-            isinstance(u, dict) and set(u) == {'id', 'state'} and all(isinstance(u[k], str) and u[k] for k in u)
-            for u in v),
+        'units': lambda v: isinstance(v, list) and all(valid_unit(u) for u in v),
         'store_dir': lambda v: isinstance(v, str) and Path(v).is_absolute(),
         'updated_at': lambda v: isinstance(v, str),
     }
@@ -117,6 +150,32 @@ def resolve(args) -> Path:
         raise RunStateError('session {} has no active run; pass --state or --store'.format(session_id)) from None
 
 
+def update_units(state: dict, args):
+    changes = args.unit or []
+    if (args.worker is not None or args.unit_pr is not None) and len(changes) != 1:
+        raise RunStateError('--worker and --unit-pr require exactly one --unit')
+    if args.stuck_after is not None and not any(u['state'] == 'running' for u in changes):
+        raise RunStateError('--stuck-after requires --unit ID=running')
+    start = state['updated_at']
+    stuck_after = deadline(args.stuck_after, start) if args.stuck_after is not None else None
+    units = {unit['id']: unit for unit in state['units']}
+    for change in changes:
+        unit = units.setdefault(change['id'], {})
+        if change['state'] != 'running':
+            unit.pop('stuck_after', None)
+        else:
+            if unit.get('state') != 'running' or stuck_after or args.worker is not None:
+                unit['started_at'] = start
+            if stuck_after:
+                unit['stuck_after'] = stuck_after
+        unit.update(change)
+        if args.worker is not None:
+            unit['worker'] = args.worker
+        if args.unit_pr is not None:
+            unit['pr'] = args.unit_pr
+    state['units'] = list(units.values())
+
+
 def apply_changes(state: dict, args):
     if args.status is not None:
         state['status'] = args.status
@@ -132,12 +191,7 @@ def apply_changes(state: dict, args):
         state['iteration'] = args.iteration
     if getattr(args, 'next_iteration', False):
         state['iteration'] += 1
-    for unit in args.unit or []:
-        existing = next((item for item in state['units'] if item['id'] == unit['id']), None)
-        if existing is None:
-            state['units'].append(unit)
-        else:
-            existing['state'] = unit['state']
+    update_units(state, args)
 
 
 def command_init(args) -> tuple[Path, dict]:
@@ -159,15 +213,13 @@ def command_init(args) -> tuple[Path, dict]:
 def command_update(args) -> tuple[Path, dict]:
     path = resolve(args)
     state = read_state(path)
-    apply_changes(state, args)
     state['updated_at'] = now()
+    if args.command == 'finish':
+        state['status'] = 'done'
+    else:
+        apply_changes(state, args)
     atomic_write_json(path, validate(state))
     return path, state
-
-
-def command_finish(args) -> tuple[Path, dict]:
-    args.status = 'done'
-    return command_update(args)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -190,6 +242,9 @@ def parser() -> argparse.ArgumentParser:
         merge.add_argument('--no-merge-authorized', dest='merge_authorized', action='store_false')
         sub.add_argument('--unit', action='append', type=parse_unit, metavar='ID=STATE',
                          help='add a unit or set its state; repeat for more units')
+        sub.add_argument('--worker', help='worker ID for a single --unit')
+        sub.add_argument('--unit-pr', help='PR URL for a single --unit')
+        sub.add_argument('--stuck-after', help='deadline for listed running units, e.g. 30m, 1h, 90s or UTC timestamp')
 
     init = commands.add_parser('init', help='start a run and register it for this session')
     locate(init, store_required=True)
@@ -206,8 +261,6 @@ def parser() -> argparse.ArgumentParser:
 
     finish = commands.add_parser('finish', help='mark the run done')
     locate(finish)
-    for name in ('status', 'predicate', 'budget', 'pr', 'merge_authorized', 'unit'):
-        finish.set_defaults(**{name: None})
 
     status = commands.add_parser('status', help='print the run state')
     locate(status)
@@ -233,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'status':
             print(json.dumps(read_state(resolve(args)), indent=2))
             return 0
-        path, state = {'init': command_init, 'update': command_update, 'finish': command_finish}[args.command](args)
+        path, state = command_init(args) if args.command == 'init' else command_update(args)
     except (RunStateError, OSError) as error:
         print('run_state.py: {}'.format(error), file=sys.stderr)
         return 1
