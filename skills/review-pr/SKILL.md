@@ -72,13 +72,13 @@ Out of scope: <scope>
 Checks: <results; missing or pre-failing checks>
 Screenshots: <head and shipped-page paths for a visual change, or omit>
 
-Read the surrounding code and callers. Find real bugs, broken callers, missing or wrong requirements, scope creep, and breaches of the listed standards. Skip style unless it hides a bug. Favor the smallest change.
+Read the surrounding code and callers. Find real bugs, broken callers, missing or wrong requirements, scope creep, and breaches of the listed standards. Skip style unless it hides a bug. Favor the smallest root-cause change.
 For screenshots, report departures from the shipped page in color, typography, spacing, or components, and rendering defects such as overflow or unreadable text.
-Flag unneeded code, guards, or low-value tests, and say whether to delete, trim, or fold them.
+Flag unneeded code, guards, or low-value tests, and say whether to delete, trim, or fold them. Challenge clamps, guards, counter resets, or caller workarounds that patch a symptom while leaving a flawed underlying mechanism intact, and name the simpler root-cause fix or deletion.
 Report an unrequested check relaxation as a blocker until a run proves the need, such as a disabled or soft-failed check or a raised budget or allowlist. Removing an obsolete check with evidence is fine.
 Do not ask for tests on rare edge cases, UI polish, or nits. Ask for a test only when you name the realistic regression and why existing checks miss it.
 
-Severity: blocker (the intent is broken), should (a real bug callers will hit), nit (everything else).
+Severity: blocker (the intent is broken), should (a real bug callers will hit, or a symptom patch hiding a flawed mechanism), nit (everything else).
 Reply format:
 VERDICT: APPROVE or CHANGES
 S1 [blocker|should|nit] <file>:<line> <issue>. Fix: <suggestion>

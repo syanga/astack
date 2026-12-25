@@ -12,7 +12,7 @@ Before applying a principle, read its file in full. In the reply, name the decis
 - [`laziness-protocol.md`](laziness-protocol.md). Refactoring, sizing a diff, or adding a layer.
 - [`foundational-thinking.md`](foundational-thinking.md). Choosing core types, data structures, or shared state, or sequencing setup before feature work.
 - [`subtract-before-you-add.md`](subtract-before-you-add.md). Sequencing an addition, refactor, or rewrite.
-- [`redesign-from-first-principles.md`](redesign-from-first-principles.md). Integrating a new requirement into an existing design.
+- [`redesign-from-first-principles.md`](redesign-from-first-principles.md). New requirements, or fixing a flawed mechanism, formula, heuristic, or gate.
 - [`attack-the-premise.md`](attack-the-premise.md). Repeated fixes for an imbalance across actors.
 - [`outcome-oriented-execution.md`](outcome-oriented-execution.md). Planned rewrites and migrations with explicit phase boundaries.
 - [`experience-first.md`](experience-first.md). Product, UX, or feature-scope tradeoffs.
@@ -35,7 +35,7 @@ Before applying a principle, read its file in full. In the reply, name the decis
 
 - [`prove-it-works.md`](prove-it-works.md). Before you call the work done.
 - [`explain-the-number.md`](explain-the-number.md). Before you measure or estimate a run time, and before you trust, report, or act on a measured number.
-- [`fix-root-causes.md`](fix-root-causes.md). Debugging.
+- [`fix-root-causes.md`](fix-root-causes.md). Debugging, diagnosing failures, or proposing a fix for broken behavior.
 - [`sequence-verifiable-units.md`](sequence-verifiable-units.md). Multi-step work, and stacking commits and PRs.
 - [`test-behavior-not-implementation.md`](test-behavior-not-implementation.md). Writing, changing, reviewing, or keeping a test.
 
