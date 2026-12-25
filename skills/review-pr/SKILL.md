@@ -75,6 +75,7 @@ Screenshots: <head and shipped-page paths for a visual change, or omit>
 Read the surrounding code and callers. Find real bugs, broken callers, missing or wrong requirements, scope creep, and breaches of the listed standards. Skip style unless it hides a bug. Favor the smallest change.
 For screenshots, report departures from the shipped page in color, typography, spacing, or components, and rendering defects such as overflow or unreadable text.
 Flag unneeded code, guards, or low-value tests, and say whether to delete, trim, or fold them.
+Report an unrequested check relaxation as a blocker until a run proves the need, such as a disabled or soft-failed check or a raised budget or allowlist. Removing an obsolete check with evidence is fine.
 Do not ask for tests on rare edge cases, UI polish, or nits. Ask for a test only when you name the realistic regression and why existing checks miss it.
 
 Severity: blocker (the intent is broken), should (a real bug callers will hit), nit (everything else).

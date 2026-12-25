@@ -479,7 +479,7 @@ class TestResultTests(unittest.TestCase):
         self.assertEqual(silent.exit_code, 2)
 
 
-class IdentityTests(unittest.TestCase):
+class RepositoryTestCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -495,6 +495,8 @@ class IdentityTests(unittest.TestCase):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.root)
 
+
+class IdentityTests(RepositoryTestCase):
     def test_repository_name_overrides_global_and_reaches_every_posted_body(self):
         subprocess.run(["git", "config", "--global", "user.name", "Global Name"], check=True)
         self.assertEqual(pr.git_user_name(), "Global Name")
@@ -522,6 +524,135 @@ class IdentityTests(unittest.TestCase):
                     self.assertEqual(raised.exception.code, 2)
             fetch.assert_not_called()
             graphql.assert_not_called()
+
+
+class SamePatchTests(RepositoryTestCase):
+    ORIGINAL = ["def first():", "    return 1", "", "", "def middle():", "    x = 1", "    return x", "", "",
+                "def last():", "    return 3"]
+
+    def setUp(self):
+        super().setUp()
+        self.git("config", "user.name", "Alan Example")
+        self.git("config", "user.email", "alan@example.com")
+        self.git("checkout", "-q", "-b", "main")
+        self.old_base = self.commit({"app.py": self.ORIGINAL})
+        self.git("checkout", "-q", "-b", "feature")
+        self.old_head = self.commit({"app.py": self.changed({5: "    x = 2"})})
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True).stdout.strip()
+
+    def changed(self, lines):
+        return [lines.get(index, line) for index, line in enumerate(self.ORIGINAL)]
+
+    def commit(self, files):
+        for name, lines in files.items():
+            (self.root / name).write_text("\n".join(lines) + "\n")
+        self.git("add", *files)
+        self.git("commit", "-q", "-m", "change")
+        return self.git("rev-parse", "HEAD")
+
+    def move_main(self, lines):
+        self.git("checkout", "-q", "main")
+        return self.commit({"app.py": self.changed(lines), "other.py": ["y = 1"]})
+
+    def same_patch(self, old_base, old_head, new_base, new_head):
+        output, errors = io.StringIO(), io.StringIO()
+        exit_code = 0
+        with patch("sys.stdout", output), patch("sys.stderr", errors):
+            try:
+                pr.main(["same-patch", "--old-base", old_base, "--old-head", old_head,
+                         "--new-base", new_base, "--new-head", new_head, "--repo-dir", str(self.root)])
+            except SystemExit as stopped:
+                exit_code = stopped.code
+        return exit_code, json.loads(output.getvalue() or "null"), errors.getvalue()
+
+    def test_a_conflict_free_rebase_onto_a_moved_base_is_the_same_patch(self):
+        new_base = self.move_main({1: "    return 10"})
+        self.git("checkout", "-q", "-b", "rebased", "feature")
+        self.git("rebase", "-q", "main")
+        new_head = self.git("rev-parse", "HEAD")
+        exit_code, report, _ = self.same_patch("main", self.old_head, "main", "rebased")
+        self.assertEqual(exit_code, 0)
+        self.assertRegex(report["old_patch_id"], r"^[0-9a-f]{64}$")
+        self.assertEqual(report, {"same": True, "old_patch_id": report["old_patch_id"], "new_patch_id": report["old_patch_id"],
+                                  "old_merge_base": self.old_base, "new_merge_base": new_base,
+                                  "old_head": self.old_head, "new_head": new_head})
+
+    def test_an_indentation_change_is_a_different_patch_under_any_local_diff_settings(self):
+        self.git("checkout", "-q", "-b", "indented", "main")
+        self.commit({"app.py": self.changed({5: "        x = 2"})})
+        (self.root / ".git/info/attributes").write_text("*.py diff=python\n")
+        for name, value in [("patchid.stable", "true"), ("color.ui", "always"), ("diff.python.textconv", "tr -d ' ' <")]:
+            with self.subTest(setting=name):
+                self.git("config", name, value)
+                exit_code, report, _ = self.same_patch("main", "feature", "main", "indented")
+                self.assertEqual((exit_code, report["same"]), (0, False))
+
+    def test_a_conflict_resolution_edit_is_a_different_patch(self):
+        self.move_main({5: "    x = 5"})
+        self.git("checkout", "-q", "-b", "resolved")
+        self.commit({"app.py": self.changed({5: "    x = 5 + 2"})})
+        exit_code, report, _ = self.same_patch("main", "feature", "main", "resolved")
+        self.assertEqual((exit_code, report["same"]), (0, False))
+
+    def test_a_submodule_update_counts_even_when_gitmodules_ignores_it(self):
+        self.git("checkout", "-q", "-b", "vendored", "main")
+        (self.root / ".gitmodules").write_text('[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n')
+        self.git("add", ".gitmodules")
+        for name, target in [("vendored", self.old_base), ("bumped", self.old_head)]:
+            self.git("checkout", "-q", "-B", name)
+            self.git("update-index", "--add", "--cacheinfo", "160000,{},lib".format(target))
+            self.git("commit", "-q", "-m", name)
+        exit_code, report, _ = self.same_patch("vendored", "vendored", "vendored", "bumped")
+        self.assertEqual((exit_code, report["same"]), (0, False))
+
+    def test_an_empty_change_matches_only_another_empty_change(self):
+        exit_code, report, _ = self.same_patch("main", "main", "feature", "feature")
+        self.assertEqual((exit_code, report["same"], report["old_patch_id"], report["new_patch_id"]), (0, True, None, None))
+        exit_code, report, _ = self.same_patch("main", "main", "main", "feature")
+        self.assertEqual((exit_code, report["same"], report["old_patch_id"]), (0, False, None))
+
+    def test_a_binary_rename_or_mode_change_is_a_different_patch_while_clean_binary_rebase_matches(self):
+        png_a = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR-a"
+        png_b = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR-b"
+        self.git("checkout", "-q", "-b", "bin-feature", "feature")
+        (self.root / "logo.png").write_bytes(png_a)
+        (self.root / "banner.png").write_bytes(png_b)
+        self.git("add", "logo.png", "banner.png")
+        self.git("commit", "-q", "-m", "add assets")
+        bin_old = self.git("rev-parse", "HEAD")
+
+        self.move_main({1: "    return 10"})
+        self.git("checkout", "-q", "-b", "bin-rebased", "bin-feature")
+        self.git("rebase", "-q", "main")
+        exit_code, same_report, _ = self.same_patch("main", bin_old, "main", "bin-rebased")
+        self.assertEqual((exit_code, same_report["same"]), (0, True))
+
+        self.git("checkout", "-q", "-b", "bin-renamed", "bin-rebased")
+        self.git("mv", "logo.png", "company.png")
+        self.git("commit", "-q", "-m", "rename binary")
+        exit_code, renamed_report, _ = self.same_patch("main", bin_old, "main", "bin-renamed")
+        self.assertEqual((exit_code, renamed_report["same"]), (0, False))
+
+        self.git("checkout", "-q", "-b", "mode-only", "main")
+        (self.root / "app.py").chmod(0o755)
+        self.git("add", "app.py")
+        self.git("commit", "-q", "-m", "chmod")
+        exit_code, mode_report, _ = self.same_patch("main", "main", "main", "mode-only")
+        self.assertEqual((exit_code, mode_report["same"]), (0, False))
+
+    def test_a_bad_ref_unrelated_history_or_nul_text_reports_no_comparison(self):
+        (self.root / ".git/info/attributes").write_text("*.strings diff\n")
+        self.git("checkout", "-q", "-b", "nul-text", "main")
+        self.commit({"app.strings": ["a\0b"]})
+        self.git("checkout", "-q", "--orphan", "unrelated")
+        self.commit({"app.py": ["z = 1"]})
+        for new_head in ("no-such-ref", "unrelated", "nul-text"):
+            with self.subTest(new_head=new_head):
+                exit_code, report, errors = self.same_patch("main", "feature", "main", new_head)
+                self.assertEqual((exit_code, report), (2, None))
+                self.assertIn("git ", errors)
 
 
 if __name__ == "__main__":
