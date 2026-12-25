@@ -90,7 +90,7 @@ class InstallerTests(InstallerFixture):
         for config, filename, skills in [
             (".claude", "CLAUDE.md", ".claude/skills"),
             (".codex", "AGENTS.md", ".agents/skills"),
-            (".gemini/config", "GEMINI.md", ".gemini/config/skills"),
+            (".gemini", "GEMINI.md", ".gemini/config/skills"),
         ]:
             self.assertIn("Personal coding instructions", (self.home / config / filename).read_text())
             self.assertEqual((self.home / skills / "test-skill/SKILL.md").read_bytes(),
@@ -114,7 +114,7 @@ class InstallerTests(InstallerFixture):
         for agent, filename in [
             ("claude", ".claude/CLAUDE.md"),
             ("codex", ".codex/AGENTS.md"),
-            ("antigravity", ".gemini/config/GEMINI.md"),
+            ("antigravity", ".gemini/GEMINI.md"),
         ]:
             with self.subTest(agent=agent):
                 instructions = (self.home / filename).read_text(encoding="utf-8")
@@ -307,7 +307,7 @@ class InstallerTests(InstallerFixture):
         self.run_installer()
         claude = (self.home / ".claude/CLAUDE.md").read_text()
         codex = (self.home / ".codex/AGENTS.md").read_text()
-        antigravity = (self.home / ".gemini/config/GEMINI.md").read_text()
+        antigravity = (self.home / ".gemini/GEMINI.md").read_text()
         self.assertIn("Shared preference.", claude)
         self.assertIn("Shared preference.", codex)
         self.assertIn("Shared preference.", antigravity)

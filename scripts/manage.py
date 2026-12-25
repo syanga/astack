@@ -54,6 +54,9 @@ LINK = re.compile(r"\]\(([^)\s]+)\)")
 MARKETING = "marketing"
 MARKETING_SKILLS = REPO / "components" / MARKETING / "skills"
 ROOT_MARKERS = {"skills": "SKILL.md", "hooks": "hook.py"}
+LEGACY_INSTRUCTIONS = {
+    "antigravity": {"default": ".gemini/config", "suffix": "GEMINI.md"},
+}
 
 
 def check_links(path, text):
@@ -194,7 +197,10 @@ def destination_changed(owner, old, harnesses, home, use_env):
     component, _, agent = owner.partition("/")
     if component == MARKETING:
         return recorded_roots(old) != {destination(harnesses[agent]["skills"], home, use_env)}
-    return destination_file(owner, harnesses, home, use_env) not in old
+    if destination_file(owner, harnesses, home, use_env) in old:
+        return False
+    legacy = LEGACY_INSTRUCTIONS.get(owner)
+    return not (legacy and str(destination(legacy, home, use_env)) in old)
 
 
 def record_new_folders(path, state):

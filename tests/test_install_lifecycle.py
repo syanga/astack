@@ -293,7 +293,7 @@ class InstallerLifecycleTests(InstallerFixture):
                 raise OSError(errno.ENOSPC, "Injected disk-full failure")
 
         for target, instructions in (("claude", ".claude/CLAUDE.md"), ("codex", ".codex/AGENTS.md"),
-                                     ("antigravity", ".gemini/config/GEMINI.md")):
+                                     ("antigravity", ".gemini/GEMINI.md")):
             for interrupted in ("install", "uninstall"):
                 with self.subTest(target=target, interrupted=interrupted):
                     case = self.root / "{} {}".format(target, interrupted)
@@ -412,7 +412,7 @@ class InstallerLifecycleTests(InstallerFixture):
         expected = [
             custom / "claude/CLAUDE.md", custom / "claude/skills/test-skill/SKILL.md",
             custom / "codex/AGENTS.md", custom / "codex/hooks.json", self.home / ".agents/skills/test-skill/SKILL.md",
-            self.home / ".gemini/config/GEMINI.md", self.home / ".gemini/config/skills/test-skill/SKILL.md",
+            self.home / ".gemini/GEMINI.md", self.home / ".gemini/config/skills/test-skill/SKILL.md",
         ]
         self.assertTrue(all(path.is_file() for path in expected))
         claude = (custom / "claude/CLAUDE.md").read_text().splitlines()

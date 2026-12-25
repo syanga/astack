@@ -36,7 +36,7 @@ class RepositorySkillsTests(unittest.TestCase):
                  "--target", "antigravity", "--home", home],
                 check=True, stdout=subprocess.DEVNULL,
             )
-            self.assertLess((Path(home) / ".gemini/config/GEMINI.md").stat().st_size, 16_000)
+            self.assertLess((Path(home) / ".gemini/GEMINI.md").stat().st_size, 16_000)
 
     def test_harnesses_name_only_skills_and_hooks_that_exist(self):
         for agent, harness in json.loads((SOURCE / "harnesses.json").read_text(encoding="utf-8")).items():

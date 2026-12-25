@@ -19,7 +19,7 @@
     "overlay": "CODEX.md"
   },
   "antigravity": {
-    "instructions": {"default": ".gemini/config", "suffix": "GEMINI.md"},
+    "instructions": {"default": ".gemini", "suffix": "GEMINI.md"},
     "skills": {"default": ".gemini/config", "suffix": "skills", "exclude": ["claude-router", "codex-background-jobs", "run-job"]},
     "hooks": {"default": ".gemini/config", "suffix": "hooks", "include": ["long-run-guard", "merge-gate"]},
     "settings": [
