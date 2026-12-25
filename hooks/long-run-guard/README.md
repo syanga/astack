@@ -46,10 +46,12 @@ The [merge gate](../merge-gate/README.md) then blocks merges in the registered
 session until the run is done, including while paused.
 
 Use full GitHub PR URLs for `--pr` and `--unit-pr`. When merging is forbidden,
-`init`, `update`, and `finish` lock those URLs across sessions. The locks
-survive `finish` and `clear`. Only after the user explicitly authorizes merging,
-run `python3 run_state.py update --merge-authorized` for the run and its
-recorded PRs. After handoff, `python3 run_state.py allow-merge --pr <url>`
+`init` and `update` lock those URLs across sessions. The locks survive `finish`
+and `clear`, and `finish` does not re-lock a PR already unlocked with
+`allow-merge`. A later `update` on an open no-merge run locks its recorded PRs
+again. Only after the user explicitly authorizes merging, run
+`python3 run_state.py update --merge-authorized` for the run and all locks this
+store created. After handoff, `python3 run_state.py allow-merge --pr <url>`
 unlocks one PR without a registration. It leaves the run's policy unchanged.
 
 ## When the hook blocks

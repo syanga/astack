@@ -246,9 +246,10 @@ def run_block_reason(path: Path, state: dict, has_wakeup: bool) -> str | None:
             for unit in overdue)
         return (
             'These running units in {} are overdue: {}. Audit each unit for observable progress. Check pushed '
-            'branches, `pr.py status`, and `reports/` before advancing `stuck_after` with `{} '
-            '--unit <id>=running --stuck-after <duration>` or replacing the worker in a fresh worktree.'
-        ).format(path, listed, update_command(path))
+            'branches, `pr.py status`, and `reports/` before advancing `stuck_after` with `{update} '
+            '--unit <id>=running --stuck-after <duration>` or replacing the worker in a fresh worktree with '
+            '`{update} --unit <id>=running --worker <id> --stuck-after <duration>`.'
+        ).format(path, listed, update=update_command(path))
     if running or has_wakeup:
         return None
     return run_block_message(path, state, [unit for unit in state['units'] if unit['state'] not in FINISHED])

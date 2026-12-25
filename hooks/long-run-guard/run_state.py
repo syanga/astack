@@ -21,8 +21,8 @@ SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_C
 SAFE_ID = re.compile(r'[A-Za-z0-9._-]{1,128}')
 UTC_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 UTC_TIMESTAMP = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)')
-PR_URL = re.compile(r'(https://[a-z0-9.-]+(?::[0-9]+)?/[\w.-]+/[\w.-]+/pull/)0*([1-9][0-9]*)'
-                    r'(?:/(?:files|commits))?/?(?:[?#]\S*)?', re.ASCII | re.IGNORECASE)
+PR_URL = re.compile(r'(https://[a-z0-9.-]+(?::[0-9]+)?/[\w.-]+/[\w.-]+/pull/)0*([1-9][0-9]*)(?:[/?#]\S*)?',
+                    re.ASCII | re.IGNORECASE)
 
 
 class RunStateError(ValueError):
@@ -120,7 +120,6 @@ def read_no_merge_prs() -> dict:
             raise RunStateError('expected a JSON object')
         for url, lock in locks.items():
             if (canonical_pr_url(url) != url or not isinstance(lock, dict)
-                    or lock.get('reason') != 'no-merge-authorized'
                     or not isinstance(lock.get('store'), str) or not Path(lock['store']).is_absolute()):
                 raise RunStateError('invalid no-merge entry for {!r}'.format(url))
             parse_utc(lock.get('updated_at'))
@@ -131,8 +130,8 @@ def read_no_merge_prs() -> dict:
         raise RunStateError('cannot read {}: {}'.format(path, error)) from None
 
 
-def update_no_merge_prs(urls: set[str], lock: dict | None):
-    if not urls:
+def update_no_merge_prs(urls: set[str], lock: dict | None, clear_store: str | None = None):
+    if not urls and (lock is not None or clear_store is None):
         return
     path = cache_dir() / 'no-merge-prs.json'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,10 +140,12 @@ def update_no_merge_prs(urls: set[str], lock: dict | None):
         locks = read_no_merge_prs()
         cutoff = datetime.now(timezone.utc) - timedelta(days=30)
         locks = {url: entry for url, entry in locks.items() if parse_utc(entry['updated_at']) >= cutoff}
-        for url in urls:
-            if lock is None:
-                locks.pop(url, None)
-            else:
+        if lock is None:
+            for url in list(locks):
+                if url in urls or (clear_store is not None and locks[url].get('store') == clear_store):
+                    locks.pop(url, None)
+        else:
+            for url in urls:
                 locks[url] = lock
         atomic_write_json(path, locks)
 
@@ -222,11 +223,14 @@ def update_units(state: dict, args):
         raise RunStateError('--worker and --unit-pr require exactly one --unit')
     if args.stuck_after is not None and not any(u['state'] == 'running' for u in changes):
         raise RunStateError('--stuck-after requires --unit ID=running')
+    if args.unit_pr is not None and not canonical_pr_url(args.unit_pr):
+        raise RunStateError('--unit-pr requires a GitHub PR URL such as https://github.com/owner/repo/pull/1')
     start = state['updated_at']
     stuck_after = deadline(args.stuck_after, start) if args.stuck_after is not None else None
     units = {unit['id']: unit for unit in state['units']}
     for change in changes:
         unit = units.setdefault(change['id'], {})
+        worker_changed = args.worker is not None and unit.get('worker') != args.worker
         if change['state'] != 'running':
             unit.pop('stuck_after', None)
         else:
@@ -234,6 +238,8 @@ def update_units(state: dict, args):
                 unit['started_at'] = start
             if stuck_after:
                 unit['stuck_after'] = stuck_after
+            elif worker_changed:
+                unit.pop('stuck_after', None)
         unit.update(change)
         if args.worker is not None:
             unit['worker'] = args.worker
@@ -250,6 +256,8 @@ def apply_changes(state: dict, args):
     if args.budget is not None:
         state['budget'] = args.budget
     if args.pr is not None:
+        if not canonical_pr_url(args.pr):
+            raise RunStateError('--pr requires a GitHub PR URL such as https://github.com/owner/repo/pull/1')
         state['pr'] = args.pr
     if args.merge_authorized is not None:
         state['merge_authorized'] = args.merge_authorized
@@ -286,15 +294,14 @@ def command_update(args) -> tuple[Path, dict]:
     return path, state
 
 
-def save_run(path: Path, state: dict, unlock: bool):
+def save_run(path: Path, state: dict, *, lock_prs: bool, unlock: bool):
     validate(state)
     urls = {url for item in [state, *state['units']] if (url := canonical_pr_url(item.get('pr')))}
-    if state['merge_authorized'] is False:
-        update_no_merge_prs(urls, {'store': str(path), 'updated_at': state['updated_at'],
-                                   'reason': 'no-merge-authorized'})
+    if lock_prs and state['merge_authorized'] is False:
+        update_no_merge_prs(urls, {'store': str(path), 'updated_at': state['updated_at']})
     atomic_write_json(path, state)
     if unlock:
-        update_no_merge_prs(urls, None)
+        update_no_merge_prs(urls, None, clear_store=str(path))
 
 
 def parser() -> argparse.ArgumentParser:
@@ -372,7 +379,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(read_state(resolve(args)), indent=2))
             return 0
         path, state = command_init(args) if args.command == 'init' else command_update(args)
-        save_run(path, state, unlock=args.command == 'update' and args.merge_authorized is True)
+        save_run(path, state, lock_prs=args.command != 'finish',
+                 unlock=args.command == 'update' and args.merge_authorized is True)
     except (RunStateError, OSError) as error:
         print('run_state.py: {}'.format(error), file=sys.stderr)
         return 1

@@ -19,15 +19,16 @@ The hook checks the [run state](../long-run-guard/README.md) for the event's
 session or Antigravity conversation. If the registered run has
 `merge_authorized: false` and its status is not `done`, the hook denies every
 merge, even before the run records a PR. A missing or unreadable registration
-or run skips only this check.
+or run skips only this check. Because each session holds one registration, a
+second `init` for another store replaces it and `clear` removes it.
 
 The hook also looks up the URL from `gh pr view` in
 `${ASTACK_CACHE_DIR:-$HOME/.cache/astack}/no-merge-prs.json`. Locks apply
 across sessions and survive handoff. The key is `https://host/owner/repo/pull/number`
-with lowercase host, owner, and repository. Trailing slashes, `/files`,
-`/commits`, queries, and fragments do not affect the key. Each write prunes
-locks older than 30 days. A missing index means no URL locks. An unreadable
-or malformed index blocks merges until repaired.
+with lowercase host, owner, and repository. Any path suffix, query, or fragment
+after the PR number does not affect the key. Each write prunes locks older than
+30 days. A missing index means no URL locks. An unreadable or malformed index
+blocks merges until repaired.
 
 Only after explicit user authorization, use `run_state.py update --merge-authorized`
 for the run or `run_state.py allow-merge --pr <url>` for a single PR after
