@@ -30,13 +30,24 @@ Open the description with the problem in plain words, from the user's original r
 - `## Blast radius`: who or what the change affects, and whether it is cheap to reverse.
 - `## Verification`: always. Name the commands or run paths and their results, and link each published test result. When no permanent test cleared the repository's bar, write `Tests kept: none` and show the direct proof instead, such as a reproduction, a temporary test run, or before-and-after captures. For a performance change, give the primary measured result with its unit, before and after.
 
-  When the PR changes a UI file (`.tsx`, `.jsx`, `.css`, `.scss`, `.sass`, `.less`, `.html`, `.svelte`, `.vue`, `.swift`, or `.kt`), show the result. Upload before-and-after screenshots for a layout or styling edit, or a short recording for an interactive flow, with `gh pr edit --attach`. When the PR changes no visual output, write `Visual evidence: none (<reason>)` on its own line instead, with a concrete reason of at least three non-whitespace characters, such as `Visual evidence: none (moves state into a hook, same markup)`. The merge gate denies a UI PR that has neither, and ignores both in code and HTML comments. It also requires one of the two on any PR with more than 100 changed files, because it cannot see the whole file list.
+  When the PR changes a UI file (`.tsx`, `.jsx`, `.css`, `.scss`, `.sass`, `.less`, `.html`, `.svelte`, `.vue`, `.swift`, or `.kt`), show the result. For layout or styling, attach matching base and head screenshots with [each changed component marked](#annotated-screenshots). Reuse matching hillclimb pairs. For an interactive flow, attach a short recording. When the PR changes no visual output, write `Visual evidence: none (<reason>)` on its own line instead, with a concrete reason of at least three non-whitespace characters, such as `Visual evidence: none (moves state into a hook, same markup)`. The merge gate also requires evidence or a reason for any PR with over 100 changed files. It ignores code and HTML comments.
 
 Upload screenshots or recordings as GitHub attachments with `gh pr edit --attach` or GitHub's editor. Keep logs and bulky evidence in linked artifacts.
 
 End the description with the model and harness that made the change, such as `Created with <model> in <harness>.`, including subagent models that wrote part of it. Use the human-readable model name the harness, runtime info, or model catalog reports, and treat it as public even when it is newer than your training cutoff. Use the harness name alone only when the harness exposes no model identity. When updating, keep any unconverged alert or verdict line from [posting.md](../ship-pr/posting.md).
 
 Before posting, reread the body and cut each clause a reviewer could learn from the diff. Check the title, body, and attachments for secrets and private details.
+
+## Annotated screenshots
+
+Match the screen state, data, viewport, and theme. On copies, outline each changed component and number it consistently across both views. Caption each number with the change. Check the rendered pair for misplaced marks and obscured controls.
+
+For PNGs, [mark.py](scripts/mark.py) takes one `--box` per change. Give each side in pixels as `x,y,width,height`, or `-` for an absent component. Export the SVG as PNG for GitHub with an available renderer such as `rsvg-convert`.
+
+```bash
+python3 "<open-pr directory>/scripts/mark.py" before.png after.png pair.svg --box 20,80,120,40 20,140,210,40
+rsvg-convert pair.svg -o pair.png
+```
 
 ## Create, link, and review
 
