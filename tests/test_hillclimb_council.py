@@ -917,6 +917,10 @@ class BallotScriptTests(unittest.TestCase):
             'evaluate', '--scores', str(strong_scores), '--members', 'claude,codex,gemini',
             '--map', str(map_path), '--kind', 'explore', '--candidates', 'best,cand-a', expect_ok=False,
         ).stderr)
+        self.assertIn('reserved version', self.run_ballot(
+            'evaluate', '--scores', str(strong_scores), '--members', 'claude,codex,gemini',
+            '--map', str(map_path), '--kind', 'explore', '--candidates', 'ref,cand-a', expect_ok=False,
+        ).stderr)
         self.assertIn('not in label map', self.run_ballot(
             'evaluate', '--scores', str(strong_scores), '--members', 'claude,codex,gemini',
             '--map', str(map_path), '--kind', 'explore', '--candidates', 'cand-a,cand-typo', expect_ok=False,
@@ -1034,6 +1038,33 @@ class BallotScriptTests(unittest.TestCase):
         self.assertEqual(ev_rej['decision'], 'reject')
         self.assertFalse(ev_rej['keep'])
         self.assertIsNone(ev_rej['winner'])
+
+        unmapped_missing_ref = self.write_json('ex_unmapped_miss_ref.json', {
+            'claude': {'cand-a': 9.2, 'cand-b': 8.5, 'best': 8.5, 'ref': 8.8},
+            'codex': {'cand-a': 9.3, 'cand-b': 8.6, 'best': 8.6},
+        })
+        ev_umr = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(unmapped_missing_ref), '--members', 'claude,codex',
+            '--kind', 'explore', '--candidates', 'cand-a,cand-b',
+        ).stdout)
+        self.assertEqual(ev_umr['decision'], 'inconclusive')
+        self.assertFalse(ev_umr['keep'])
+
+        unmapped_ref_primary = self.write_json('ex_unmapped_ref_primary.json', {
+            'claude': {'cand-a': 9.1, 'cand-b': 8.9, 'best': 8.9, 'ref': 8.8},
+            'codex': {'cand-a': 9.2, 'cand-b': 9.0, 'best': 9.0, 'ref': 8.9},
+        })
+        unmapped_ref_confirm_miss = self.write_json('ex_unmapped_ref_confirm_miss.json', {
+            'claude': {'cand-a': 9.1, 'cand-b': 8.9, 'best': 8.9},
+            'codex': {'cand-a': 9.2, 'cand-b': 9.0, 'best': 9.0},
+        })
+        ev_ucm = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(unmapped_ref_primary),
+            '--confirm-scores', str(unmapped_ref_confirm_miss),
+            '--members', 'claude,codex', '--kind', 'explore', '--candidates', 'cand-a,cand-b',
+        ).stdout)
+        self.assertEqual(ev_ucm['decision'], 'inconclusive')
+        self.assertFalse(ev_ucm['keep'])
 
         exp_history = self.write_json('ex_history.json', {
             'members': ['claude', 'codex'],

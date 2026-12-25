@@ -772,7 +772,7 @@ def _validate_explore_args(
         name = raw.strip()
         if not name:
             continue
-        if name in ('best', 'start'):
+        if name in ('best', 'start') or _is_default_ref_name(name):
             raise BallotError('--candidates cannot include reserved version {!r}'.format(name))
         if name in seen_cands:
             raise BallotError('duplicate candidate in --candidates: {!r}'.format(name))
@@ -1048,7 +1048,20 @@ def evaluate_vote(
         raise BallotError('start cannot appear in a round or recheck ballot')
     if kind == 'explore':
         _validate_explore_versions(explore_candidates, explore_refs, label_map, primary)
-    required_set = {'best'} | (set(explore_candidates) | set(explore_refs) if kind == 'explore' else {'new'})
+    observed_primary_refs = (
+        {
+            v_name
+            for m_scores in primary.values()
+            if m_scores is not None
+            for v_name in m_scores.keys()
+            if _is_default_ref_name(v_name)
+        }
+        if kind == 'explore' else set()
+    )
+    required_set = {'best'} | (
+        set(explore_candidates) | set(explore_refs) | observed_primary_refs
+        if kind == 'explore' else {'new'}
+    )
     if label_map is not None:
         for v_name in (label_map.get('versions') or {}).keys():
             required_set.add(v_name)
@@ -1086,7 +1099,19 @@ def evaluate_vote(
                     if _has_version_in_vote('start', label_map, confirm):
                         raise BallotError('start cannot appear in a round or recheck ballot')
                     _validate_explore_versions(explore_candidates, explore_refs, label_map, primary, confirm)
-                    confirm_conclusive = not confirm_missing and _vote_complete_for(confirm, required)
+                    observed_confirm_refs = {
+                        v_name
+                        for m_scores in confirm.values()
+                        if m_scores is not None
+                        for v_name in m_scores.keys()
+                        if _is_default_ref_name(v_name)
+                    }
+                    confirm_required = tuple(sorted(required_set | observed_confirm_refs))
+                    confirm_conclusive = (
+                        not confirm_missing
+                        and _vote_complete_for(primary, confirm_required)
+                        and _vote_complete_for(confirm, confirm_required)
+                    )
                     if not confirm_conclusive:
                         decision = 'inconclusive'
                     else:
