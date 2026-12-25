@@ -1,6 +1,6 @@
 # Hillclimb council
 
-Follow [hillclimb](SKILL.md) with a blind council vote as its metric. The sections below replace the hillclimb steps they name. Use `python3 "<this skill's directory>/scripts/ballot.py"` for ballots, quote checks, keep, trim, exploration, and target decisions, and score tables.
+Follow [hillclimb](SKILL.md) with a blind council vote as its metric. The sections below replace the hillclimb steps they name. Use `python3 "<this skill's directory>/scripts/ballot.py"` for ballots, quote checks, keep, trim, exploration, and target decisions, and score tables, and `python3 "<this skill's directory>/scripts/plot.py"` for progress plots.
 
 Run-state ownership replaces hillclimb's `init`, `--next-iteration`, and `finish` calls. Unless an outer workflow (such as [full-send](../full-send/SKILL.md)) already initialized `<store>/run-state.json`, call `<installed hooks directory>/long-run-guard/run_state.py init --store "<store>" --mode hillclimb-council --predicate "<target>" --budget <N>` (defaults: target `9.0`, budget `10`) and call `finish` at stop. Mark every started judge and implementer `--unit <id>=running`, immediately mark every finished or canceled worker (including canceled confirm judges) `--unit <id>=done` or `abandoned`, call `update --next-iteration` once per completed round, and set `--status waiting_gate` or `paused` when waiting on the user.
 
@@ -34,5 +34,7 @@ Replaces hillclimb step 7. Stop at the first match:
 At stop, the last conclusive vote replaces hillclimb step 8's frozen measurement (rerun checks only). On a moved base, run a fresh recheck vote of rebased `best` (`new`) against the new base (`best`), plus any references and without `start`, with `--confirm` and `ballot.py evaluate --kind recheck` as step 8's noise test (no keep, revert, or trim), asking the user if inconclusive.
 
 ## Report
+
+At any stop or user gate after at least one completed round, generate `<store>/progress.html` with `python3 "<this skill's directory>/scripts/plot.py" --input <history.json> --output "<store>/progress.html"`. Keep string `members` in `<history.json>` and add a `member_meta` map (`model`, `effort`, `provider`) so the same file works with both `ballot.py format-table` and `plot.py` (which draws one line per judge with its provider logo, model name, and effort level, along with `target` and per-round `status`). When `html_preview` and `html_render` are available, check `<store>/progress.html` with `html_preview` and show it inline with `html_render`; otherwise link `<store>/progress.html` in the reply. Skip the plot before any round has completed, such as brief approval.
 
 Add to [council's PR section](../council/SKILL.md#review): the brief, the table from `ballot.py format-table --input <history.json>`, judge failures (including unused confirm votes), and before and after screenshots for visual work. In hillclimb's reply, report baseline, round, stop confirmation, and recheck raw scores (marking identical versions `same as <version>`) plus any dropped changes.
