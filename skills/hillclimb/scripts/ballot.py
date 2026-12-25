@@ -155,6 +155,9 @@ def create_ballot(
 ) -> dict[str, Any]:
     if not versions:
         raise BallotError('at least one --version is required')
+    version_names = {name for name, _ in versions}
+    if 'start' in version_names and ('new' in version_names or 'best' in version_names):
+        raise BallotError('start cannot be combined with new or best in a ballot')
     root = tmp_root.expanduser().resolve() if tmp_root is not None else Path(tempfile.gettempdir()).resolve()
     if not root.exists():
         raise BallotError('tmp root does not exist: {}'.format(root))
@@ -644,6 +647,21 @@ def _to_raw_judge_score(value: Any, label: str) -> Decimal:
     return dec
 
 
+def _to_effective_score(value: Any, label: str) -> tuple[Decimal, frozenset[str] | None]:
+    if isinstance(value, dict):
+        if not value:
+            raise BallotError('empty multi-axis score for {}'.format(label))
+        axes: list[str] = []
+        axis_scores: list[Decimal] = []
+        for axis_name, axis_val in value.items():
+            if not isinstance(axis_name, str) or not axis_name.strip():
+                raise BallotError('invalid axis name for {}: {!r}'.format(label, axis_name))
+            axes.append(axis_name)
+            axis_scores.append(_to_raw_judge_score(axis_val, '{}.{}'.format(label, axis_name)))
+        return min(axis_scores), frozenset(axes)
+    return _to_raw_judge_score(value, label), None
+
+
 def _normalize_scores(
     raw_scores: dict[str, Any],
     members: list[str],
@@ -667,11 +685,19 @@ def _normalize_scores(
             missing.append(member)
             continue
         mapped: dict[str, Decimal] = {}
+        expected_axes: frozenset[str] | None = None
+        axes_seen = False
         for k, v in entry.items():
             if v is None:
                 continue
             v_name = labels_lookup.get(k, k)
-            mapped[v_name] = _to_raw_judge_score(v, '{}.{}'.format(member, k))
+            score_val, axis_keys = _to_effective_score(v, '{}.{}'.format(member, k))
+            if not axes_seen:
+                expected_axes = axis_keys
+                axes_seen = True
+            elif axis_keys != expected_axes:
+                raise BallotError('member {!r} must use identical axes across all versions in a vote'.format(member))
+            mapped[v_name] = score_val
         for dup_name, canonical in same_as.items():
             if dup_name not in mapped and canonical in mapped:
                 mapped[dup_name] = mapped[canonical]
@@ -697,23 +723,213 @@ def _favors(scores: dict[str, dict[str, Decimal] | None]) -> bool:
     return bool(deltas) and all(d >= Decimal('0') for d in deltas) and any(d > Decimal('0') for d in deltas)
 
 
+def _extract_target_check_quotes_flaws(
+    raw_flaws: Any,
+    members: list[str],
+    primary: dict[str, dict[str, Decimal] | None],
+    label_map: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not (
+        isinstance(raw_flaws, dict)
+        and isinstance(raw_flaws.get('present'), dict)
+        and isinstance(raw_flaws.get('absent'), dict)
+    ):
+        raise BallotError('--flaws for --kind target must be check-quotes JSON output')
+
+    skipped = raw_flaws.get('skipped_versions') or []
+    if not isinstance(skipped, list):
+        raise BallotError('check-quotes skipped_versions must be a list')
+    map_versions = (label_map.get('versions') or {}) if label_map is not None else None
+    for raw_ver in skipped:
+        ver = _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map)
+        if ver == 'best':
+            raise BallotError('cannot confirm target stop: best was skipped by check-quotes (pass --text for visual ballots)')
+        if map_versions is not None and ver not in map_versions:
+            raise BallotError('cannot confirm target stop: unknown skipped version {!r} in check-quotes output'.format(raw_ver))
+
+    quoted_other = raw_flaws.get('quoted_other_version') or {}
+    if not isinstance(quoted_other, dict):
+        raise BallotError('check-quotes quoted_other_version must be an object')
+    for member in members:
+        per_ver = quoted_other.get(member)
+        if not isinstance(per_ver, dict):
+            continue
+        flagged_best = any(
+            _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map) == 'best'
+            for raw_ver in per_ver.keys()
+        )
+        if flagged_best and primary.get(member) is not None:
+            raise BallotError(
+                'active member {!r} quoted another version on best; discard its score before evaluating'.format(member)
+            )
+
+    present_major: list[dict[str, Any]] = []
+    for member, flaw_list in raw_flaws['present'].items():
+        if not isinstance(flaw_list, list):
+            raise BallotError('present flaws for {!r} must be a list'.format(member))
+        for flaw in flaw_list:
+            if not isinstance(flaw, dict):
+                continue
+            raw_ver = flaw.get('version')
+            if raw_ver is not None:
+                ver = _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map)
+                if ver != 'best':
+                    continue
+            raw_sev = flaw.get('severity')
+            sev = raw_sev.strip().lower() if isinstance(raw_sev, str) else ''
+            if sev not in ('major', 'minor'):
+                raise BallotError(
+                    'present flaw on best for {!r} must have severity major or minor, got {!r}'.format(member, raw_sev)
+                )
+            if sev == 'major':
+                item = dict(flaw)
+                item.setdefault('member', member)
+                present_major.append(item)
+
+    absent_major: list[dict[str, Any]] = []
+    for member, flaw_list in raw_flaws['absent'].items():
+        if not isinstance(flaw_list, list):
+            raise BallotError('absent flaws for {!r} must be a list'.format(member))
+        for flaw in flaw_list:
+            if not isinstance(flaw, dict):
+                continue
+            raw_ver = flaw.get('version')
+            if raw_ver is not None:
+                ver = _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map)
+                if ver != 'best':
+                    continue
+            raw_sev = flaw.get('severity')
+            sev = raw_sev.strip().lower() if isinstance(raw_sev, str) else ''
+            if sev != 'minor':
+                item = dict(flaw)
+                item.setdefault('member', member)
+                absent_major.append(item)
+
+    return present_major, absent_major
+
+
+def _has_version_in_vote(
+    version: str,
+    label_map: dict[str, Any] | None,
+    *votes: dict[str, dict[str, Decimal] | None] | None,
+) -> bool:
+    if label_map is not None and version in (label_map.get('versions') or {}):
+        return True
+    for vote_map in votes:
+        if vote_map is None:
+            continue
+        for member_scores in vote_map.values():
+            if member_scores is not None and version in member_scores:
+                return True
+    return False
+
+
+def _serialize_vote_scores(
+    vote_map: dict[str, dict[str, Decimal] | None],
+    members: list[str],
+) -> dict[str, dict[str, str] | None]:
+    out: dict[str, dict[str, str] | None] = {}
+    for member in members:
+        member_scores = vote_map.get(member)
+        if member_scores is None:
+            out[member] = None
+        else:
+            out[member] = {ver: str(val) for ver, val in sorted(member_scores.items())}
+    return out
+
+
 def evaluate_vote(
     scores_raw: dict[str, Any],
     members: list[str],
     label_map: dict[str, Any] | None = None,
     kind: str = 'normal',
     confirm_raw: dict[str, Any] | None = None,
-    baseline_raw: dict[str, Any] | None = None,
     already_trimmed: bool = False,
     parts: int = 1,
-    anchors_out: Path | None = None,
+    target: Any = None,
+    flaws_raw: Any = None,
 ) -> dict[str, Any]:
     if not members:
         raise BallotError('--members must list at least one member')
-    if kind not in ('normal', 'trim', 'simplification', 'recheck'):
+    if kind not in ('normal', 'trim', 'simplification', 'recheck', 'target'):
         raise BallotError('unsupported kind: {!r}'.format(kind))
 
+    if kind == 'target':
+        if target is None:
+            raise BallotError('--target is required when --kind is target')
+        if flaws_raw is None:
+            raise BallotError('--flaws is required when --kind is target')
+        if confirm_raw is not None:
+            raise BallotError('--confirm-scores cannot be used with --kind target')
+        target_dec = _to_raw_judge_score(target, '--target')
+        primary, primary_missing = _normalize_scores(scores_raw, members, label_map, use_confirm=False)
+        if _has_version_in_vote('start', label_map, primary):
+            raise BallotError('target evaluation requires a start-free ballot')
+        if _has_version_in_vote('new', label_map, primary):
+            raise BallotError('target evaluation requires a standalone best ballot without new')
+
+        required_set = {'best'}
+        if label_map is not None:
+            for v_name in (label_map.get('versions') or {}).keys():
+                required_set.add(v_name)
+        for member_scores in primary.values():
+            if member_scores is not None:
+                for v_name in member_scores.keys():
+                    required_set.add(v_name)
+        required = tuple(sorted(required_set))
+        ref_versions = [v for v in required if v != 'best']
+        primary_conclusive = not primary_missing and _vote_complete_for(primary, required)
+        major_flaws, absent_major_flaws = _extract_target_check_quotes_flaws(flaws_raw, members, primary, label_map)
+
+        below_target: dict[str, str] = {}
+        not_above_refs: dict[str, list[str]] = {}
+        blocking_reasons: list[str] = []
+
+        if primary_conclusive:
+            for member in members:
+                best_score = primary[member]['best']
+                if best_score < target_dec:
+                    below_target[member] = str(best_score)
+                failing_refs = [ref for ref in ref_versions if best_score <= primary[member][ref]]
+                if failing_refs:
+                    not_above_refs[member] = failing_refs
+            if below_target:
+                blocking_reasons.append('below_target')
+            if not_above_refs:
+                blocking_reasons.append('not_above_refs')
+            if major_flaws:
+                blocking_reasons.append('major_flaws_remaining')
+            decision = 'stop' if not blocking_reasons else 'continue'
+        else:
+            blocking_reasons.append('inconclusive')
+            if major_flaws:
+                blocking_reasons.append('major_flaws_remaining')
+            decision = 'inconclusive'
+
+        return {
+            'kind': 'target',
+            'decision': decision,
+            'stop': decision == 'stop',
+            'conclusive': decision in ('stop', 'continue'),
+            'primary_conclusive': primary_conclusive,
+            'target': str(target_dec),
+            'scores': _serialize_vote_scores(primary, members),
+            'below_target': below_target,
+            'not_above_refs': not_above_refs,
+            'major_flaws_count': len(major_flaws),
+            'major_flaws': major_flaws,
+            'absent_major_flaws': absent_major_flaws,
+            'blocking_reasons': blocking_reasons,
+        }
+
+    if target is not None:
+        raise BallotError('--target is only valid with --kind target')
+    if flaws_raw is not None:
+        raise BallotError('--flaws is only valid with --kind target')
+
     primary, primary_missing = _normalize_scores(scores_raw, members, label_map, use_confirm=False)
+    if _has_version_in_vote('start', label_map, primary):
+        raise BallotError('start cannot appear in a round or recheck ballot')
     required_set = {'new', 'best'}
     if label_map is not None:
         for v_name in (label_map.get('versions') or {}).keys():
@@ -745,6 +961,8 @@ def evaluate_vote(
                 else:
                     confirm_used = True
                     confirm, confirm_missing = _normalize_scores(confirm_raw, members, label_map, use_confirm=True)
+                    if _has_version_in_vote('start', label_map, confirm):
+                        raise BallotError('start cannot appear in a round or recheck ballot')
                     confirm_conclusive = not confirm_missing and _vote_complete_for(confirm, required)
                     if not confirm_conclusive:
                         decision = 'inconclusive'
@@ -764,77 +982,7 @@ def evaluate_vote(
     )
 
     last_vote = confirm if (confirm_used and confirm is not None) else primary
-    target_version = 'new' if keep else 'best'
-    baseline_map: dict[str, Decimal] = {}
-    if isinstance(baseline_raw, dict):
-        for m, val in baseline_raw.items():
-            if val is not None:
-                baseline_map[m] = _to_decimal(val, 'baseline.{}'.format(m))
-
-    start_in_ballot = (
-        ('start' in (label_map.get('versions') or {}))
-        if label_map is not None
-        else any(
-            m_scores is not None and 'start' in m_scores
-            for vote_map in (primary, confirm)
-            if vote_map is not None
-            for m_scores in vote_map.values()
-        )
-    )
-
-    def _member_complete(m_scores: dict[str, Decimal] | None) -> bool:
-        return m_scores is not None and all(ver in m_scores for ver in required)
-
-    def _member_start(m_scores: dict[str, Decimal]) -> Decimal | None:
-        if 'start' in m_scores:
-            return m_scores['start']
-        if not start_in_ballot and 'best' in m_scores:
-            return m_scores['best']
-        return None
-
-    updated_anchors: dict[str, Decimal] = dict(baseline_map)
-    for m in members:
-        if m in updated_anchors:
-            continue
-        for vote_map in (primary, confirm):
-            if vote_map is None:
-                continue
-            m_scores = vote_map.get(m)
-            if not _member_complete(m_scores):
-                continue
-            s_val = _member_start(m_scores)
-            if s_val is not None:
-                updated_anchors[m] = s_val
-                break
-
-    baseline_scale: dict[str, str] = {}
-    for m in members:
-        m_scores = last_vote.get(m)
-        if not _member_complete(m_scores) or target_version not in m_scores:
-            continue
-        start_score = _member_start(m_scores)
-        if start_score is None or m not in updated_anchors:
-            continue
-        reanchored = updated_anchors[m] + m_scores[target_version] - start_score
-        baseline_scale[m] = str(reanchored)
-
-    new_base_anchors: dict[str, str] | None = None
-    if kind == 'recheck':
-        new_base_anchors = {}
-        for m in members:
-            m_scores = primary.get(m)
-            if not _member_complete(m_scores) or 'best' not in m_scores:
-                continue
-            start_score = _member_start(m_scores)
-            if start_score is None or m not in updated_anchors:
-                continue
-            new_base_anchors[m] = str(updated_anchors[m] + m_scores['best'] - start_score)
-
-    serialized_anchors = {m: str(val) for m, val in updated_anchors.items()}
-    if anchors_out is not None:
-        _atomic_write_json(anchors_out.expanduser().resolve(), serialized_anchors)
-
-    result: dict[str, Any] = {
+    return {
         'kind': kind,
         'decision': decision,
         'keep': keep,
@@ -844,12 +992,8 @@ def evaluate_vote(
         'confirm_conclusive': confirm_conclusive,
         'trim_eligible': trim_eligible,
         'deltas': deltas,
-        'baseline_scale': baseline_scale,
-        'anchors': serialized_anchors,
+        'scores': _serialize_vote_scores(last_vote, members),
     }
-    if new_base_anchors is not None:
-        result['new_base_anchors'] = new_base_anchors
-    return result
 
 
 def _extract_major_new_flaws(raw_flaws: Any, label_map: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -980,6 +1124,13 @@ def trim_plan(
 
 
 def _fmt_score(val: Any) -> str:
+    if isinstance(val, dict):
+        if not val:
+            raise BallotError('empty multi-axis score in table')
+        axis_pairs = [(k, _to_decimal(v, 'table score.{}'.format(k))) for k, v in val.items()]
+        lowest = min(v for _, v in axis_pairs)
+        detail = ', '.join('{} {:.1f}'.format(k, v) for k, v in axis_pairs)
+        return '{:.1f} ({})'.format(lowest, detail)
     dec = _to_decimal(val, 'table score')
     return '{:.1f}'.format(dec)
 
@@ -996,27 +1147,30 @@ def _fmt_version_score(
     return None
 
 
-def _fmt_vote_cell(vote: dict[str, Any], member: str, references: list[str], include_start: bool) -> str:
+def _fmt_vote_cell(vote: dict[str, Any], member: str, references: list[str]) -> str:
     scores = (vote.get('scores') or {}).get(member)
     if not isinstance(scores, dict) or not scores:
         return 'no score'
     same_as = vote.get('same_as') or {}
+    kind = vote.get('kind')
     new_s = _fmt_version_score(scores, same_as, 'new')
     best_s = _fmt_version_score(scores, same_as, 'best')
-    if new_s is None or best_s is None:
+    if new_s is not None and best_s is not None:
+        parts = ['{} vs {}'.format(new_s, best_s)]
+    elif best_s is not None:
+        prefix = 'target' if kind == 'target' else 'best'
+        parts = ['{} {}'.format(prefix, best_s)]
+    else:
         return 'no score'
-    parts = ['{} vs {}'.format(new_s, best_s)]
-    if include_start or 'start' in scores or 'start' in same_as:
-        start_s = _fmt_version_score(scores, same_as, 'start')
-        if start_s is not None:
-            parts.append('start {}'.format(start_s))
     for ref in references:
         ref_s = _fmt_version_score(scores, same_as, ref)
         if ref_s is not None:
             parts.append('{} {}'.format(ref, ref_s))
     text = ', '.join(parts)
-    if vote.get('kind') == 'trim':
+    if kind == 'trim':
         text = 'trim ' + text
+    elif kind == 'recheck':
+        text = 'recheck ' + text
     return text
 
 
@@ -1028,7 +1182,10 @@ def format_table(data: dict[str, Any]) -> str:
     baseline = data.get('baseline') or {}
     rounds: list[dict[str, Any]] = list(data.get('rounds') or [])
 
-    headers = ['Row', 'Baseline'] + ['Round {}'.format(r.get('round', idx + 1)) for idx, r in enumerate(rounds)]
+    headers = ['Row', 'Baseline'] + [
+        str(r['label']) if r.get('label') else 'Round {}'.format(r.get('round', idx + 1))
+        for idx, r in enumerate(rounds)
+    ]
     rows: list[list[str]] = []
 
     for member in members:
@@ -1049,20 +1206,10 @@ def format_table(data: dict[str, Any]) -> str:
         line = [member, b_cell]
         for rnd in rounds:
             votes = rnd.get('votes') or []
-            include_start = bool(rnd.get('after_first_keep', False))
             if not votes:
                 line.append('-')
             else:
-                line.append(' / '.join(_fmt_vote_cell(v, member, references, include_start) for v in votes))
-        rows.append(line)
-
-    for member in members:
-        b_scores = (baseline.get('scores') or {}).get(member)
-        b_start = _fmt_score(b_scores['start']) if isinstance(b_scores, dict) and b_scores.get('start') is not None else 'no score'
-        line = ['{} (baseline scale)'.format(member), b_start]
-        for rnd in rounds:
-            bs = (rnd.get('baseline_scale') or {}).get(member)
-            line.append(_fmt_score(bs) if bs is not None else 'no score')
+                line.append(' / '.join(_fmt_vote_cell(v, member, references) for v in votes))
         rows.append(line)
 
     target_line = ['Targeted / trimmed', '-']
@@ -1105,16 +1252,16 @@ def build_parser() -> argparse.ArgumentParser:
     cq.add_argument('--visual', action='store_true', help='apply visual exact-match guard to cross-version check')
     cq.add_argument('--filename', help='basename used for single-file --text or --target-text inputs')
 
-    ev = sub.add_parser('evaluate', help='evaluate keep/confirm/trim rules and baseline-scale scores')
+    ev = sub.add_parser('evaluate', help='evaluate pairwise keep/confirm/trim rules or target stop confirmation')
     ev.add_argument('--scores', required=True, help='primary vote scores JSON (or -)')
     ev.add_argument('--members', required=True, help='comma-separated member names')
     ev.add_argument('--map', help='label map JSON from create-ballot')
-    ev.add_argument('--kind', default='normal', choices=('normal', 'trim', 'simplification', 'recheck'))
-    ev.add_argument('--confirm-scores', help='confirm vote scores JSON')
-    ev.add_argument('--baseline', help='saved baseline anchor JSON mapping member -> start score')
-    ev.add_argument('--anchors-out', help='write updated member anchors JSON atomically to this path')
+    ev.add_argument('--kind', default='normal', choices=('normal', 'trim', 'simplification', 'recheck', 'target'))
+    ev.add_argument('--confirm-scores', help='confirm vote scores JSON (pairwise kinds only)')
     ev.add_argument('--already-trimmed', action='store_true', help='round already ran a trim')
     ev.add_argument('--parts', type=int, default=1, help='number of parts in the round bundle')
+    ev.add_argument('--target', help='target score threshold (required for --kind target)')
+    ev.add_argument('--flaws', help='verified flaws or check-quotes JSON (required for --kind target)')
 
     tp = sub.add_parser('trim-plan', help='attribute introduced major flaws to one bundle part or revert')
     tp.add_argument('--flaws', required=True, help='flaws JSON from the round last vote')
@@ -1164,7 +1311,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'evaluate':
             scores = _read_json(args.scores)
             confirm_scores = _read_json(args.confirm_scores) if args.confirm_scores else None
-            baseline = _read_json(args.baseline) if args.baseline else None
+            flaws = _read_json(args.flaws) if args.flaws else None
             label_map = _read_json(args.map) if args.map else None
             members = [m.strip() for m in args.members.split(',') if m.strip()]
             result = evaluate_vote(
@@ -1173,10 +1320,10 @@ def main(argv: list[str] | None = None) -> int:
                 label_map=label_map,
                 kind=args.kind,
                 confirm_raw=confirm_scores,
-                baseline_raw=baseline,
                 already_trimmed=args.already_trimmed,
                 parts=args.parts,
-                anchors_out=Path(args.anchors_out) if args.anchors_out else None,
+                target=args.target,
+                flaws_raw=flaws,
             )
             print(json.dumps(result, indent=2))
             return 0
