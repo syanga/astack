@@ -132,6 +132,34 @@ def _to_number(value: Any, label: str) -> float:
     return num
 
 
+def _decimals_of(value: float) -> int:
+    text = '{:.12g}'.format(value).lower()
+    if 'e' in text:
+        mantissa, exp_str = text.split('e', 1)
+        exp = int(exp_str)
+        frac_len = len(mantissa.split('.', 1)[1]) if '.' in mantissa else 0
+        return max(0, frac_len - exp)
+    return len(text.split('.', 1)[1]) if '.' in text else 0
+
+
+def _choose_scalar_decimals(values: List[float], target: Optional[float]) -> int:
+    nums = list(values)
+    if target is not None:
+        nums.append(target)
+    if not nums:
+        return 1
+    max_input_dec = max(_decimals_of(n) for n in nums)
+    if max_input_dec <= 4:
+        return max_input_dec
+    sorted_nums = sorted(nums)
+    pos_gaps = [sorted_nums[i] - sorted_nums[i - 1] for i in range(1, len(sorted_nums)) if sorted_nums[i] - sorted_nums[i - 1] > 1e-12]
+    gap_dec = max(1, math.floor(-math.log10(min(pos_gaps))) + 2) if pos_gaps else 0
+    non_zero = [abs(n) for n in nums if abs(n) > 1e-12]
+    mag_dec = max(1, math.floor(-math.log10(min(non_zero))) + 2) if non_zero else 0
+    target_dec = min(4, _decimals_of(target)) if target is not None else 0
+    return max(1, min(6, max_input_dec, max(gap_dec, mag_dec, target_dec)))
+
+
 def _optional_number(value: Any, label: str) -> Optional[float]:
     if value is None:
         return None
@@ -525,6 +553,7 @@ def normalize_payload(raw: Any) -> Dict[str, Any]:
             'value': val,
         })
 
+    scalar_values = [r['value'] for r in scalar_rounds if r['value'] is not None]
     return {
         'mode': 'scalar',
         'title': str(raw.get('title') or '{} by round'.format(raw.get('metric') or 'Metric')),
@@ -532,6 +561,7 @@ def normalize_payload(raw: Any) -> Dict[str, Any]:
         'unit': str(raw.get('unit') or ''),
         'direction': direction,
         'target': target,
+        'decimals': _choose_scalar_decimals(scalar_values, target),
         'rounds': scalar_rounds,
     }
 
@@ -975,36 +1005,7 @@ def render_html(data: Dict[str, Any]) -> str:
   let soloId = null;
   let selectedIdx = Math.max(0, rounds.length - 1);
 
-  function decimalsOf(n) {{
-    if (!Number.isFinite(n)) return 0;
-    const s = String(n).toLowerCase();
-    if (s.includes('e')) {{
-      const parts = s.split('e');
-      const exp = parseInt(parts[1], 10);
-      const fracLen = (parts[0].split('.')[1] || '').length;
-      return Math.max(0, fracLen - exp);
-    }}
-    const dot = s.indexOf('.');
-    return dot >= 0 ? s.length - dot - 1 : 0;
-  }}
-
-  const scalarDecimals = (() => {{
-    if (isCouncil) return 1;
-    const nums = rounds.map(r => r.value).filter(v => v != null).map(Number);
-    if (DATA.target != null) nums.push(Number(DATA.target));
-    if (!nums.length) return 1;
-    if (nums.every(n => Math.abs(n - Math.round(n)) < 1e-9)) return 0;
-    const maxInputDec = Math.max(...nums.map(decimalsOf));
-    const sorted = [...nums].sort((a, b) => a - b);
-    let minGap = Infinity;
-    for (let i = 1; i < sorted.length; i++) {{
-      const g = sorted[i] - sorted[i - 1];
-      if (g > 1e-12 && g < minGap) minGap = g;
-    }}
-    if (!Number.isFinite(minGap)) return Math.min(2, maxInputDec);
-    const gapDec = Math.max(1, Math.floor(-Math.log10(minGap)) + 2);
-    return Math.max(0, Math.min(6, Math.min(maxInputDec, gapDec)));
-  }})();
+  const scalarDecimals = isCouncil ? 1 : (DATA.decimals != null ? Number(DATA.decimals) : 1);
 
   function fmtVal(n, withUnit = false) {{
     if (n == null) return '—';

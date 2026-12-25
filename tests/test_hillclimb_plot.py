@@ -158,6 +158,27 @@ class HillclimbPlotTests(unittest.TestCase):
         self.assertIn('"direction":"lower"', html)
         self.assertIn('"unit":"ms"', html)
 
+    def test_scalar_decimals_preserve_short_decimals_and_cap_long_ones(self):
+        cases = [
+            ([95.25, 97.5], 99.95, 2),
+            ([2.31, 1.1], 0.05, 2),
+            ([8.52, 2.31, 0.04], None, 2),
+            ([0.0042, 0.0042], None, 4),
+            ([0.00042, 0.00031], 0.00025, 5),
+            ([123.45678901234, 101.33333333333333], 90, 1),
+            ([180, 140, 98], 80, 0),
+        ]
+        for values, target, expected_decimals in cases:
+            rounds = [
+                {'label': 'Base' if i == 0 else 'R{}'.format(i), 'status': 'baseline' if i == 0 else 'kept', 'value': v}
+                for i, v in enumerate(values)
+            ]
+            payload = {'mode': 'scalar', 'rounds': rounds}
+            if target is not None:
+                payload['target'] = target
+            html = self.run_plot(payload).stdout
+            self.assertIn('"decimals":{}'.format(expected_decimals), html, (values, target))
+
     def test_infer_provider_respects_o_series_word_boundaries(self):
         payload = {
             'mode': 'council',
