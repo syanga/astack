@@ -27,7 +27,7 @@ Keep any review the caller requires.
 5. For a visual change as [implement](../implement/SKILL.md) step 5 defines it, collect that step's head and shipped-page screenshots. Take them when they are missing.
 6. Run the checks that cover the change, reusing published results under [test results](../open-pr/test-results.md). Count staged, unstaged, and untracked files as changed since every published result. Record each result, marking runs on uncommitted work, and note checks that are missing or failed before review.
 7. Record the starting size of the change from step 2: `git diff --shortstat <base> <head>` when reviewing only committed PR state, or `git diff --shortstat <base>` plus the line count of in-scope untracked files when local edits are included.
-8. Set the pass cap to the number of passes the user names, or 8 by default. When an outer workflow resumes substantial implementation work and later re-enters review-pr, start a fresh run with a new pass count.
+8. Set the pass cap to the number of passes the user names, or 8 by default. When an outer workflow resumes substantial implementation work after a converged run and later re-enters review-pr, start a fresh run with a new pass count while keeping any user-named cap. After an unconverged stop, start a new run only as the user directs.
 
 ## 2. Reviewer
 
@@ -102,13 +102,13 @@ After the fixes, rerun the affected checks and measure the updated candidate aga
 
 Each reviewer response is one pass. Run another pass only while a `blocker` or `should` finding is open, or when behavior changed after the last review. Skip it when the last pass found only nits, or when your edits since then preserve behavior (such as comments, formatting, non-behavioral docs, or redundant tests).
 
-Continue automatically to the next pass while the run makes forward progress and stays under the pass cap. Forward progress means each pass fixes distinct findings, earlier fixes stay resolved, and diff growth stays within bounds. Do not pause between clean passes to ask the user for permission.
+Continue to the next pass without asking the user until the run converges or a stop signal fires.
 
 End the run in an **unconverged stop** in step 6 as soon as any of these stop signals fires.
 
-- **Oscillation.** A review fix reopens a previously resolved finding or introduces a regression in code already reviewed in this run.
+- **Oscillation.** A review fix reopens a previously resolved finding, or two consecutive passes each find a regression that a review fix caused.
 - **Stalemate.** The same `blocker` or `should` finding stays open across two consecutive passes, unfixed after a repair attempt or deadlocked in dispute.
-- **Repeated root cause.** Two consecutive passes raise `blocker` or `should` findings from the same underlying design flaw rather than isolated bugs. Stop applying local patches and recommend a design rethink or [correct](../correct/SKILL.md).
+- **Repeated root cause.** Two consecutive passes raise `blocker` or `should` findings from the same underlying design flaw rather than isolated bugs.
 - **Scope bloat.** Cumulative review fixes add more than a quarter of the starting size in changed lines, or add a file the change did not touch before review.
 - **Pass cap.** The run reaches the pass cap from step 1 with an open `blocker` or `should` finding, or with a behavior-changing fix after that pass.
 
