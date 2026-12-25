@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 
 PROVIDER_SVGS: Dict[str, str] = {
@@ -189,15 +189,77 @@ def _normalize_score_map(raw_map: Any, members: List[Dict[str, str]], label: str
     return out if out else None
 
 
-def _normalize_flat_map(raw_map: Any, members: List[Dict[str, str]], label: str) -> Optional[Dict[str, float]]:
-    if not isinstance(raw_map, dict):
-        return None
-    out: Dict[str, float] = {}
-    for member in members:
-        mid = member['id']
-        if mid in raw_map and raw_map[mid] is not None:
-            out[mid] = _to_number(raw_map[mid], '{}.{}'.format(label, mid))
-    return out if out else None
+VALID_STATUSES: Dict[str, str] = {
+    'baseline': 'Baseline',
+    'kept': 'Kept',
+    'reverted': 'Reverted',
+    'inconclusive': 'Inconclusive',
+    'recheck': 'Recheck',
+}
+
+
+def _normalize_status(raw_status: Any, label: str, allow_default_baseline: bool = False) -> str:
+    if raw_status is None or (isinstance(raw_status, str) and not raw_status.strip()):
+        if allow_default_baseline:
+            return 'Baseline'
+        raise PlotError(
+            '{} requires "status" (one of: {})'.format(label, ', '.join(VALID_STATUSES.keys()))
+        )
+    key = str(raw_status).strip().lower()
+    if key not in VALID_STATUSES:
+        raise PlotError(
+            'unsupported status {!r} for {}; expected one of: {}'.format(
+                raw_status, label, ', '.join(VALID_STATUSES.keys())
+            )
+        )
+    return VALID_STATUSES[key]
+
+
+def _pick_explore_candidate(
+    raw_scores: Dict[str, Any],
+    same_as: Dict[str, Any],
+    members: List[Dict[str, str]],
+    references: List[str],
+    vote: Dict[str, Any],
+    label: str,
+    chosen_winner: Optional[str],
+) -> str:
+    if chosen_winner:
+        return str(chosen_winner)
+    reserved = {'best', 'start'} | set(references)
+    candidates = [str(c) for c in (vote.get('candidates') or []) if str(c)]
+    if not candidates:
+        cand_set: set[str] = set()
+        for member in members:
+            m_scores = raw_scores.get(member['id'])
+            if isinstance(m_scores, dict):
+                cand_set.update(m_scores.keys())
+        cand_set.update(same_as.keys())
+        candidates = sorted(cand_set - reserved)
+    if not candidates:
+        return 'best'
+    best_cand: Optional[str] = None
+    best_rank: Optional[Any] = None
+    for cand in candidates:
+        vals: List[float] = []
+        for member in members:
+            mid = member['id']
+            m_scores = raw_scores.get(mid)
+            if not isinstance(m_scores, dict):
+                continue
+            ck = cand if cand in m_scores else str(same_as.get(cand, cand))
+            if ck in m_scores and m_scores[ck] is not None:
+                val = _normalize_score_entry(m_scores[ck], '{}.{}.{}'.format(label, mid, cand))
+                scalar = min(val.values()) if isinstance(val, dict) else val
+                if scalar is not None:
+                    vals.append(scalar)
+        if not vals:
+            continue
+        rank = (len(vals), min(vals), sum(vals) / len(vals), cand)
+        if best_rank is None or (rank[:3] > best_rank[:3]) or (rank[:3] == best_rank[:3] and cand < best_cand):
+            best_rank = rank
+            best_cand = cand
+    return best_cand or 'best'
 
 
 def _extract_vote_scores(
@@ -213,7 +275,11 @@ def _extract_vote_scores(
     same_as = vote.get('same_as') if isinstance(vote.get('same_as'), dict) else {}
     kind = vote.get('kind')
     chosen_winner = winner or vote.get('winner')
-    reserved = {'best', 'start'} | set(references)
+    explore_target: Optional[str] = None
+    if kind == 'explore':
+        explore_target = _pick_explore_candidate(
+            raw_scores, same_as, members, references, vote, label, chosen_winner
+        )
     out: Dict[str, Any] = {}
     for member in members:
         mid = member['id']
@@ -221,20 +287,7 @@ def _extract_vote_scores(
         if not isinstance(m_scores, dict):
             continue
         if kind == 'explore':
-            candidates = list(vote.get('candidates') or [])
-            if not candidates:
-                candidates = sorted((set(m_scores.keys()) | set(same_as.keys())) - reserved)
-            target_key = str(chosen_winner) if chosen_winner else (candidates[0] if candidates else 'best')
-            if not chosen_winner and candidates:
-                best_val = None
-                for cand in candidates:
-                    ck = cand if cand in m_scores else str(same_as.get(cand, cand))
-                    if ck in m_scores and m_scores[ck] is not None:
-                        val = _normalize_score_entry(m_scores[ck], '{}.{}.{}'.format(label, mid, cand))
-                        scalar = min(val.values()) if isinstance(val, dict) else val
-                        if scalar is not None and (best_val is None or scalar > best_val):
-                            best_val = scalar
-                            target_key = cand
+            target_key = explore_target or 'best'
         elif kind == 'target':
             target_key = 'best'
         else:
@@ -261,17 +314,14 @@ def _normalize_ballot_history_rounds(raw: Dict[str, Any], members: List[Dict[str
                 if val is not None:
                     base_scores[mid] = val
         if base_scores:
-            entry: Dict[str, Any] = {
+            rounds.append({
                 'id': 'baseline',
                 'label': 'Base',
                 'full_label': 'Baseline',
                 'status': 'Baseline',
                 'note': str(baseline.get('note') or ''),
                 'scores': base_scores,
-            }
-            if all(isinstance(v, (int, float)) for v in base_scores.values()):
-                entry['baseline_scale'] = dict(base_scores)
-            rounds.append(entry)
+            })
 
     for idx, rnd in enumerate(raw.get('rounds') or []):
         if not isinstance(rnd, dict):
@@ -316,7 +366,8 @@ def _normalize_ballot_history_rounds(raw: Dict[str, Any], members: List[Dict[str
                 parts.append('trimmed {}'.format(rnd['trimmed_part']))
             note = '; '.join(parts)
 
-        status = str(rnd.get('status') or rnd.get('decision') or 'Kept')
+        raw_status = rnd.get('status') if 'status' in rnd else rnd.get('decision')
+        status = _normalize_status(raw_status, 'round {}'.format(rnum))
         entry: Dict[str, Any] = {
             'id': str(rnd.get('id') or 'r{}'.format(rnum)),
             'label': label,
@@ -329,12 +380,7 @@ def _normalize_ballot_history_rounds(raw: Dict[str, Any], members: List[Dict[str
             entry['confirm'] = confirm_scores
         if repeat_scores:
             entry['repeat'] = repeat_scores
-        bs = _normalize_flat_map(rnd.get('baseline_scale'), members, 'round{}.baseline_scale'.format(rnum))
-        if bs:
-            entry['baseline_scale'] = bs
         rounds.append(entry)
-    if rounds and not any(r.get('baseline_scale') for r in rounds[1:]):
-        rounds[0].pop('baseline_scale', None)
     return rounds
 
 
@@ -396,11 +442,13 @@ def normalize_payload(raw: Any) -> Dict[str, Any]:
                 if not isinstance(r, dict):
                     raise PlotError('round {} must be a JSON object'.format(idx + 1))
                 scores = _normalize_score_map(r.get('scores'), members, 'rounds[{}].scores'.format(idx)) or {}
+                raw_status = r.get('status') if 'status' in r else r.get('decision')
+                status = _normalize_status(raw_status, 'rounds[{}]'.format(idx), allow_default_baseline=(idx == 0))
                 entry: Dict[str, Any] = {
                     'id': str(r.get('id') or 'r{}'.format(idx)),
                     'label': str(r.get('label') or ('Base' if idx == 0 else 'R{}'.format(idx))),
                     'full_label': str(r.get('full_label') or r.get('label') or ('Baseline' if idx == 0 else 'Round {}'.format(idx))),
-                    'status': str(r.get('status') or r.get('decision') or ('Baseline' if idx == 0 else 'Kept')),
+                    'status': status,
                     'note': str(r.get('note') or ''),
                     'scores': scores,
                 }
@@ -410,9 +458,6 @@ def normalize_payload(raw: Any) -> Dict[str, Any]:
                 repeat = _normalize_score_map(r.get('repeat'), members, 'rounds[{}].repeat'.format(idx))
                 if repeat:
                     entry['repeat'] = repeat
-                bs = _normalize_flat_map(r.get('baseline_scale'), members, 'rounds[{}].baseline_scale'.format(idx))
-                if bs:
-                    entry['baseline_scale'] = bs
                 rounds.append(entry)
 
         if not rounds:
@@ -455,11 +500,13 @@ def normalize_payload(raw: Any) -> Dict[str, Any]:
             raise PlotError('round {} must be a JSON object'.format(idx + 1))
         val_raw = r.get('value') if 'value' in r else r.get('score')
         val = _optional_number(val_raw, 'rounds[{}].value'.format(idx))
+        raw_status = r.get('status') if 'status' in r else r.get('decision')
+        status = _normalize_status(raw_status, 'rounds[{}]'.format(idx), allow_default_baseline=(idx == 0))
         scalar_rounds.append({
             'id': str(r.get('id') or 'r{}'.format(idx)),
             'label': str(r.get('label') or ('Base' if idx == 0 else 'R{}'.format(idx))),
             'full_label': str(r.get('full_label') or r.get('label') or ('Baseline' if idx == 0 else 'Round {}'.format(idx))),
-            'status': str(r.get('status') or r.get('decision') or ('Baseline' if idx == 0 else 'Kept')),
+            'status': status,
             'note': str(r.get('note') or ''),
             'value': val,
         })
@@ -497,6 +544,9 @@ def render_html(data: Dict[str, Any]) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title_escaped}</title>
 <style>
+:root {{
+  color-scheme: light dark;
+}}
 #hc-plot {{
   --c-1: var(--chart-1, #2563eb);
   --c-2: var(--chart-2, #0d9488);
@@ -504,8 +554,8 @@ def render_html(data: Dict[str, Any]) -> str:
   --c-4: var(--chart-4, #7c3aed);
   --c-5: var(--chart-5, #db2777);
   --c-6: var(--chart-6, #0891b2);
-  --ink: var(--foreground, #18181b);
-  --bg: var(--background, #ffffff);
+  --ink: var(--foreground, CanvasText);
+  --bg: var(--background, Canvas);
   --muted-ink: color-mix(in srgb, var(--ink) 62%, var(--bg));
   --faint-ink: color-mix(in srgb, var(--ink) 44%, var(--bg));
   --line: var(--border, color-mix(in srgb, var(--ink) 14%, transparent));
@@ -518,12 +568,6 @@ def render_html(data: Dict[str, Any]) -> str:
   font-size: 13px;
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
-}}
-@media (prefers-color-scheme: dark) {{
-  #hc-plot {{
-    --ink: var(--foreground, #f4f4f5);
-    --bg: var(--background, #09090b);
-  }}
 }}
 #hc-plot * {{ box-sizing: border-box; }}
 #hc-plot .top {{
@@ -910,26 +954,42 @@ def render_html(data: Dict[str, Any]) -> str:
     ? (DATA.members || [])
     : [{{ id: 'metric', model: DATA.metric || 'Metric', effort: '', provider: 'generic' }}];
   const dims = isCouncil ? (DATA.dimensions || []) : [];
-  const hasBaselineScale = isCouncil && rounds.some(r => r.baseline_scale && Object.keys(r.baseline_scale).length > 0);
   const hasSpread = isCouncil && rounds.some(r => r.confirm || r.repeat);
   const lowerIsBetter = !isCouncil && DATA.direction === 'lower';
 
   let dimMode = dims.length ? 'agg' : 'raw';
-  let scaleMode = 'raw';
   let soloId = null;
   let selectedIdx = Math.max(0, rounds.length - 1);
 
+  function decimalsOf(n) {{
+    if (!Number.isFinite(n)) return 0;
+    const s = String(n).toLowerCase();
+    if (s.includes('e')) {{
+      const parts = s.split('e');
+      const exp = parseInt(parts[1], 10);
+      const fracLen = (parts[0].split('.')[1] || '').length;
+      return Math.max(0, fracLen - exp);
+    }}
+    const dot = s.indexOf('.');
+    return dot >= 0 ? s.length - dot - 1 : 0;
+  }}
+
   const scalarDecimals = (() => {{
     if (isCouncil) return 1;
-    const nums = rounds.map(r => r.value).filter(v => v != null);
+    const nums = rounds.map(r => r.value).filter(v => v != null).map(Number);
     if (DATA.target != null) nums.push(Number(DATA.target));
     if (!nums.length) return 1;
-    const allInt = nums.every(n => Math.abs(n - Math.round(n)) < 1e-6);
-    if (allInt) return 0;
-    const maxAbs = Math.max(...nums.map(Math.abs));
-    if (maxAbs < 1) return 3;
-    if (maxAbs < 20) return 2;
-    return 1;
+    let dec = Math.max(...nums.map(decimalsOf));
+    const sorted = [...nums].sort((a, b) => a - b);
+    let minGap = Infinity;
+    for (let i = 1; i < sorted.length; i++) {{
+      const g = sorted[i] - sorted[i - 1];
+      if (g > 1e-12 && g < minGap) minGap = g;
+    }}
+    if (Number.isFinite(minGap) && minGap < 1) {{
+      dec = Math.max(dec, Math.ceil(-Math.log10(minGap) - 1e-9));
+    }}
+    return Math.max(0, Math.min(6, dec));
   }})();
 
   function fmtVal(n, withUnit = false) {{
@@ -970,15 +1030,11 @@ def render_html(data: Dict[str, Any]) -> str:
 
   function roundValue(r, mid) {{
     if (!isCouncil) return r.value != null ? Number(r.value) : null;
-    if (scaleMode === 'baseline_scale') {{
-      const bs = r.baseline_scale && r.baseline_scale[mid];
-      return bs != null ? Number(bs) : null;
-    }}
     return extractScore(r.scores && r.scores[mid]);
   }}
 
   function roundSpreadValues(r, mid) {{
-    if (!isCouncil || scaleMode === 'baseline_scale') return [];
+    if (!isCouncil) return [];
     const out = [];
     const p = extractScore(r.scores && r.scores[mid]);
     if (p != null) out.push(p);
@@ -1033,32 +1089,8 @@ def render_html(data: Dict[str, Any]) -> str:
         btn.type = 'button';
         btn.textContent = opt.label;
         btn.setAttribute('aria-pressed', String(dimMode === opt.key));
-        btn.disabled = scaleMode === 'baseline_scale';
-        btn.style.opacity = scaleMode === 'baseline_scale' ? '0.45' : '';
         btn.addEventListener('click', () => {{
           dimMode = opt.key;
-          scaleMode = 'raw';
-          renderAll();
-        }});
-        g.appendChild(btn);
-      }});
-      controlsEl.appendChild(g);
-    }}
-    if (hasBaselineScale) {{
-      const g = document.createElement('div');
-      g.className = 'seg';
-      g.setAttribute('role', 'group');
-      g.setAttribute('aria-label', 'Score scale');
-      [
-        {{ key: 'raw', label: 'Raw' }},
-        {{ key: 'baseline_scale', label: 'Baseline-scale' }},
-      ].forEach(opt => {{
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.textContent = opt.label;
-        btn.setAttribute('aria-pressed', String(scaleMode === opt.key));
-        btn.addEventListener('click', () => {{
-          scaleMode = opt.key;
           renderAll();
         }});
         g.appendChild(btn);
@@ -1083,7 +1115,6 @@ def render_html(data: Dict[str, Any]) -> str:
       const dirArrow = !isCouncil ? (lowerIsBetter ? '≤ ' : '≥ ') : '';
       bits.push(`Target ${{dirArrow}}${{fmtVal(DATA.target, true)}}`);
     }}
-    if (scaleMode === 'baseline_scale') bits.push('Re-anchored to baseline');
     subEl.textContent = bits.join(' · ');
   }}
 
@@ -1129,7 +1160,7 @@ def render_html(data: Dict[str, Any]) -> str:
       '<span class="key-item"><i class="dot-kept"></i>Kept frontier</span>',
       '<span class="key-item"><i class="dot-rev"></i>Reverted attempt</span>',
     ];
-    if (hasSpread && scaleMode === 'raw') {{
+    if (hasSpread) {{
       items.push('<span class="key-item"><i class="whisker-key"></i>Repeat spread</span>');
     }}
     if (DATA.target != null) {{
@@ -1186,20 +1217,16 @@ def render_html(data: Dict[str, Any]) -> str:
     }}
 
     const prevIdx = previousKeptIndex(selectedIdx);
-    const showConfirm = isCouncil && scaleMode === 'raw' && Boolean(r.confirm);
-    const showRepeat = isCouncil && scaleMode === 'raw' && Boolean(r.repeat);
-    const showBs = isCouncil && hasBaselineScale && scaleMode === 'raw' && Boolean(r.baseline_scale);
+    const showConfirm = isCouncil && Boolean(r.confirm);
+    const showRepeat = isCouncil && Boolean(r.repeat);
 
     const cols = [
       isCouncil ? 'Model' : 'Metric',
-      scaleMode === 'baseline_scale'
-        ? 'Baseline-scale'
-        : (dims.length && dimMode === 'agg' ? dims.join(' / ') : (isCouncil ? 'Primary' : 'Value')),
+      dims.length && dimMode === 'agg' ? dims.join(' / ') : (isCouncil ? 'Primary' : 'Value'),
     ];
     if (showConfirm) cols.push('Confirm');
     if (showRepeat) cols.push('Repeat');
     if (prevIdx >= 0) cols.push('vs prev kept');
-    if (showBs) cols.push('Baseline-scale');
 
     theadEl.innerHTML = '<tr>' + cols.map(c => `<th>${{esc(c)}}</th>`).join('') + '</tr>';
 
@@ -1223,9 +1250,6 @@ def render_html(data: Dict[str, Any]) -> str:
       if (!isCouncil) {{
         const v = roundValue(r, m.id);
         cells.push(`<span class="score-strong">${{esc(fmtVal(v, true))}}</span>`);
-      }} else if (scaleMode === 'baseline_scale') {{
-        const v = roundValue(r, m.id);
-        cells.push(`<span class="score-strong">${{v != null ? v.toFixed(1) : '—'}}</span>`);
       }} else {{
         cells.push(`<span class="score-strong">${{esc(fmtCell(r.scores && r.scores[m.id]))}}</span>`);
       }}
@@ -1236,18 +1260,14 @@ def render_html(data: Dict[str, Any]) -> str:
         const prv = roundValue(rounds[prevIdx], m.id);
         if (cur != null && prv != null) {{
           const d = cur - prv;
-          const good = lowerIsBetter ? d < -1e-6 : d > 1e-6;
-          const bad = lowerIsBetter ? d > 1e-6 : d < -1e-6;
+          const good = lowerIsBetter ? d < -1e-9 : d > 1e-9;
+          const bad = lowerIsBetter ? d > 1e-9 : d < -1e-9;
           const cls = good ? 'delta-pos' : bad ? 'delta-neg' : 'delta-flat';
-          const sign = d > 1e-6 ? '+' : '';
+          const sign = d > 1e-9 ? '+' : '';
           cells.push(`<span class="${{cls}}">${{esc(sign + fmtVal(d, !isCouncil))}}</span>`);
         }} else {{
           cells.push('<span class="delta-flat">—</span>');
         }}
-      }}
-      if (showBs) {{
-        const bv = r.baseline_scale && r.baseline_scale[m.id];
-        cells.push(bv != null ? Number(bv).toFixed(1) : '—');
       }}
       const dimStyle = soloId && soloId !== m.id ? ' style="opacity:0.42"' : '';
       return `<tr${{dimStyle}}>` + cells.map(c => `<td>${{c}}</td>`).join('') + '</tr>';
@@ -1257,7 +1277,7 @@ def render_html(data: Dict[str, Any]) -> str:
   let hitLayout = null;
 
   function niceTicks(lo, hi) {{
-    const span = Math.max(1e-4, hi - lo);
+    const span = Math.max(1e-7, hi - lo);
     const rough = span / 6;
     const pow10 = Math.pow(10, Math.floor(Math.log10(rough)));
     const frac = rough / pow10;
@@ -1275,16 +1295,15 @@ def render_html(data: Dict[str, Any]) -> str:
   }}
 
   function stepDecimals(step) {{
-    if (step >= 1 && Math.abs(step - Math.round(step)) < 1e-6) return 0;
-    const d = Math.ceil(-Math.log10(Math.max(step, 1e-6)) - 1e-9);
-    return Math.max(0, Math.min(4, d));
+    if (step >= 1 && Math.abs(step - Math.round(step)) < 1e-9) return 0;
+    const d = Math.ceil(-Math.log10(Math.max(step, 1e-9)) - 1e-9);
+    return Math.max(0, Math.min(6, d));
   }}
 
   function drawChart() {{
     const width = svg.clientWidth || 712;
     const height = svg.clientHeight || 284;
     const compact = width < 480;
-    const padL = compact ? 36 : 44;
     const padR = compact ? 18 : 22;
     const padT = 18;
     const padB = 40;
@@ -1306,15 +1325,18 @@ def render_html(data: Dict[str, Any]) -> str:
     if (!allY.length) {{ svg.innerHTML = ''; return; }}
     const rawMin = Math.min(...allY);
     const rawMax = Math.max(...allY);
-    const pad = Math.max(isCouncil ? 0.2 : Math.abs(rawMax - rawMin) * 0.12 || 1, (rawMax - rawMin) * 0.12);
+    const range = rawMax - rawMin;
+    const pad = isCouncil ? Math.max(0.2, range * 0.12) : (range > 0 ? range * 0.12 : Math.max(Math.abs(rawMax) * 0.1, 1));
     const {{ ticks, minY, maxY, step }} = niceTicks(rawMin - pad, rawMax + pad);
     const tickDec = Math.max(scalarDecimals, stepDecimals(step));
+    const maxTickLen = Math.max(...ticks.map(t => Number(t).toFixed(tickDec).length));
+    const padL = Math.max(compact ? 36 : 44, Math.ceil(maxTickLen * 6.8 + 14));
 
     const innerW = Math.max(120, width - padL - padR);
     const innerH = Math.max(120, height - padT - padB);
     const dx = n > 1 ? innerW / (n - 1) : 0;
     const xAt = (visIdx) => n > 1 ? padL + visIdx * dx : padL + innerW / 2;
-    const yAt = (val) => padT + ((maxY - val) / Math.max(1e-6, maxY - minY)) * innerH;
+    const yAt = (val) => padT + ((maxY - val) / Math.max(1e-9, maxY - minY)) * innerH;
 
     hitLayout = {{ startIdx, padL, dx, n }};
 
@@ -1389,7 +1411,7 @@ def render_html(data: Dict[str, Any]) -> str:
 
       out += `<g opacity="${{opacity}}">`;
 
-      if (scaleMode === 'raw') {{
+      if (isCouncil) {{
         visible.forEach((r, vi) => {{
           const sp = roundSpreadValues(r, m.id);
           if (sp.length >= 2) {{

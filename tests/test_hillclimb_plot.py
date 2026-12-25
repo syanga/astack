@@ -48,7 +48,6 @@ class HillclimbPlotTests(unittest.TestCase):
                         'Astra': {'UI': 8.1, 'UX': 7.6},
                         'Gemini': {'UI': 7.5, 'UX': 6.8},
                     },
-                    'baseline_scale': {'Opus': 6.9, 'Astra': 7.6, 'Gemini': 6.8},
                 },
                 {
                     'label': 'R1',
@@ -64,7 +63,6 @@ class HillclimbPlotTests(unittest.TestCase):
                         'Astra': {'UI': 9.1, 'UX': 9.0},
                         'Gemini': {'UI': 8.8, 'UX': 8.5},
                     },
-                    'baseline_scale': {'Opus': 8.9, 'Astra': 9.4, 'Gemini': 9.0},
                 },
             ],
         }
@@ -121,7 +119,6 @@ class HillclimbPlotTests(unittest.TestCase):
                             },
                         },
                     ],
-                    'baseline_scale': {'claude': 8.2, 'codex': 8.0, 'gemini': 7.9},
                     'targeted': ['F1', 'F2'],
                     'trimmed_part': 'part-2',
                 }
@@ -137,6 +134,7 @@ class HillclimbPlotTests(unittest.TestCase):
         self.assertIn('"provider":"anthropic"', html)
         self.assertIn('"provider":"openai"', html)
         self.assertIn('"provider":"google"', html)
+        self.assertIn('color-scheme: light dark', html)
 
     def test_scalar_plot_supports_lower_is_better_and_escapes_html(self):
         payload = {
@@ -229,6 +227,31 @@ class HillclimbPlotTests(unittest.TestCase):
         self.assertIn('"claude":9.1,"codex":9.2', html)
         self.assertNotIn('"baseline_scale"', html)
 
+    def test_explore_without_winner_uses_one_candidate_for_all_judges(self):
+        history = {
+            'members': ['claude', 'codex'],
+            'baseline': {'scores': {'claude': {'start': 7.0}, 'codex': {'start': 7.0}}},
+            'rounds': [
+                {
+                    'round': 1,
+                    'status': 'reverted',
+                    'votes': [
+                        {
+                            'kind': 'explore',
+                            'candidates': ['cand-a', 'cand-b'],
+                            'scores': {
+                                'claude': {'cand-a': 9.2, 'cand-b': 8.4, 'best': 7.0},
+                                'codex': {'cand-a': 8.5, 'cand-b': 9.3, 'best': 7.0},
+                            },
+                        },
+                    ],
+                },
+            ],
+        }
+        html = self.run_plot(history).stdout
+        self.assertIn('"scores":{"claude":9.2,"codex":8.5}', html)
+        self.assertNotIn('"codex":9.3', html)
+
     def test_rejects_invalid_inputs(self):
         self.run_plot({'mode': 'scalar', 'rounds': []}, expect_ok=False)
         self.run_plot({'mode': 'council', 'members': [], 'rounds': [{'scores': {}}]}, expect_ok=False)
@@ -239,6 +262,18 @@ class HillclimbPlotTests(unittest.TestCase):
         )
         self.run_plot(
             {'mode': 'scalar', 'rounds': [{'value': 'not-a-number'}]},
+            expect_ok=False,
+        )
+        self.run_plot(
+            {'mode': 'scalar', 'rounds': [{'label': 'Base', 'value': 10}, {'label': 'R1', 'value': 9}]},
+            expect_ok=False,
+        )
+        self.run_plot(
+            {'mode': 'scalar', 'rounds': [{'label': 'Base', 'value': 10}, {'label': 'R1', 'status': 'discarded', 'value': 9}]},
+            expect_ok=False,
+        )
+        self.run_plot(
+            {'mode': 'scalar', 'rounds': [{'label': 'Base', 'value': 10}, {'label': 'R1', 'status': 'continue', 'value': 9}]},
             expect_ok=False,
         )
 
