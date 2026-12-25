@@ -27,7 +27,7 @@ Keep any review the caller requires.
 5. For a visual change as [implement](../implement/SKILL.md) step 5 defines it, collect that step's head and shipped-page screenshots. Take them when they are missing.
 6. Run the checks that cover the change, reusing published results under [test results](../open-pr/test-results.md). Count staged, unstaged, and untracked files as changed since every published result. Record each result, marking runs on uncommitted work, and note checks that are missing or failed before review.
 7. Record the starting size of the change from step 2: `git diff --shortstat <base> <head>` when reviewing only committed PR state, or `git diff --shortstat <base>` plus the line count of in-scope untracked files when local edits are included.
-8. Set the pass limit: the number of passes the user names, otherwise 3. Use 5 when the change touches security, authentication, permissions, data loss, or concurrency, or when the user asks to harden it.
+8. Set the pass cap to the number of passes the user names, or 8 by default. When an outer workflow resumes substantial implementation work after a converged run and later re-enters review-pr, start a fresh run with a new pass count while keeping any user-named cap. After an unconverged stop, start a new run only as the user directs.
 
 ## 2. Reviewer
 
@@ -88,17 +88,29 @@ S1 [blocker|should|nit] <file>:<line> <issue>. Fix: <suggestion>
 
 Run any required Tier 2 check against the same candidate. Include its verified findings alongside the reviewer's findings. Verify each finding and its severity against the code yourself. A rare edge case, another code path, a bare request for a test, a style preference, or a wording change is a nit however the reviewer labels it.
 
+In fix-and-review mode, check the oscillation, stalemate, and repeated-root-cause signals in step 5 before editing. If any fires, leave the remaining findings open and go straight to the unconverged stop in step 6.
+
 - **Agree.** In fix-and-review mode, make the smallest fix, preferring to delete or narrow code over adding helpers, caches, or options. Prove the fix directly with a reproduction, a scenario run, or a temporary test. Keep a permanent test only when it guards a realistic regression that existing checks miss and clears the repository's testing bar. Read [test-behavior-not-implementation.md](../principles/test-behavior-not-implementation.md) before adding one. Apply [no-comments](../no-comments/SKILL.md) to changed code.
 - **Disagree.** Record concrete evidence: `file:line`, a test, or output.
 - **Nit or out of scope.** Decline it in one line and list it as a follow-up.
 
 In report-only mode, verify the findings, run one pass, and go to step 6.
 
-After the fixes, rerun the affected checks and measure the updated candidate against the pinned base (including uncommitted repairs and new untracked files). Stop and check with the user before doing more when the review fixes added more than a quarter of the starting size in changed lines, or added a file the change did not touch before review.
+After the fixes, rerun the affected checks and measure the updated candidate against the pinned base (including uncommitted repairs and new untracked files). If the scope-bloat signal or the pass cap in step 5 fires, go straight to the unconverged stop in step 6.
 
 ## 5. Later passes
 
 Each reviewer response is one pass. Run another pass only while a `blocker` or `should` finding is open, or when behavior changed after the last review. Skip it when the last pass found only nits, or when your edits since then preserve behavior (such as comments, formatting, non-behavioral docs, or redundant tests).
+
+Continue to the next pass without asking the user until the run converges or a stop signal fires.
+
+End the run in an **unconverged stop** in step 6 as soon as any of these stop signals fires.
+
+- **Oscillation.** A review fix reopens a previously resolved finding, or two consecutive passes each find a regression that a review fix caused.
+- **Stalemate.** The same `blocker` or `should` finding stays open across two consecutive passes, unfixed after a repair attempt or deadlocked in dispute.
+- **Repeated root cause.** Two consecutive passes raise `blocker` or `should` findings from the same underlying design flaw rather than isolated bugs.
+- **Scope bloat.** Cumulative review fixes add more than a quarter of the starting size in changed lines, or add a file the change did not touch before review.
+- **Pass cap.** The run reaches the pass cap from step 1 with an open `blocker` or `should` finding, or with a behavior-changing fix after that pass.
 
 For a visual change whose fixes affect rendering, refresh the affected head screenshots before the next pass. Send a fresh reviewer, or follow up the same one, with the original brief, updated screenshot paths if any, each fix or dispute with its evidence, and the diff (plus any new untracked files) since the last pass. Ask it to check only the open findings and the changed code, and to mark each earlier ID `resolved` or `still open: <reason>`. Reopen a declined finding only on new evidence.
 
@@ -111,16 +123,16 @@ In report-only mode, finish with the report below without a direction assessment
 - No `blocker` or `should` finding remains open.
 - All required checks pass.
 
-A fix that changes behavior after the last allowed pass leaves the run unconverged. When the last allowed pass does not converge, the run **stops at its pass limit**. That is not approval. Assess the direction: whether the open findings share a cause, whether fixes reopened earlier findings, and whether the direction misses a requirement. Recommend keeping the direction with the repairs it still needs, or a new direction that you name. Then ask the user how to proceed, and start a new run only as they direct.
+When a stop signal from step 5 fires, the run ends in an **unconverged stop**. That is not approval, and the PR must not merge. Assess the direction. Name the stop signal that fired. State whether open findings share a cause, whether fixes reopened earlier findings, and whether the direction misses a requirement. For a repeated root cause, recommend a design rethink or [correct](../correct/SKILL.md) instead of another local patch. Recommend keeping the direction with the repairs it still needs, or name a new direction. Then ask the user how to proceed, and start a new run only as they direct.
 
-In fix-and-review mode on an existing PR, [finalize the PR](../ship-pr/pr-work.md#finalize-reviewed-prs), including committing and pushing verified repairs. A fix made while finalizing, such as a CI fix, needs another pass when it changes behavior. Then add the verdict line or the pass-limit alert that [posting.md](../ship-pr/posting.md) describes, unless the user limited publication. Without a PR, return the reviewed changes to the caller's delivery workflow.
+In fix-and-review mode on an existing PR, [finalize the PR](../ship-pr/pr-work.md#finalize-reviewed-prs), including committing and pushing verified repairs. A fix made while finalizing, such as a CI fix, needs another pass when it changes behavior. Then add the verdict line or the unconverged alert that [posting.md](../ship-pr/posting.md) describes, unless the user limited publication. Without a PR, return the reviewed changes to the caller's delivery workflow.
 
 Report:
 
 - the mode, the base, and the reviewer's provider and model, or `native fallback` with its case
 - the passes run and the diff size before and after
-- each finding with its severity and disposition: fixed, disputed with evidence, or declined
+- each finding with its severity and disposition: fixed, disputed with evidence, declined, or left open
 - the checks and their results, and `Visual: not reviewed` with the reason when a visual change had no screenshots
 - any required Tier 2 check with its skill and result, or why it did not run
 - the follow-ups. When findings repeat across passes from a shared cause, recommend running [correct](../correct/SKILL.md) as a separate hardening pass and name the mistake class and candidate structural check
-- when the run stopped at its pass limit, `Not converged after <n> review-pr passes. Do not merge.` first, and the direction assessment last
+- on an unconverged stop, `Not converged after <n> review-pr passes (<stop signal>). Do not merge.` first, and the direction assessment last

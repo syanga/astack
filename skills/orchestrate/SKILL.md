@@ -89,7 +89,7 @@ When bad upstream output or broken infrastructure would invalidate more work, pa
 
 ## Escalation
 
-Honor granted authorizations. Handle routine CI fixes, review threads, rebases, retries, and formatting without asking. Escalate only for unauthorized irreversible actions (deploys, deletions, force-push to shared branches, secrets, closing another owner's PR), product calls no test settles, standing orders contradicting reality, dead ends after replanning, or a [review-pr](../review-pr/SKILL.md) pass-limit stop.
+Honor granted authorizations. Handle routine CI fixes, review threads, rebases, retries, and formatting without asking. Escalate only for unauthorized irreversible actions (deploys, deletions, force-push to shared branches, secrets, closing another owner's PR), product calls no test settles, standing orders contradicting reality, dead ends after replanning, or a [review-pr](../review-pr/SKILL.md) unconverged stop.
 
 Park each gate in `gates.md` (`Status: open`, question, blocked units, default recommendation) and write its full [decision request](../decision-requests/SKILL.md) to `open-decisions.md`. Route unblocked work around it. Run `run_state.py update --store "<store>" --status waiting_gate` when nothing else can run. Once answered, resolve it in `gates.md`, move the request and answer to `reports/gate-<id>.md`, and set `run-state.json` back to `active`.
 

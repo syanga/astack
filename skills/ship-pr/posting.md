@@ -20,15 +20,15 @@ Reviewed with review-pr at <head SHA>: <n> passes with <reviewer model name>. Ve
 
 Replace an earlier verdict line rather than adding a second one. When the reviewer was a native fallback, write `native fallback (<reason>)` after the model name.
 
-## Pass-limit alert
+## Unconverged alert
 
-When a review-pr run stops at its pass limit on a PR, put this alert at the top of the PR description, followed by a blank line:
+When a review-pr run ends in an unconverged stop on a PR, put this alert at the top of the PR description, followed by a blank line:
 
 ```markdown
 > [!CAUTION]
-> Not converged after <n> review-pr passes. Do not merge. The open findings and the direction assessment are in the review report.
+> Not converged after <n> review-pr passes (<stop signal>). Do not merge. The open findings and the direction assessment are in the review report.
 ```
 
-Post the run's report as a PR comment with the attribution above, and add `> Review: <comment url>` after the alert's text. If posting fails, omit that line. When a later run stops at its pass limit, replace the alert.
+Post the run's report as a PR comment with the attribution above, and add `> Review: <comment url>` after the alert's text. If posting fails, omit that line. When a later run ends in an unconverged stop, replace the alert.
 
 A later run covers the stopped run when its diff includes everything the stopped run reviewed. A run against the PR's target branch covers it. Keep the alert until a later review-pr run converges, covers the stopped run, and meets the coverage rule for a verdict line above. Then read the PR description with `gh pr view <n> --json body`, remove the alert from the top, and write or replace the verdict line above the model attribution as [Review results](#review-results) describes.
