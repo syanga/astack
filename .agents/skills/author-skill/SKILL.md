@@ -15,7 +15,8 @@ description: Create, import, or modify skills in the astack repository. Use for 
    [Test a behavior change](../../../skills/writing-for-agents/SKILL.md#test-a-behavior-change)
    describes, with [run_case.py](scripts/run_case.py). Edit only after one of
    them shows the behavior the request wants changed. If none does, or the runs
-   cannot start, report the runs to the user and stop.
+   cannot start, report the runs to the user and stop. To compare the quality of
+   two skill versions, follow [the eval procedure](../../../skills/no-prose/EVAL.md).
 4. Edit the source, reusing existing guidance through pointers. When moving
    guidance, update its callers and preserve the decisions it controls.
    Apply [technical-writing](../../../skills/technical-writing/SKILL.md) and

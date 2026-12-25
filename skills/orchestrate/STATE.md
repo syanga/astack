@@ -33,6 +33,8 @@ Save each verification receipt under `<store>/reports/` (for example `reports/<u
 
 Verdicts are `live-ui-verified`, `unit-test-verified`, `type-check-only`, `verifier-blocked`, and `verifier-failed`. An independent verifier's receipt for a PR and SHA supersedes a worker's self-claim. Behavioral work needs more than `type-check-only`. Neither `verifier-blocked` nor `verifier-failed` satisfies acceptance.
 
+To relax a check, budget, allowlist, or threshold, get an independent verifier's receipt from a run against the original one. Then the coordinator logs a new countersign for that relaxation in `decisions.tsv`.
+
 A new head SHA needs a new receipt. When the diff from a verified SHA touches nothing a check exercises, a new receipt may carry that check forward by saving the diff from the verified SHA and linking the earlier receipt. For published suites, follow [Reuse a published result](../open-pr/test-results.md#reuse-a-published-result). Record a carry-forward as an independent verifier receipt only when an independent verifier checked the diff and the earlier receipt was independent. A trunk failure reproduced by a saved run at a named trunk SHA in the plan's Regression lane, outside what the PR changes or claims to fix, is recorded against trunk in the receipt and does not fail the verdict.
 
 ## Checkpoint progress

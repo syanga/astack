@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GitHub state, review history, test results, and thread replies for ship-pr, review-pr, and open-pr.
+"""GitHub state, review history, test results, thread replies, and patch comparison for ship-pr, review-pr, and open-pr.
 
 Bodies come from files and reach gh as JSON on stdin.
 
@@ -16,13 +16,14 @@ Every posted body starts with:
 Status reports observations, including unresolved threads and stalled checks.
 Wait polls pending checks and mergeability for a bounded interval. It returns
 on changed state that needs attention; callers assess the resulting snapshot.
-Exit code 2 means the API failed, the supplied result file was invalid,
+Exit code 2 means the API or a Git command failed, the supplied result file was invalid,
 or a precondition failed, such as a commit outside the PR or missing push access.
 """
 
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 import re
 import subprocess
 import sys
@@ -518,6 +519,34 @@ def command_post_tests(args):
         sys.exit(2)
 
 
+def git(repo_dir, *args, stdin=None):
+    result = subprocess.run(["git", "-C", repo_dir, *args], input=stdin, capture_output=True,
+                            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    if result.returncode != 0:
+        fail("git {} failed: {}".format(" ".join(args), result.stderr.decode(errors="replace").strip()))
+    return result.stdout
+
+
+def describe_patch(repo_dir, base, head):
+    base_sha, head_sha = (git(repo_dir, "rev-parse", "--verify", ref + "^{commit}").decode().strip() for ref in (base, head))
+    merge_base = git(repo_dir, "merge-base", base_sha, head_sha).decode().strip()
+    diff = git(repo_dir, "diff-tree", "-p", "--no-ext-diff", "--binary", "--ignore-submodules=none", merge_base, head_sha)
+    if b"\0" in diff:
+        fail("git patch-id ignores text after a NUL byte, so it cannot compare the diff from {} to {}".format(merge_base, head_sha))
+    patch_id = git(repo_dir, "patch-id", "--verbatim", stdin=diff).decode().split()[0] if diff else None
+    return {"patch_id": patch_id, "merge_base": merge_base, "head": head_sha}
+
+
+def command_same_patch(args):
+    old = describe_patch(args.repo_dir, args.old_base, args.old_head)
+    new = describe_patch(args.repo_dir, args.new_base, args.new_head)
+    report = {"same": old["patch_id"] == new["patch_id"]}
+    for key in ("patch_id", "merge_base", "head"):
+        report["old_" + key], report["new_" + key] = old[key], new[key]
+    json.dump(report, sys.stdout, indent=2)
+    print()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -561,6 +590,13 @@ def main(argv=None):
     resolve = commands.add_parser("resolve", help="resolve a review thread")
     resolve.add_argument("--thread", required=True, help="thread id from the status snapshot")
     resolve.set_defaults(run=command_resolve)
+
+    same_patch = commands.add_parser("same-patch", help="report whether two heads carry the same patch, whitespace included")
+    for side in ("old", "new"):
+        same_patch.add_argument("--{}-base".format(side), required=True, help="target branch ref for the {} head".format(side))
+        same_patch.add_argument("--{}-head".format(side), required=True, help="{} head ref".format(side))
+    same_patch.add_argument("--repo-dir", default=".", help="local repository path; defaults to the current directory")
+    same_patch.set_defaults(run=command_same_patch)
 
     args = parser.parse_args(argv)
     args.run(args)

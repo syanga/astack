@@ -17,7 +17,7 @@ Reply to that agent as the brief says instead of calling the question tool or se
 
 ## No merge and WIP on pushback
 
-Treat "no merge", "full stop", and "full-stop" in the request as **no-merge mode**. In no-merge mode, stop each PR at merge-ready. Never merge, enable auto-merge, join a merge queue, push to the default branch, or delegate merging. Before starting and before each push, inspect existing auto-merge and merge-queue state and ownership per [Finish or merge](../ship-pr/pr-work.md#finish-or-merge): cancel only a pending request owned by this run and verify cancellation, and escalate as a gate if another actor owns it or ownership is unknown.
+Treat "no merge", "full stop", and "full-stop" in the request as **no-merge mode**. In no-merge mode, stop each PR at merge-ready. Never merge, enable auto-merge, join a merge queue, push to the default branch, or delegate merging. Before starting and before each push, inspect existing auto-merge and merge-queue state and ownership per [Finish or merge](../ship-pr/pr-work.md#finish-or-merge): cancel only a pending request owned by this run and verify cancellation, and escalate as a gate if another actor owns it or ownership is unknown. After handing off verified PRs, stop pushing until the user asks for edits or authorizes more work.
 
 When a PR is open and the user pushes back, disagrees, asks for changes, or questions the diff, mark it WIP before investigating or editing:
 
@@ -38,13 +38,15 @@ When a PR is open and the user pushes back, disagrees, asks for changes, or ques
 
 Built work starts implement at step 5.
 
+When an in-repo defect blocks the done predicate, such as a broken verifier, test tool, or repository check, fix it in a separate prerequisite PR. In no-merge mode, stack the blocked work on it or park a gate. Keep non-blocking drift in `followups.md`, and never edit global astack skills without the user's prior authorization.
+
 ## 3. Assumed decisions
 
 An **assumed decision** is a delegated reversible pick (architect candidate, scope call, [prototype](../prototype/SKILL.md) variant, or reviewer choice). Take the recommended option and append `## D<n>. <question>` (`Options`, `Picked`, `Undo`) to `assumed-decisions.md`. Workers report picks for the coordinator to append. Review defects are findings, not picks. List each PR's entries (one line each) under `Assumed decisions` in its body. Apply user steering at the next checkpoint or before the next commit, updating overridden entries and opening a follow-up PR if merged.
 
 ## 4. Gates
 
-Gates are unsettled deploy, live-system, destructive, or secrets actions, missing access, an unverifiable implement step 5 check (unless waived in step 1), a human change request, a missing approval not cleared by [admin merge](#5-merge), a [review-pr](../review-pr/SKILL.md) pass-limit stop, or a silent review bot.
+Gates are unsettled deploy, live-system, destructive, or secrets actions, missing access, an unverifiable implement step 5 check (unless waived in step 1), an unrequested relaxation of a check, budget, allowlist, or threshold outside orchestrate, a human change request, a missing approval not cleared by [admin merge](#5-merge), a [review-pr](../review-pr/SKILL.md) pass-limit stop, or a silent review bot.
 
 On orchestrate, park gates via [orchestrate's escalation](../orchestrate/SKILL.md#escalation). Otherwise track each [decision request](../decision-requests/SKILL.md) in `<store>/open-decisions.md` with artifacts in the store. Continue unblocked work. When blocked, run `run_state.py update --store "<store>" --status waiting_gate`, ask via the question tool if available (or end the turn with the request), and send a push notification.
 

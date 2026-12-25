@@ -69,12 +69,15 @@ Prefer independent PRs off the default branch so each lands alone. Stack PRs onl
 - Start a unit only when its blocking gates are decided and every dependency has merged or sits below it in its stack with a pushed head. A unit depending on a PR outside its stack waits for that merge and lower-stack restack.
 - Name one stacker per stack in `preferences.md`. Only the stacker rebases, restacks, retargets, or closes stacked PRs. Workers never mutate the stack.
 - Check live [`pr.py status`](../ship-pr/pr-work.md) before landing or admitting upper-stack work, resolving blockers at the lowest unmerged PR first. During a restack, wait for the stacker to confirm the complete current chain and reconciled local and remote heads before landing or starting upper-stack work. Conflicting or missing state blocks landing.
+- Land only the contiguous run of verified PRs from the bottom up, and stop at the first unverified PR.
 
 ## Verification
 
 Run full independent verification once at the code-ready head, and again only for new behavior, a redesign, or a large diff. For rebases, conflict fixes, or minor repairs, run targeted verification at the new head and carry unchanged checks forward per [STATE.md#accept-verification](STATE.md#accept-verification). Wording-only edits need no verifier.
 
-Scale verification to risk. Workers run cheap deterministic checks, and independent verifiers handle expensive suites, live behavior, or broad changes. Use [review-pr](../review-pr/SKILL.md) (or [provider execution](../arena/PROVIDERS.md)) for outside-provider review. Block a PR only on a failing check at head, a wrong doc line, or a real user bug. Record pre-existing trunk problems against trunk and put improvements in `followups.md`.
+Scale verification to risk. Workers run cheap deterministic checks, and independent verifiers handle expensive suites, live behavior, or broad changes. Use [review-pr](../review-pr/SKILL.md) (or [provider execution](../arena/PROVIDERS.md)) for outside-provider review. Block a PR only on a failing check at head, a wrong doc line, or a real user bug. Record pre-existing trunk problems against trunk and put improvements in `followups.md`. Accept a relaxed check, budget, allowlist, or threshold only with the independent run and coordinator countersign in [STATE.md#accept-verification](STATE.md#accept-verification).
+
+When an in-repo defect blocks the done predicate, such as a broken verifier, test tool, or repository check, delegate the fix as a separate prerequisite PR. In no-merge mode, stack the blocked work on it or park a gate. Keep non-blocking drift in `followups.md`, and never edit global astack skills without the user's prior authorization.
 
 ## Liveness and failure
 
