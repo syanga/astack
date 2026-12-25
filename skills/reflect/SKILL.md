@@ -21,6 +21,6 @@ Drop advice the guidance already gives clearly and propose removing [redundant i
 
 ## Get approval and verify
 
-Present one report. Number the **Accepted** proposals so the user can approve any subset. Give each problem, evidence, proposed change, destination, and cost. For structural changes, include why stronger options do not fit and how to prove the fix. List **Rejected** findings with reasons. Reserve **Backlog** for items blocked on evidence or a decision. File tracker items only on request.
+Present one report. Number the **Accepted** proposals so the user can approve any subset. Lead each proposal with the problem, what changes in practice, and whether it is worth doing. Put its evidence, destination, and cost below, plus why stronger options do not fit and how to prove the fix for structural changes. List **Rejected** findings with reasons. Reserve **Backlog** for items blocked on evidence or a decision. File tracker items only on request.
 
 Wait for approval before making changes unless the user already authorized them. Apply only the approved items. Resume [correct](../correct/SKILL.md#fix-and-prove) for structural changes with the same evidence and delivery scope. For guidance, follow [writing-for-agents](../writing-for-agents/SKILL.md) and the source repository's authoring workflow before drafting edits. Keep private transcript details out of committed files and public PRs.
