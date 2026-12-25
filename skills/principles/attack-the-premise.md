@@ -11,4 +11,4 @@ When two or more fixes that share one premise have failed the same gate, suspect
 
 Do not start the next fix before the premise is written down and the census exists. An even census does not support the suspected asymmetry. Keep it as evidence and investigate other explanations.
 
-Distinct from [Redesign from First Principles](redesign-from-first-principles.md), which rebuilds a design around a new requirement. This principle questions a fact the current design assumes.
+Distinct from [Redesign from First Principles](redesign-from-first-principles.md), which rebuilds a design around a new requirement or replaces a flawed mechanism. This principle targets repeated failed fixes for an imbalance across actors with a per-actor census.

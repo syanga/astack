@@ -17,7 +17,7 @@ Apply each principle when its condition matches. Before applying a principle, re
 * Refactoring, sizing a diff, or adding a layer. `{{SKILLS_DIR}}/principles/laziness-protocol.md`
 * Core types, data structures, shared state, or setup order. `{{SKILLS_DIR}}/principles/foundational-thinking.md`
 * Sequencing additions, refactors, or rewrites. `{{SKILLS_DIR}}/principles/subtract-before-you-add.md`
-* New requirements in an existing design. `{{SKILLS_DIR}}/principles/redesign-from-first-principles.md`
+* New requirements, or fixing a flawed mechanism, formula, heuristic, or gate. `{{SKILLS_DIR}}/principles/redesign-from-first-principles.md`
 * Repeated fixes for an imbalance across actors. `{{SKILLS_DIR}}/principles/attack-the-premise.md`
 * Phased rewrites or migrations. `{{SKILLS_DIR}}/principles/outcome-oriented-execution.md`
 * Product, UX, or feature scope tradeoffs. `{{SKILLS_DIR}}/principles/experience-first.md`
@@ -34,7 +34,7 @@ Apply each principle when its condition matches. Before applying a principle, re
 * Possible concurrent writes to shared state. `{{SKILLS_DIR}}/principles/separate-before-serializing-shared-state.md`
 * Before declaring work complete. `{{SKILLS_DIR}}/principles/prove-it-works.md`
 * Before measuring, estimating runtime, or using a measurement. `{{SKILLS_DIR}}/principles/explain-the-number.md`
-* Debugging. `{{SKILLS_DIR}}/principles/fix-root-causes.md`
+* Debugging, diagnosing failures, or proposing a fix for broken behavior. `{{SKILLS_DIR}}/principles/fix-root-causes.md`
 * Multi-step work, stacked commits, or stacked PRs. `{{SKILLS_DIR}}/principles/sequence-verifiable-units.md`
 * Writing, changing, reviewing, or keeping tests. `{{SKILLS_DIR}}/principles/test-behavior-not-implementation.md`
 * Large outputs, long files, repeated reads, or parallel work. `{{SKILLS_DIR}}/principles/guard-the-context-window.md`

@@ -7,12 +7,12 @@ description: Prevent a specific mistake from happening again or audit a repo for
 
 ## Diagnose the mistake
 
-- **Specific finding.** Start with the evidence the user or calling skill supplied. Inspect the affected path and its checks. Consult history only to resolve gaps about that finding. A targeted diagnosis needs no second occurrence.
+- **Specific finding.** Start with the evidence the user or calling skill supplied. Inspect the affected path and its checks. Before preserving or patching an existing mechanism, heuristic, or gate, check its history with [why](../why/SKILL.md) so its rationale comes from the record rather than assumptions. A targeted diagnosis needs no second occurrence.
 - **Repository audit.** Group mistakes from recent commits, reverts, review comments, agent instructions, and workarounds by cause. For each class, cite two distinct incidents or one observed violation of a preexisting unenforced rule. Repeated instructions and missing checks alone count as zero incidents. Exclude classes without this evidence before proposing changes. Prioritize the most frequent classes still possible.
 
-Read [encode lessons in structure](../principles/encode-lessons-in-structure.md) and apply its prevention hierarchy to each finding. Assume the next agent will copy the nearest example. Look for an existing check that failed to run before adding one.
+Read [encode lessons in structure](../principles/encode-lessons-in-structure.md) and apply its prevention hierarchy to each finding. Before proposing a clamp, guard, counter reset, or local patch, read [redesign from first principles](../principles/redesign-from-first-principles.md) and [fix root causes](../principles/fix-root-causes.md) to compare deleting or replacing the flawed mechanism against patching it. Assume the next agent will copy the nearest example. Look for an existing check that failed to run before adding one.
 
-Report the cause, proposed change, and whether it is worth doing first. Put the evidence, destination, cost, verification plan, and why stronger options do not fit below. For diagnosis only, including the initial request from reflect, stop here without edits, commits, or external writes.
+Report the cause, proposed change, and whether it is worth doing first. Put the evidence, destination, cost, verification plan, and why stronger options do not fit below. Cite the record or run data rather than assumed constraints. For diagnosis only, including the initial request from reflect, stop here without edits, commits, or external writes.
 
 ## Fix and prove
 
