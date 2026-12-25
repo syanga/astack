@@ -230,7 +230,7 @@ def update_units(state: dict, args):
     units = {unit['id']: unit for unit in state['units']}
     for change in changes:
         unit = units.setdefault(change['id'], {})
-        worker_changed = args.worker is not None and unit.get('worker') != args.worker
+        worker_changed = args.worker is not None and unit.get('worker') not in (None, args.worker)
         if change['state'] != 'running':
             unit.pop('stuck_after', None)
         else:

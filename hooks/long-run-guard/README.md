@@ -34,9 +34,9 @@ drops the registration and keeps the file.
 On `init` or `update`, pass `--worker <id>` or `--unit-pr <url>` with exactly one
 `--unit`. The deadline from `--stuck-after` applies to every unit marked `running`
 in that command. Use seconds, minutes, or hours from now (`90s`, `30m`, `1h`),
-or a UTC timestamp such as `2026-12-24T12:00:00Z`. Entering `running` sets
-`started_at`. Passing a worker or deadline while running resets the start time.
-Leaving `running` clears `stuck_after`.
+or a UTC timestamp such as `2026-12-24T12:00:00Z`. Entering `running` sets `started_at`. Passing a worker or deadline while running
+resets the start time; changing an already-recorded worker without `--stuck-after`
+clears the prior deadline. Leaving `running` clears `stuck_after`.
 
 ## Merge authorization
 
