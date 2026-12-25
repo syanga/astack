@@ -1,4 +1,4 @@
-# Deny merges of unverified heads
+# Deny forbidden merges and unverified heads
 
 `hook.py` is a `PreToolUse` hook for shell commands in Claude Code, Codex, and
 Antigravity. It allows a pull request merge only as a lone command:
@@ -10,7 +10,33 @@ gh pr merge [<number> | <url> | <branch>] [--repo <owner>/<repo>] --match-head-c
 The command must be one line of letters, digits, spaces, and `. _ : / = @ + , % -`,
 so the shell passes every word through unchanged. Each flag must be a separate,
 literal `gh pr merge` flag. The hook reads the PR and its reviews with `gh` in
-the session's working directory and allows the merge when all of these hold:
+the session's working directory. `--disable-auto`, `--help`, and `-h` pass
+before any check.
+
+## No-merge runs
+
+The hook checks the [run state](../long-run-guard/README.md) for the event's
+session or Antigravity conversation. If the registered run has
+`merge_authorized: false` and its status is not `done`, the hook denies every
+merge, even before the run records a PR. A missing or unreadable registration
+or run skips only this check. Because each session holds one registration, a
+second `init` for another store replaces it and `clear` removes it.
+
+The hook also looks up the URL from `gh pr view` in
+`${ASTACK_CACHE_DIR:-$HOME/.cache/astack}/no-merge-prs.json`. Locks apply
+across sessions and survive handoff. The key is `https://host/owner/repo/pull/number`
+with lowercase host, owner, and repository. Any path suffix, query, or fragment
+after the PR number does not affect the key. Each write prunes locks older than
+30 days. A missing index means no URL locks. An unreadable or malformed index
+blocks merges until repaired.
+
+Only after explicit user authorization, use `run_state.py update --merge-authorized`
+for the run or `run_state.py allow-merge --pr <url>` for a single PR after
+handoff. Neither command bypasses verification.
+
+## Head verification
+
+The hook allows the merge when all of these hold:
 
 - `--match-head-commit` names the PR's head commit.
 - At least one check run or commit status on that commit passed, such as CI or
@@ -66,7 +92,7 @@ is higher than the number of files listed and no listed file is a UI file, the h
 cannot rule out a UI change. It then requires visual evidence or the exemption
 line, even if the PR changes no UI file.
 
-`--disable-auto`, `--help`, and `-h` pass without a check.
+## Command handling
 
 The hook denies every other shell command that mentions a PR merge: `pr merge`
 (also with flags between the words), a `pulls/.../merge` endpoint,

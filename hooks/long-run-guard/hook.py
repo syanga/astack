@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import mmap
 import os
@@ -194,18 +195,13 @@ def mentions_any(path: Path, markers: tuple[bytes, ...]) -> bool:
             return False
 
 
-def pointed_path(session_id) -> Path | None:
-    if not isinstance(session_id, str) or not session_id:
-        return None
-    try:
-        return Path(json.loads(run_state.pointer_path(session_id).read_text(encoding='utf-8'))['state'])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
 def latest_mentioned_path(history: list[Entry]) -> Path | None:
     paths = [Path(found) for entry in history for found in entry.run_states]
     return paths[-1] if paths else None
+
+
+def update_command(path: Path) -> str:
+    return shlex.join(['python3', str(RUN_STATE), 'update', '--state', str(path)])
 
 
 def run_block_message(path: Path, state: dict, unfinished: list[dict]) -> str:
@@ -217,7 +213,6 @@ def run_block_message(path: Path, state: dict, unfinished: list[dict]) -> str:
     progress = 'Iteration {}{}.'.format(state['iteration'], '' if budget is None else ' of a budget of {}'.format(budget))
     quoted_script = shlex.quote(str(RUN_STATE))
     quoted_path = shlex.quote(str(path))
-    update = 'python3 {} update --state {}'.format(quoted_script, quoted_path)
     action = (
         'The budget is spent: before you end the turn, report the result, then finish or pause the run instead of '
         'starting another iteration.'
@@ -233,24 +228,41 @@ def run_block_message(path: Path, state: dict, unfinished: list[dict]) -> str:
         'waiting_gate`. If the user asked to pause, run `{update} --status paused`. When the predicate holds, run '
         '`python3 {script} finish --state {quoted_path}`.'
     ).format(mode=state['mode'], path=path, predicate=state['predicate'] or 'none recorded', progress=progress,
-             pr=state['pr'] or 'none recorded', merge='authorized' if state['merge_authorized'] else 'not authorized',
-             units=listed or 'none recorded', action=action, update=update, script=quoted_script,
+             pr=state['pr'] or 'none recorded',
+             merge={True: 'authorized', False: 'not authorized', None: 'not set'}[state['merge_authorized']],
+             units=listed or 'none recorded', action=action, update=update_command(path), script=quoted_script,
              quoted_path=quoted_path)
 
 
-def run_block_reason(path: Path, state: dict) -> str | None:
-    if state['status'] != 'active' or any(unit['state'] == 'running' for unit in state['units']):
+def run_block_reason(path: Path, state: dict, has_wakeup: bool) -> str | None:
+    if state['status'] != 'active':
+        return None
+    now = datetime.now(timezone.utc)
+    running = [unit for unit in state['units'] if unit['state'] == 'running']
+    overdue = [unit for unit in running if 'stuck_after' in unit and run_state.parse_utc(unit['stuck_after']) <= now]
+    if overdue:
+        listed = ', '.join('{} ({}stuck_after {})'.format(
+            unit['id'], 'worker {}, '.format(unit['worker']) if 'worker' in unit else '', unit['stuck_after'])
+            for unit in overdue)
+        return (
+            'These running units in {} are overdue: {}. Audit each unit for observable progress. Check pushed '
+            'branches, `pr.py status`, and `reports/` before advancing `stuck_after` with `{update} '
+            '--unit <id>=running --stuck-after <duration>` or replacing the worker in a fresh worktree with '
+            '`{update} --unit <id>=running --worker <id> --stuck-after <duration>`.'
+        ).format(path, listed, update=update_command(path))
+    if running or has_wakeup:
         return None
     return run_block_message(path, state, [unit for unit in state['units'] if unit['state'] not in FINISHED])
 
 
 def block_reason(event: dict) -> str | None:
-    if event.get('stop_hook_active') or event.get('background_tasks') or event.get('session_crons'):
+    if event.get('stop_hook_active'):
         return None
-    registered = pointed_path(event.get('session_id'))
+    has_wakeup = bool(event.get('background_tasks') or event.get('session_crons'))
+    registered = run_state.pointed_path(event.get('session_id'))
     if registered is not None:
         try:
-            return run_block_reason(registered, run_state.read_state(registered))
+            return run_block_reason(registered, run_state.read_state(registered), has_wakeup)
         except run_state.RunStateError:
             return None
     try:
@@ -263,11 +275,11 @@ def block_reason(event: dict) -> str | None:
     newest = latest_mentioned_path(history)
     if newest is not None:
         try:
-            return run_block_reason(newest, run_state.read_state(newest))
+            return run_block_reason(newest, run_state.read_state(newest), has_wakeup)
         except run_state.RunStateError:
             return None
     store = program_store(history)
-    if store is None:
+    if store is None or has_wakeup:
         return None
     try:
         units = read_units(store)

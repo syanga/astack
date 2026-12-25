@@ -42,7 +42,7 @@ A new head SHA needs a new receipt. When the diff from a verified SHA touches no
 Update shared state after a unit changes state, verification completes, a PR head or base changes, or a gate opens or resolves. Save partial progress before ending a session.
 
 1. Save any new receipt under `reports/` with the raw output and exit status required by [Accept verification](#accept-verification).
-2. Update `run-state.json` with `run_state.py update --store "<store>" --unit <id>=<state>` (and `--pr <url>` for single-PR focus). Set `--status waiting_gate` when nothing can move without a user decision, and `--status active` once work resumes.
+2. Update `run-state.json` with `run_state.py update --store "<store>" --unit <id>=<state>` (pass `--worker <id> --stuck-after <duration>` when the state is `running`, `--unit-pr <url>` once the unit has a PR, or `--pr <url>` for single-PR focus). Set `--status waiting_gate` when nothing can move without a user decision, and `--status active` once work resumes.
 3. Log decisions and checkpoints in `decisions.tsv` through show-me-your-work.
 4. Check plan boxes only when their linked evidence exists.
 5. Append a dated `## Handoff <date/time>` section to `overview.md` with each active unit, its worktree, branch, PR, head SHA, uncommitted changes, blockers, active worker IDs, and the exact next action. Use explicit `none` entries when a field is empty. Keep earlier handoffs. The latest handoff is the resume entry point.

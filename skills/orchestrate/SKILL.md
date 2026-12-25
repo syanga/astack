@@ -81,7 +81,7 @@ When an in-repo defect blocks the done predicate, such as a broken verifier, tes
 
 ## Liveness and failure
 
-Probe liveness through read-only agent status, pushed branches, live `pr.py status`, and saved reports. Never resume an idle worker to probe it.
+Probe liveness through read-only agent status, pushed branches, live `pr.py status`, and saved reports. Never resume an idle worker to probe it. When starting a worker, record `--worker <id>` and `--stuck-after <duration>` in `run-state.json` (and `--unit-pr <url>` once its PR exists) so `long-run-guard` blocks if the unit goes overdue; replace a stuck worker in a fresh worktree rather than sharing an active checkout.
 
 If a worker fails or exits silently, save a failure report under `reports/` and retry by failure mode (smaller scope for context or memory exhaustion, one retry for transient network or unknown errors, another tool path for tool failures). After two failed retries, mark the unit `abandoned` and replan. Reconcile late results against the current head.
 

@@ -78,6 +78,9 @@ class MergeGateTests(unittest.TestCase):
         self.home = self.root / 'home'
         shutil.copytree(REPO / 'hooks/merge-gate', self.home / '.claude/hooks/merge-gate',
                         ignore=shutil.ignore_patterns('__pycache__'))
+        for hooks in ('.claude/hooks', '.gemini/config/hooks'):
+            shutil.copytree(REPO / 'hooks/long-run-guard', self.home / hooks / 'long-run-guard',
+                            ignore=shutil.ignore_patterns('__pycache__'))
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         if system_python_before_3_10():
@@ -88,7 +91,8 @@ class MergeGateTests(unittest.TestCase):
         self.state = self.root / 'state'
         self.state.mkdir()
         self.env = {key: value for key, value in os.environ.items() if key != 'CLAUDE_CONFIG_DIR'}
-        self.env.update(HOME=str(self.home), FAKE_GH_DIR=str(self.state),
+        self.cache = self.root / 'run cache'
+        self.env.update(HOME=str(self.home), FAKE_GH_DIR=str(self.state), ASTACK_CACHE_DIR=str(self.cache),
                         PATH='{}{}{}'.format(self.bin, os.pathsep, os.environ['PATH']))
         self.respond(checks=[])
 
@@ -240,10 +244,17 @@ class MergeGateTests(unittest.TestCase):
                 self.assertEqual((set(output), output['decision']), ({'decision', 'reason'}, 'deny'))
                 self.assertIn(reason, output['reason'])
 
+    def run_state(self, *args):
+        script = self.home / '.claude/hooks/long-run-guard/run_state.py'
+        result = subprocess.run([sys.executable, str(script), *args], cwd=self.root, capture_output=True,
+                                text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def merge_outcomes(self):
         merge = 'gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)
-        claude = self.run_hook(bash(merge))[:2]
-        codex = subprocess.run(['sh', '-c', CODEX_LAUNCHER], input=json.dumps(bash(merge)), capture_output=True,
+        event = dict(bash(merge), session_id='c1')
+        claude = self.run_hook(event)[:2]
+        codex = subprocess.run(['sh', '-c', CODEX_LAUNCHER], input=json.dumps(event), capture_output=True,
                                text=True, env=self.env, timeout=60)
         return claude, codex, self.run_antigravity(antigravity(merge))[0]
 
@@ -262,6 +273,66 @@ class MergeGateTests(unittest.TestCase):
         self.assertEqual(claude, ('allow', ''))
         self.assertEqual((codex.returncode, codex.stdout, codex.stderr), (0, '', ''))
         self.assertEqual(antigravity_output, {})
+
+    def test_no_merge_applies_before_the_session_has_a_pr_and_keeps_disable_auto_available(self):
+        self.respond(checks=[status()])
+        store = self.root / 'work'
+        self.run_state('init', '--mode', 'full-send', '--store', str(store), '--session-id', 'c1',
+                       '--no-merge-authorized')
+        self.assert_every_agent_denies(str(store.resolve() / 'run-state.json'), '--merge-authorized', 'explicit user')
+        self.assertEqual(self.calls(), [])
+        for flag in ('--disable-auto', '--help', '-h'):
+            event = dict(bash('gh pr merge 5 ' + flag), session_id='c1')
+            self.assertEqual(self.run_hook(event), ('allow', '', []))
+        self.run_state('update', '--session-id', 'c1', '--status', 'paused')
+        self.assert_every_agent_denies('--merge-authorized')
+        self.run_state('update', '--session-id', 'c1', '--merge-authorized')
+        self.assert_every_agent_allows()
+
+    def test_unset_hillclimb_and_unreadable_pointers_still_require_gh_checks(self):
+        self.run_state('init', '--mode', 'hillclimb', '--store', 'work', '--session-id', 'c1', '--pr', URL)
+        self.respond(checks=[status()])
+        self.assert_every_agent_allows()
+        (self.cache / 'active-runs/c1.json').write_text('{')
+        self.assert_every_agent_allows()
+        self.respond(checks=[])
+        self.assert_every_agent_denies('no passing check')
+
+    def test_session_lock_is_scoped_to_the_registered_run_until_done(self):
+        self.respond(checks=[status()])
+        self.run_state('init', '--mode', 'orchestrate', '--store', 'work', '--session-id', 'a/b',
+                       '--no-merge-authorized')
+        merge = bash('gh pr merge 5 --match-head-commit {}'.format(HEAD))
+        self.assertEqual(self.run_hook(dict(merge, session_id='other'))[0], 'allow')
+        self.assertEqual(self.run_hook(dict(merge, session_id='a/b'))[0], 'deny')
+        self.run_state('finish', '--store', 'work', '--session-id', 'other')
+        self.assertEqual(self.run_hook(dict(merge, session_id='a/b'))[0], 'allow')
+
+    def test_no_merge_uses_the_resolved_pr_across_sessions_after_finish(self):
+        self.respond(checks=[status()])
+        self.run_state('init', '--mode', 'full-send', '--store', 'work', '--session-id', 'other',
+                       '--no-merge-authorized', '--unit', 'ui=merge-ready', '--unit-pr',
+                       'https://GITHUB.com/O/R/pull/5/files?diff=split#changes')
+        self.run_state('finish', '--session-id', 'other')
+        lock = json.loads((self.cache / 'no-merge-prs.json').read_text())[URL]
+        self.assert_every_agent_denies(lock['updated_at'], lock['store'], 'allow-merge --pr ' + URL, 'explicit user')
+        command = 'gh pr merge branch --match-head-commit {}'.format(HEAD)
+        self.assertEqual(self.run_hook(bash(command))[0], 'deny')
+        self.assertEqual(self.run_hook(bash('gh pr merge --disable-auto 5')), ('allow', '', []))
+        self.respond(checks=[status()], url='https://github.com/o/other/pull/5')
+        self.assert_every_agent_allows()
+        self.run_state('allow-merge', '--pr', URL + '/commits/')
+        self.respond(checks=[status()])
+        self.assert_every_agent_allows()
+
+    def test_an_invalid_lock_index_denies_merges_but_not_disable_auto(self):
+        self.cache.mkdir()
+        self.respond(checks=[status()])
+        for bad in ('{', '[]', json.dumps({URL: None}), json.dumps({URL: {'store': 'missing fields'}})):
+            with self.subTest(bad):
+                (self.cache / 'no-merge-prs.json').write_text(bad)
+                self.assert_every_agent_denies('no-merge-prs.json')
+                self.assertEqual(self.run_hook(bash('gh pr merge --disable-auto 5')), ('allow', '', []))
 
     def test_every_agent_denies_a_ui_pr_without_visual_evidence(self):
         exemption = 'Visual evidence: none (pure state refactor)'
@@ -518,7 +589,7 @@ class MergeGateTests(unittest.TestCase):
                 self.assert_every_agent_denies('Could not check PR 5: gh returned ')
 
     def test_denies_when_gh_omits_a_pr_field(self):
-        for field in ('files', 'body', 'changedFiles'):
+        for field in ('url', 'files', 'body', 'changedFiles'):
             with self.subTest(field):
                 self.respond(checks=[status()], omit=field)
                 self.assert_every_agent_denies('Could not check PR 5: gh returned ')

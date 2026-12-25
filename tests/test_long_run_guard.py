@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -35,7 +36,7 @@ class FullSendGuardTests(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items()
                     if key not in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID',
                                    'ASTACK_CACHE_DIR')}
-        self.env.update(HOME=str(self.home))
+        self.env.update(HOME=str(self.home), PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ['PATH'])
         self.store = self.make_store('program', ('api', 'done'), ('ui', 'pending'))
         self.entries = []
         self.add('user', FULL_SEND)
@@ -175,7 +176,7 @@ class RunStateGuardTests(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items()
                     if key not in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID',
                                    'ASTACK_CACHE_DIR')}
-        self.env.update(HOME=str(self.home))
+        self.env.update(HOME=str(self.home), PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ['PATH'])
         self.transcript = self.root / 'empty.jsonl'
         self.transcript.write_text('')
 
@@ -298,17 +299,159 @@ class RunStateGuardTests(unittest.TestCase):
         self.assertIsNotNone(self.stop('claude'))
 
     def test_a_running_unit_lets_the_turn_end_and_unfinished_units_are_named(self):
-        self.init('program', 'orchestrate', '--unit', 'api=done', '--unit', 'ui=pending', '--pr', 'https://pr/1',
-                  '--merge-authorized')
+        self.init('program', 'orchestrate', '--unit', 'api=done', '--unit', 'ui=pending',
+                  '--pr', 'https://github.com/o/r/pull/1', '--merge-authorized')
         reason = self.stop('codex')
         self.assertIn('Unfinished units: ui (pending).', reason)
-        self.assertIn('PR: https://pr/1. Merging is authorized.', reason)
+        self.assertIn('PR: https://github.com/o/r/pull/1. Merging is authorized.', reason)
         self.run_state('update', '--unit', 'reviewer=running')
         self.assertIsNone(self.stop('codex'))
         self.run_state('update', '--unit', 'reviewer=done', '--unit', 'ui=abandoned', '--no-merge-authorized')
         reason = self.stop('claude')
         self.assertIn('Unfinished units: none recorded.', reason)
         self.assertIn('Merging is not authorized.', reason)
+
+    def test_running_units_get_a_start_time_and_only_requested_units_get_a_deadline(self):
+        before = datetime.now(timezone.utc).replace(microsecond=0)
+        path = self.init('program', 'orchestrate', '--unit', 'api=running', '--worker', 'thread-1',
+                         '--unit-pr', 'https://github.com/o/r/pull/1', '--stuck-after', '30m')
+        api, = json.loads(path.read_text())['units']
+        start = datetime.fromisoformat(api['started_at'].replace('Z', '+00:00'))
+        self.assertLessEqual(before, start)
+        self.assertLessEqual(start, datetime.now(timezone.utc))
+        self.assertEqual((api['worker'], api['pr']), ('thread-1', 'https://github.com/o/r/pull/1'))
+        self.assertEqual(datetime.fromisoformat(api['stuck_after'].replace('Z', '+00:00')), start + timedelta(minutes=30))
+        self.assertIsNone(self.stop())
+        self.run_state('update', '--unit', 'ui=running', '--unit', 'db=running', '--unit', 'ops=pending',
+                       '--stuck-after', '1h')
+        same_api, ui, db, ops = json.loads(path.read_text())['units']
+        self.assertEqual(api, same_api)
+        self.assertEqual(ui['stuck_after'], db['stuck_after'])
+        self.assertEqual(ops, {'id': 'ops', 'state': 'pending'})
+        self.run_state('update', '--unit', 'api=blocked')
+        blocked = json.loads(path.read_text())['units'][0]
+        self.assertNotIn('stuck_after', blocked)
+        self.assertEqual(blocked['pr'], api['pr'])
+
+    def test_overdue_workers_block_once_despite_other_workers_and_wakeups(self):
+        expired = '2000-01-01T00:00:00Z'
+        path = self.init('program', 'orchestrate', '--unit', 'api=running', '--worker', 'thread-1',
+                         '--stuck-after', expired)
+        self.run_state('update', '--unit', 'db=running', '--stuck-after', '0s')
+        self.run_state('update', '--unit', 'healthy=running', '--stuck-after', '2100-01-01T00:00:00Z')
+        reason = self.stop(session_crons=[{'id': 'c'}], background_tasks=[{'id': 'b'}])
+        for text in ('overdue', 'api', 'thread-1', expired, 'db', 'pushed branches', 'pr.py status', 'reports/',
+                     'stuck_after', 'fresh worktree'):
+            self.assertIn(text, reason)
+        self.assertNotIn('healthy', reason)
+        self.assertIsNone(self.stop(stop_hook_active=True))
+        self.assertEqual(self.antigravity_stop(session='s1')['decision'], 'continue')
+        self.assertEqual(self.antigravity_stop(session='s1', continuationActive=True), {})
+        self.assertEqual(self.antigravity_stop(session='s1', terminationReason='USER_CANCELED'), {})
+        self.run_state('update', '--status', 'paused')
+        self.assertIsNone(self.stop())
+        self.run_state('update', '--status', 'active', '--unit', 'db=merge-ready')
+        rollout = self.codex_rollout(('assistant', 'Run state: {}'.format(path)))
+        reminder = self.stop('codex', session='other', transcript=rollout)
+        self.assertIn('thread-1', reminder)
+        self.assertIn('update --state ', reminder)
+        self.assertIn(str(path), reminder)
+        self.run_state('update', '--unit', 'api=running', '--stuck-after', '90s')
+        self.assertIsNone(self.stop())
+
+    def test_legacy_units_still_run_and_replacing_a_worker_clears_expired_deadline(self):
+        path = self.init('run')
+        state = json.loads(path.read_text())
+        state['units'] = [{'id': 'api', 'state': 'running', 'worker': 'worker-1',
+                           'stuck_after': '2000-01-01T00:00:00Z'}]
+        path.write_text(json.dumps(state))
+        self.assertIn('overdue', self.stop())
+        self.run_state('update', '--unit', 'api=running', '--worker', 'worker-2')
+        unit, = json.loads(self.run_state('status').stdout)['units']
+        self.assertEqual(unit['worker'], 'worker-2')
+        self.assertIn('started_at', unit)
+        self.assertNotIn('stuck_after', unit)
+        self.assertIsNone(self.stop())
+        self.run_state('update', '--unit', 'api=done')
+        self.assertIn('Unfinished units: none recorded', self.stop())
+
+    def test_invalid_watchdog_inputs_do_not_change_the_run(self):
+        path = self.init('program', 'orchestrate', '--unit', 'api=running')
+        before = path.read_text()
+        for args in (('--worker', 'one'), ('--unit', 'api=done', '--stuck-after', '30m'),
+                     ('--unit', 'api=running', '--stuck-after', 'tomorrow'),
+                     ('--unit', 'api=running', '--stuck-after', '999999999999h'),
+                     ('--pr', '5'), ('--unit', 'api=running', '--unit-pr', '#5'),
+                     ('--unit', 'api=running', '--unit', 'db=pending', '--worker', 'one'),
+                     ('--unit', 'api=running', '--unit', 'db=done', '--unit-pr', 'https://github.com/o/r/pull/5')):
+            with self.subTest(args):
+                result = self.run_state('update', *args, success=False)
+                self.assertNotIn('Traceback', result.stderr)
+                self.assertEqual(path.read_text(), before)
+        for field, bad in (('worker', ''), ('pr', 4), ('extra', 'unknown'), ('started_at', '2000-01-01T00:00:00'),
+                           ('stuck_after', '2025-02-29T00:00:00Z'), ('stuck_after', '2025-01-01T12:00:00+04:00')):
+            with self.subTest(field=field, bad=bad):
+                state = json.loads(before)
+                state['units'][0][field] = bad
+                path.write_text(json.dumps(state))
+                self.assertIn('cannot read', self.run_state('status', success=False).stderr)
+
+    def test_only_an_explicit_no_merge_locks_the_run_and_unit_prs(self):
+        cache = self.root / 'custom cache'
+        self.env['ASTACK_CACHE_DIR'] = str(cache)
+        index = cache / 'no-merge-prs.json'
+        main = 'https://github.com/o/r/pull/5'
+        other = 'https://git.example.com/x/y/pull/6'
+        replaced = 'https://github.com/o/r/pull/7'
+        self.assertNotEqual(
+            self.run_state('init', '--store', str(self.root / 'bad'), '--mode', 'full-send',
+                           '--no-merge-authorized', '--pr', '5', success=False).returncode,
+            0,
+        )
+        path = self.init('climb', 'hillclimb', '--pr', main + '/checks', '--unit', 'api=pending',
+                         '--unit-pr', 'https://Git.Example.com/X/Y/pull/6/commits/abc123?w=1#diff')
+        self.assertIsNone(json.loads(path.read_text())['merge_authorized'])
+        self.assertIn('Merging is not set', self.stop())
+        self.assertFalse(index.exists())
+        self.run_state('update', '--no-merge-authorized')
+        self.assertIs(json.loads(path.read_text())['merge_authorized'], False)
+        self.run_state('update', '--pr', replaced + '/changes')
+        locks = json.loads(index.read_text())
+        self.assertEqual(set(locks), {main, other, replaced})
+        for lock in locks.values():
+            self.assertEqual(lock['store'], str(path.resolve()))
+            self.assertNotIn('reason', lock)
+        self.run_state('update', '--merge-authorized')
+        self.assertIs(json.loads(path.read_text())['merge_authorized'], True)
+        self.assertEqual(json.loads(index.read_text()), {})
+
+    def test_allow_merge_unlocks_one_pr_survives_finish_and_prunes_old_locks_on_write(self):
+        index = self.home / '.cache/astack/no-merge-prs.json'
+        base = 'https://github.com/o/r/pull/'
+        self.init('work', 'full-send', '--no-merge-authorized', '--pr', base + '1')
+        self.run_state('update', '--unit', 'api=merge-ready', '--unit-pr', base + '2/commits')
+        locks = json.loads(index.read_text())
+        self.assertEqual(set(locks), {base + '1', base + '2'})
+        locks[base + '3'] = dict(locks[base + '1'], updated_at='2000-01-01T00:00:00Z')
+        index.write_text(json.dumps(locks))
+        self.run_state('allow-merge', '--pr', 'https://GITHUB.com/O/R/pull/001/?q=1#discussion', session=None)
+        self.assertEqual(json.loads(index.read_text()), {base + '2': locks[base + '2']})
+        self.run_state('finish')
+        self.assertEqual(json.loads(index.read_text()), {base + '2': locks[base + '2']})
+        self.run_state('allow-merge', '--pr', base + '1', session=None)
+        self.run_state('allow-merge', '--pr', '2', session=None, success=False)
+        self.assertEqual(json.loads(index.read_text()), {base + '2': locks[base + '2']})
+
+    def test_a_corrupt_index_cannot_be_overwritten_during_update_or_allow_merge(self):
+        index = self.home / '.cache/astack/no-merge-prs.json'
+        url = 'https://github.com/o/r/pull/5'
+        self.init('work', 'full-send', '--no-merge-authorized', '--pr', url)
+        index.write_text('{')
+        for args in (('update', '--unit', 'api=pending'), ('allow-merge', '--pr', url)):
+            with self.subTest(args):
+                self.assertIn('no-merge-prs.json', self.run_state(*args, success=False).stderr)
+                self.assertEqual(index.read_text(), '{')
+                self.assertIn('Merging is not authorized', self.stop())
 
     def test_a_spent_budget_asks_for_the_result(self):
         self.init('climb', 'hillclimb', '--budget', '2')
