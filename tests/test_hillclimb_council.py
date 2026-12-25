@@ -877,6 +877,226 @@ class BallotScriptTests(unittest.TestCase):
         self.assertIn('recheck 9.1 vs 8.5, ref 8.8', table)
         self.assertIn('| Targeted / trimmed | - | F1, F2; trimmed part-2 | none | none |', table)
 
+    def test_evaluate_explore_multi_candidate_validation_ranking_confirm_and_table(self):
+        v_best = self.write_dir('ex_best', {'app.md': 'best version\n'})
+        v_a = self.write_dir('ex_a', {'app.md': 'cand-a version\n'})
+        v_b = self.write_dir('ex_b', {'app.md': 'cand-b version\n'})
+        v_c = self.write_dir('ex_c', {'app.md': 'cand-c version\n'})
+        v_ref = self.write_dir('ex_ref', {'app.md': 'reference version\n'})
+
+        map_path = self.work / 'ex_map.json'
+        ballot = json.loads(self.run_ballot(
+            'create-ballot',
+            '--map', str(map_path),
+            '--tmp-root', str(self.tmp_root),
+            '--version', 'cand-a={}'.format(v_a),
+            '--version', 'cand-b={}'.format(v_b),
+            '--version', 'best={}'.format(v_best),
+            '--version', 'ref={}'.format(v_ref),
+            '--confirm',
+        ).stdout)
+        la = ballot['versions']['cand-a']['label']
+        lb = ballot['versions']['cand-b']['label']
+        lbest = ballot['versions']['best']['label']
+        lref = ballot['versions']['ref']['label']
+
+        strong_scores = self.write_json('ex_strong.json', {
+            'claude': {la: {'ui': 9.2, 'ux': 9.2}, lb: {'ui': 9.3, 'ux': 9.3}, lbest: {'ui': 8.6, 'ux': 8.6}, lref: {'ui': 8.9, 'ux': 8.9}},
+            'codex': {la: {'ui': 9.5, 'ux': 9.5}, lb: {'ui': 9.4, 'ux': 9.4}, lbest: {'ui': 8.9, 'ux': 8.9}, lref: {'ui': 9.0, 'ux': 9.0}},
+            'gemini': {la: {'ui': 9.6, 'ux': 9.6}, lb: {'ui': 9.4, 'ux': 9.4}, lbest: {'ui': 8.8, 'ux': 8.8}, lref: {'ui': 8.8, 'ux': 8.8}},
+        })
+        self.assertIn('--candidates', self.run_ballot(
+            'evaluate', '--scores', str(strong_scores), '--members', 'claude,codex,gemini',
+            '--map', str(map_path), '--kind', 'explore', expect_ok=False,
+        ).stderr)
+        self.assertIn('only valid with --kind explore', self.run_ballot(
+            'evaluate', '--scores', str(strong_scores), '--members', 'claude,codex,gemini',
+            '--candidates', 'cand-a', expect_ok=False,
+        ).stderr)
+        self.assertIn('reserved version', self.run_ballot(
+            'evaluate', '--scores', str(strong_scores), '--members', 'claude,codex,gemini',
+            '--map', str(map_path), '--kind', 'explore', '--candidates', 'best,cand-a', expect_ok=False,
+        ).stderr)
+        self.assertIn('reserved version', self.run_ballot(
+            'evaluate', '--scores', str(strong_scores), '--members', 'claude,codex,gemini',
+            '--map', str(map_path), '--kind', 'explore', '--candidates', 'ref,cand-a', expect_ok=False,
+        ).stderr)
+        self.assertIn('not in label map', self.run_ballot(
+            'evaluate', '--scores', str(strong_scores), '--members', 'claude,codex,gemini',
+            '--map', str(map_path), '--kind', 'explore', '--candidates', 'cand-a,cand-typo', expect_ok=False,
+        ).stderr)
+        self.assertIn('not listed in --candidates or --references', self.run_ballot(
+            'evaluate', '--scores', str(strong_scores), '--members', 'claude,codex,gemini',
+            '--map', str(map_path), '--kind', 'explore', '--candidates', 'cand-a', expect_ok=False,
+        ).stderr)
+
+        ev_strong = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(strong_scores), '--members', 'claude,codex,gemini',
+            '--map', str(map_path), '--kind', 'explore', '--candidates', 'cand-a,cand-b', '--parts', '2',
+        ).stdout)
+        self.assertEqual(ev_strong['decision'], 'keep')
+        self.assertTrue(ev_strong['keep'])
+        self.assertFalse(ev_strong['trim_eligible'])
+        self.assertEqual(ev_strong['winner'], 'cand-b')
+        self.assertEqual(ev_strong['deltas'], {'claude': '0.7', 'codex': '0.5', 'gemini': '0.6'})
+        self.assertEqual(ev_strong['candidate_deltas']['cand-a'], {'claude': '0.6', 'codex': '0.6', 'gemini': '0.8'})
+
+        unmapped_omitted = self.write_json('ex_omitted.json', {
+            'claude': {'cand-a': 8.6, 'cand-b': 8.1, 'cand-c': 9.9, 'best': 8.0},
+            'codex': {'cand-a': 8.6, 'cand-b': 8.1, 'cand-c': 9.9, 'best': 8.0},
+        })
+        self.assertIn('not listed in --candidates or --references', self.run_ballot(
+            'evaluate', '--scores', str(unmapped_omitted), '--members', 'claude,codex',
+            '--kind', 'explore', '--candidates', 'cand-a,cand-b', expect_ok=False,
+        ).stderr)
+
+        v_comp = self.write_dir('ex_comp', {'app.md': 'competitor version\n'})
+        map_custom_ref = self.work / 'ex_custom_ref_map.json'
+        ballot_cr = json.loads(self.run_ballot(
+            'create-ballot',
+            '--map', str(map_custom_ref),
+            '--tmp-root', str(self.tmp_root),
+            '--version', 'cand-a={}'.format(v_a),
+            '--version', 'cand-c={}'.format(v_c),
+            '--version', 'best={}'.format(v_best),
+            '--version', 'ref={}'.format(v_ref),
+            '--version', 'competitor={}'.format(v_comp),
+        ).stdout)
+        scores_cr = self.write_json('ex_cr.json', {
+            'claude': {
+                ballot_cr['versions']['cand-a']['label']: 9.2,
+                ballot_cr['versions']['cand-c']['label']: 8.5,
+                ballot_cr['versions']['best']['label']: 8.5,
+                ballot_cr['versions']['ref']['label']: 8.9,
+                ballot_cr['versions']['competitor']['label']: 8.8,
+            },
+            'codex': {
+                ballot_cr['versions']['cand-a']['label']: 9.3,
+                ballot_cr['versions']['cand-c']['label']: 8.6,
+                ballot_cr['versions']['best']['label']: 8.6,
+                ballot_cr['versions']['ref']['label']: 9.0,
+                ballot_cr['versions']['competitor']['label']: 8.9,
+            },
+        })
+        self.assertIn('not listed in --candidates or --references', self.run_ballot(
+            'evaluate', '--scores', str(scores_cr), '--members', 'claude,codex',
+            '--map', str(map_custom_ref), '--kind', 'explore', '--candidates', 'cand-a,cand-c',
+            expect_ok=False,
+        ).stderr)
+        ev_cr = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(scores_cr), '--members', 'claude,codex',
+            '--map', str(map_custom_ref), '--kind', 'explore', '--candidates', 'cand-a,cand-c',
+            '--references', 'competitor',
+        ).stdout)
+        self.assertEqual(ev_cr['decision'], 'keep')
+        self.assertEqual(ev_cr['winner'], 'cand-a')
+
+        start_scores = self.write_json('ex_start.json', {
+            'claude': {'cand-a': 9.2, 'cand-b': 9.0, 'best': 8.6, 'start': 6.5},
+        })
+        self.assertIn('start cannot appear', self.run_ballot(
+            'evaluate', '--scores', str(start_scores), '--members', 'claude',
+            '--kind', 'explore', '--candidates', 'cand-a,cand-b', expect_ok=False,
+        ).stderr)
+
+        weak_scores = self.write_json('ex_weak.json', {
+            'claude': {'cand-a': 9.1, 'cand-b': 9.0, 'best': 8.9},
+            'codex': {'cand-a': 9.4, 'cand-b': 9.5, 'best': 9.3},
+            'gemini': {'cand-a': 9.2, 'cand-b': 9.2, 'best': 9.1},
+        })
+        ev_need = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(weak_scores), '--members', 'claude,codex,gemini',
+            '--kind', 'explore', '--candidates', 'cand-a,cand-b',
+        ).stdout)
+        self.assertEqual(ev_need['decision'], 'needs_confirm')
+        self.assertIsNone(ev_need['winner'])
+
+        confirm_a = self.write_json('ex_conf_a.json', {
+            'claude': {'cand-a': 9.2, 'cand-b': 8.8, 'best': 8.9},
+            'codex': {'cand-a': 9.4, 'cand-b': 9.5, 'best': 9.3},
+            'gemini': {'cand-a': 9.3, 'cand-b': 9.2, 'best': 9.1},
+        })
+        ev_conf = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(weak_scores), '--confirm-scores', str(confirm_a),
+            '--members', 'claude,codex,gemini',
+            '--kind', 'explore', '--candidates', 'cand-a,cand-b',
+        ).stdout)
+        self.assertEqual(ev_conf['decision'], 'keep')
+        self.assertEqual(ev_conf['winner'], 'cand-a')
+        self.assertTrue(ev_conf['confirm_used'])
+
+        confirm_none = self.write_json('ex_conf_none.json', {
+            'claude': {'cand-a': 8.8, 'cand-b': 8.8, 'best': 8.9},
+            'codex': {'cand-a': 9.4, 'cand-b': 9.4, 'best': 9.3},
+            'gemini': {'cand-a': 9.2, 'cand-b': 9.2, 'best': 9.1},
+        })
+        ev_rej = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(weak_scores), '--confirm-scores', str(confirm_none),
+            '--members', 'claude,codex,gemini',
+            '--kind', 'explore', '--candidates', 'cand-a,cand-b',
+        ).stdout)
+        self.assertEqual(ev_rej['decision'], 'reject')
+        self.assertFalse(ev_rej['keep'])
+        self.assertIsNone(ev_rej['winner'])
+
+        unmapped_missing_ref = self.write_json('ex_unmapped_miss_ref.json', {
+            'claude': {'cand-a': 9.2, 'cand-b': 8.5, 'best': 8.5, 'ref': 8.8},
+            'codex': {'cand-a': 9.3, 'cand-b': 8.6, 'best': 8.6},
+        })
+        ev_umr = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(unmapped_missing_ref), '--members', 'claude,codex',
+            '--kind', 'explore', '--candidates', 'cand-a,cand-b',
+        ).stdout)
+        self.assertEqual(ev_umr['decision'], 'inconclusive')
+        self.assertFalse(ev_umr['keep'])
+
+        unmapped_ref_primary = self.write_json('ex_unmapped_ref_primary.json', {
+            'claude': {'cand-a': 9.1, 'cand-b': 8.9, 'best': 8.9, 'ref': 8.8},
+            'codex': {'cand-a': 9.2, 'cand-b': 9.0, 'best': 9.0, 'ref': 8.9},
+        })
+        unmapped_ref_confirm_miss = self.write_json('ex_unmapped_ref_confirm_miss.json', {
+            'claude': {'cand-a': 9.1, 'cand-b': 8.9, 'best': 8.9},
+            'codex': {'cand-a': 9.2, 'cand-b': 9.0, 'best': 9.0},
+        })
+        ev_ucm = json.loads(self.run_ballot(
+            'evaluate', '--scores', str(unmapped_ref_primary),
+            '--confirm-scores', str(unmapped_ref_confirm_miss),
+            '--members', 'claude,codex', '--kind', 'explore', '--candidates', 'cand-a,cand-b',
+        ).stdout)
+        self.assertEqual(ev_ucm['decision'], 'inconclusive')
+        self.assertFalse(ev_ucm['keep'])
+
+        exp_history = self.write_json('ex_history.json', {
+            'members': ['claude', 'codex'],
+            'references': ['ref'],
+            'baseline': {
+                'scores': {
+                    'claude': {'start': 5.8, 'ref': 8.9},
+                    'codex': {'start': 6.0, 'ref': 9.0},
+                },
+                'same_as': {},
+            },
+            'rounds': [
+                {
+                    'round': 6,
+                    'votes': [
+                        {
+                            'kind': 'explore',
+                            'candidates': ['cand-a', 'cand-b'],
+                            'scores': {
+                                'claude': {'cand-a': 9.2, 'cand-b': 9.3, 'best': 8.6, 'ref': 8.9},
+                                'codex': {'cand-a': 9.5, 'cand-b': 9.4, 'best': 8.9, 'ref': 9.0},
+                            },
+                            'same_as': {},
+                        },
+                    ],
+                    'targeted': ['explore: cand-a, cand-b'],
+                }
+            ],
+        })
+        table = self.run_ballot('format-table', '--input', str(exp_history)).stdout
+        self.assertIn('explore cand-a 9.2, cand-b 9.3 vs best 8.6, ref 8.9', table)
+
 
 if __name__ == '__main__':
     unittest.main()
