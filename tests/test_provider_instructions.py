@@ -73,7 +73,17 @@ def claude_live_command(home, prompt):
 
 
 def antigravity_live_command(home, prompt):
-    env = dict(os.environ, HOME=str(home))
+    keychains = Path.home() / "Library/Keychains"
+    if sys.platform == "darwin" and keychains.is_dir():
+        target = home / "Library/Keychains"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.symlink_to(keychains)
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith(("ANTIGRAVITY_", "AGY_")) and key != "GEMINI_HOME"
+    }
+    env["HOME"] = str(home)
     return [
         "agy", "--no-server", "--output-format", "text",
         "--settings", '{"agentMode":"","permissions":{"deny":["write_file(*)","command(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"]}}',
@@ -164,17 +174,22 @@ class ProviderInstructionsContractTests(InstallerFixture):
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "User customization\n")
 
-        # Cross-home retry with a legacy manifest entry still fails destination_changed.
+        # Cross-home retry with a legacy manifest entry (no settings records) hits destination_changed directly.
         module = lifecycle.InstallerLifecycleTests.manager(self)
-        harnesses_path.write_text(json.dumps(legacy), encoding="utf-8")
+        legacy_no_settings = json.loads(current)
+        legacy_no_settings["antigravity"]["instructions"] = {"default": ".gemini/config", "suffix": "GEMINI.md"}
+        legacy_no_settings["antigravity"].pop("settings", None)
+        current_no_settings = json.loads(current)
+        current_no_settings["antigravity"].pop("settings", None)
+        harnesses_path.write_text(json.dumps(legacy_no_settings), encoding="utf-8")
         state_dir = self.root / "shared-state"
         first_home, second_home = self.root / "home-a", self.root / "home-b"
         self.home = first_home
         env = {"XDG_STATE_HOME": str(state_dir), "PATH": self.clean_path}
         lifecycle.InstallerLifecycleTests.run_with_config(self, module, env, "install", "--target", "antigravity")
-        harnesses_path.write_text(current, encoding="utf-8")
+        harnesses_path.write_text(json.dumps(current_no_settings), encoding="utf-8")
         self.home = second_home
-        with self.assertRaisesRegex(ValueError, "destination changed"):
+        with self.assertRaisesRegex(ValueError, r"^antigravity destination changed;"):
             lifecycle.InstallerLifecycleTests.run_with_config(self, module, env, "install", "--target", "antigravity")
 
     def test_probe_passes_when_provider_reads_verified_path_and_fails_on_wrong_path(self):
@@ -207,10 +222,11 @@ class ProviderInstructionsContractTests(InstallerFixture):
 )
 class LiveProviderInstructionsTests(unittest.TestCase):
     def test_live_providers_load_deployed_global_instructions(self):
+        ran = 0
         for target, (cli, builder) in LIVE_PROBES.items():
-            if shutil.which(cli) is None:
-                continue
             with self.subTest(provider=target):
+                if shutil.which(cli) is None:
+                    self.skipTest(f"{target} CLI is not installed")
                 canary, result = probe_provider_instructions(SOURCE, target, builder, timeout=90)
                 combined = result.stdout + result.stderr
                 if "Authentication required" in combined or "authentication failed" in combined:
@@ -219,6 +235,8 @@ class LiveProviderInstructionsTests(unittest.TestCase):
                     self.skipTest(f"{target} CLI requires CLAUDE_CODE_OAUTH_TOKEN for isolated config dir")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(canary, result.stdout)
+                ran += 1
+        self.assertGreater(ran, 0, "No live provider instruction probe ran")
 
 
 if __name__ == "__main__":
