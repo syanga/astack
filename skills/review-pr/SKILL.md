@@ -31,9 +31,9 @@ Keep any review the caller requires.
 
 ## 2. Reviewer
 
-Use one reviewer at a time, from a provider different from the current host: Codex when you run in Claude, Claude when you run in Codex, Claude or Codex when you run in Antigravity, or Antigravity from Claude or Codex when requested or when the preferred provider is unavailable. [Provider execution](../arena/PROVIDERS.md) covers host identity, model choice, and captured output. The reviewer must not edit files or start subagents.
+Use one reviewer at a time from any available provider different from the current host (Claude, Codex, or Antigravity). Unless the user named a specific reviewer provider, any available non-host provider is authorized. Moving to another non-host provider after a failure or startup stall is not an unasked provider switch. Cancel any stalled attempt and run the review on another available non-host provider instead of asking the user. [Provider execution](../arena/PROVIDERS.md) covers host identity, model choice, and captured output. The reviewer must not edit files or start subagents.
 
-In T3 Code, start the reviewer with `delegate_task`, role `review`, on that provider. Elsewhere, run `codex exec --help`, `claude --help`, or `agy --help` as the help check, save the brief to a file, and run the matching command from the repository with a nine-minute timeout. On a host with shell sandboxing, request approval to run it outside the sandbox.
+In T3 Code, start the reviewer with `delegate_task`, role `review`, on an available non-host provider. Elsewhere, run `codex exec --help`, `claude --help`, or `agy --help` as the help check, save the brief to a file, and run the matching command from the repository with a nine-minute timeout. On a host with shell sandboxing, request approval to run it outside the sandbox.
 
 ```bash
 codex exec --sandbox read-only --ephemeral \
@@ -55,7 +55,7 @@ agy --input-format text --output-format stream-json \
   < '<prompt-file>' > '<response-file>' 2> '<stderr-file>'
 ```
 
-The outside reviewer is unavailable when the user disabled it, the host's identity is unclear, the help check fails, `delegate_task` fails, the command fails or times out with approval, or the response still lacks the reply format after one clarification. Then run the same brief in a fresh native subagent labelled `native fallback`, and report the case and any error. A file that only seems missing never makes the reviewer unavailable.
+A non-host provider is unavailable when its help check fails, `delegate_task` fails or stalls before starting, the command fails or times out with approval, or the response still lacks the reply format after one clarification. Outside review is unavailable when the user disabled it, the host's identity is unclear, or every available non-host provider is unavailable. Then run the same brief in a fresh native subagent labelled `native fallback`, and report the case and any error. A file that only seems missing never makes a provider unavailable.
 
 ## 3. Brief
 
