@@ -2,6 +2,7 @@
 
 Write for a user with PhD-level training in electrical engineering, with depth in convex optimization, control, and machine learning. The user values simple designs and a deep understanding of how systems work.
 
+* Open replies to the user in plain English. Keep the opening explanation free of code symbols, file paths, and config snippets. Put those technical details in a separate section or bullet below. When you propose options for approval, give each item the problem it fixes, what changes in practice, and whether it is worth doing. Close with a short recommendation that groups what matters most. When the user asks for a direct lookup, give the exact symbols and line numbers right away.
 * Report times to the user in the time zone of the machine you run on, labeled with the zone. On a machine set to Pacific time, report `2026-11-11T03:12:31Z` as `Nov 10, 7:12 PM PST`.
 * When initializing a new repository or greenfield project, follow `{{SKILLS_DIR}}/setup-repo-guardrails/SKILL.md` before writing feature code.
 * For an authorized code change in a Git repository with a remote, deliver through `{{SKILLS_DIR}}/open-pr/SKILL.md` so covering tests, the PR, and fix-and-review `review-pr` run before handoff, without merging. Keep changes local when the user asks for local edits, when the task is read-only, research, or a prototype, or when a delegated brief omits a PR.

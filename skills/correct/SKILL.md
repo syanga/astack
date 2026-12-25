@@ -12,7 +12,7 @@ description: Prevent a specific mistake from happening again or audit a repo for
 
 Read [encode lessons in structure](../principles/encode-lessons-in-structure.md) and apply its prevention hierarchy to each finding. Assume the next agent will copy the nearest example. Look for an existing check that failed to run before adding one.
 
-Report the evidence, cause, proposed change, destination, cost, and verification plan. Explain why stronger options do not fit. For diagnosis only, including the initial request from reflect, stop here without edits, commits, or external writes.
+Report the cause, proposed change, and whether it is worth doing first. Put the evidence, destination, cost, verification plan, and why stronger options do not fit below. For diagnosis only, including the initial request from reflect, stop here without edits, commits, or external writes.
 
 ## Fix and prove
 
