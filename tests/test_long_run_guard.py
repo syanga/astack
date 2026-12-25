@@ -392,6 +392,56 @@ class RunStateGuardTests(unittest.TestCase):
                 path.write_text(json.dumps(state))
                 self.assertIn('cannot read', self.run_state('status', success=False).stderr)
 
+    def test_only_an_explicit_no_merge_locks_the_run_and_unit_prs(self):
+        cache = self.root / 'custom cache'
+        self.env['ASTACK_CACHE_DIR'] = str(cache)
+        index = cache / 'no-merge-prs.json'
+        main = 'https://github.com/o/r/pull/5'
+        other = 'https://git.example.com/x/y/pull/6'
+        path = self.init('climb', 'hillclimb', '--pr', main, '--unit', 'api=pending',
+                         '--unit-pr', 'https://Git.Example.com/X/Y/pull/6/files/?q=1#diff')
+        self.assertIsNone(json.loads(path.read_text())['merge_authorized'])
+        self.assertIn('Merging is not set', self.stop())
+        self.assertFalse(index.exists())
+        self.run_state('update', '--no-merge-authorized')
+        self.assertIs(json.loads(path.read_text())['merge_authorized'], False)
+        locks = json.loads(index.read_text())
+        self.assertEqual(set(locks), {main, other})
+        for lock in locks.values():
+            self.assertEqual(lock['store'], str(path.resolve()))
+            self.assertEqual(lock['reason'], 'no-merge-authorized')
+            self.assertEqual(lock['updated_at'], json.loads(path.read_text())['updated_at'])
+        self.run_state('update', '--merge-authorized')
+        self.assertIs(json.loads(path.read_text())['merge_authorized'], True)
+        self.assertEqual(json.loads(index.read_text()), {})
+
+    def test_allow_merge_unlocks_one_pr_without_a_run_and_prunes_old_locks_on_write(self):
+        index = self.home / '.cache/astack/no-merge-prs.json'
+        base = 'https://github.com/o/r/pull/'
+        self.init('work', 'full-send', '--no-merge-authorized', '--pr', base + '1')
+        self.run_state('update', '--unit', 'api=merge-ready', '--unit-pr', base + '2/commits')
+        self.run_state('finish')
+        locks = json.loads(index.read_text())
+        self.assertEqual(set(locks), {base + '1', base + '2'})
+        locks[base + '3'] = dict(locks[base + '1'], updated_at='2000-01-01T00:00:00Z')
+        index.write_text(json.dumps(locks))
+        self.run_state('allow-merge', '--pr', 'https://GITHUB.com/O/R/pull/001/?q=1#discussion', session=None)
+        self.assertEqual(json.loads(index.read_text()), {base + '2': locks[base + '2']})
+        self.run_state('allow-merge', '--pr', base + '1', session=None)
+        self.run_state('allow-merge', '--pr', '2', session=None, success=False)
+        self.assertEqual(json.loads(index.read_text()), {base + '2': locks[base + '2']})
+
+    def test_a_corrupt_index_cannot_be_overwritten_or_drop_a_live_run_at_finish(self):
+        index = self.home / '.cache/astack/no-merge-prs.json'
+        url = 'https://github.com/o/r/pull/5'
+        self.init('work', 'full-send', '--no-merge-authorized', '--pr', url)
+        index.write_text('{')
+        for args in (('finish',), ('allow-merge', '--pr', url)):
+            with self.subTest(args):
+                self.assertIn('no-merge-prs.json', self.run_state(*args, success=False).stderr)
+                self.assertEqual(index.read_text(), '{')
+                self.assertIn('Merging is not authorized', self.stop())
+
     def test_a_spent_budget_asks_for_the_result(self):
         self.init('climb', 'hillclimb', '--budget', '2')
         initial = self.stop()

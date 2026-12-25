@@ -3,11 +3,10 @@
 `hook.py` is a `Stop` hook for Claude Code, Codex, and Antigravity. It blocks
 the end of a turn while a `full-send`, `orchestrate`, `hillclimb`, or
 `hillclimb-council` run recorded with `run_state.py` (or a legacy `full-send` store
-with `units.tsv`) is active and nothing will wake the session, or a running unit
-is overdue. Runs that do not write
-`run-state.json` or a `units.tsv` store are not blocked. The block names the run's
-state file, its predicate and progress, and its unfinished units. Then the model
-either continues the run or records why it waits. The harness marks the next stop,
+with `units.tsv`) is active and nothing will wake the session. It also blocks
+when a running unit in an active run is overdue. Without either store, the hook
+lets the turn end. After a block, the model continues the run or records why
+it waits. The agent marks the next stop
 with `stop_hook_active` in Claude Code and Codex and `continuationActive` in
 Antigravity. The hook lets that stop end the turn.
 
@@ -20,8 +19,8 @@ python3 run_state.py init --store <store> --mode hillclimb --predicate "p95 < 20
 python3 run_state.py update --next-iteration
 python3 run_state.py update --unit attempt-7=running --worker thread-7 --stuck-after 30m
 python3 run_state.py update --status waiting_gate
-python3 run_state.py finish
 python3 run_state.py status
+python3 run_state.py finish
 python3 run_state.py clear
 ```
 
@@ -38,6 +37,20 @@ in that command. Use seconds, minutes, or hours from now (`90s`, `30m`, `1h`),
 or a UTC timestamp such as `2026-12-24T12:00:00Z`. Entering `running` sets
 `started_at`. Passing a worker or deadline while running resets the start time.
 Leaving `running` clears `stuck_after`.
+
+## Merge authorization
+
+`init` leaves `merge_authorized` unset (`null`) unless you pass
+`--merge-authorized` or `--no-merge-authorized`. The latter sets it to `false`.
+The [merge gate](../merge-gate/README.md) then blocks merges in the registered
+session until the run is done, including while paused.
+
+Use full GitHub PR URLs for `--pr` and `--unit-pr`. When merging is forbidden,
+`init`, `update`, and `finish` lock those URLs across sessions. The locks
+survive `finish` and `clear`. Only after the user explicitly authorizes merging,
+run `python3 run_state.py update --merge-authorized` for the run and its
+recorded PRs. After handoff, `python3 run_state.py allow-merge --pr <url>`
+unlocks one PR without a registration. It leaves the run's policy unchanged.
 
 ## When the hook blocks
 

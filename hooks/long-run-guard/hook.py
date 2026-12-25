@@ -195,15 +195,6 @@ def mentions_any(path: Path, markers: tuple[bytes, ...]) -> bool:
             return False
 
 
-def pointed_path(session_id) -> Path | None:
-    if not isinstance(session_id, str) or not session_id:
-        return None
-    try:
-        return Path(json.loads(run_state.pointer_path(session_id).read_text(encoding='utf-8'))['state'])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
 def latest_mentioned_path(history: list[Entry]) -> Path | None:
     paths = [Path(found) for entry in history for found in entry.run_states]
     return paths[-1] if paths else None
@@ -237,7 +228,8 @@ def run_block_message(path: Path, state: dict, unfinished: list[dict]) -> str:
         'waiting_gate`. If the user asked to pause, run `{update} --status paused`. When the predicate holds, run '
         '`python3 {script} finish --state {quoted_path}`.'
     ).format(mode=state['mode'], path=path, predicate=state['predicate'] or 'none recorded', progress=progress,
-             pr=state['pr'] or 'none recorded', merge='authorized' if state['merge_authorized'] else 'not authorized',
+             pr=state['pr'] or 'none recorded',
+             merge={True: 'authorized', False: 'not authorized', None: 'not set'}[state['merge_authorized']],
              units=listed or 'none recorded', action=action, update=update_command(path), script=quoted_script,
              quoted_path=quoted_path)
 
@@ -266,7 +258,7 @@ def block_reason(event: dict) -> str | None:
     if event.get('stop_hook_active'):
         return None
     has_wakeup = bool(event.get('background_tasks') or event.get('session_crons'))
-    registered = pointed_path(event.get('session_id'))
+    registered = run_state.pointed_path(event.get('session_id'))
     if registered is not None:
         try:
             return run_block_reason(registered, run_state.read_state(registered), has_wakeup)

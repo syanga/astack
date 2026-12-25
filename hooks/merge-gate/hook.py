@@ -13,6 +13,8 @@ from typing import Literal, NamedTuple, Union
 
 
 SHIP_PR = Path(os.path.abspath(__file__)).parents[2] / 'skills' / 'ship-pr'
+LONG_RUN_GUARD = Path(os.path.abspath(__file__)).parents[1] / 'long-run-guard'
+sys.path.insert(0, str(LONG_RUN_GUARD))
 MENTION = re.compile(r'(?<![\w.-])pr\b(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+merge\b|pulls/[^\s/]*/merge\b|'
                      r'mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest')
 SHELL_INERT = re.compile(r'[A-Za-z0-9 \t._:/=@+,%-]+')
@@ -483,17 +485,34 @@ def problems(checks: list, reviews: list) -> list:
     return found
 
 
-def refusal(request: MergeRequest, cwd: str) -> str | None:
+def refusal(request: MergeRequest, cwd: str, session_id: object) -> str | None:
     label = request.selector or 'the current branch'
     deadline = time.monotonic() + GH_TIMEOUT_SECONDS
     try:
+        import run_state
+
+        script = shlex.quote(str(LONG_RUN_GUARD / 'run_state.py'))
+        path = run_state.no_merge_run(session_id)
+        if path is not None:
+            return (
+                'Merging is not authorized for this session by {}. Only after explicit user merge authorization, '
+                'run `python3 {} update --state {} --merge-authorized`.'
+            ).format(path, script, shlex.quote(str(path)))
         pr = json.loads(gh(['pr', 'view', *([request.selector] if request.selector else []),
                             *(['--repo', request.repo] if request.repo else []),
                             '--json', 'url,headRefOid,statusCheckRollup,files,changedFiles,body'], cwd, deadline))
+        url = run_state.canonical_pr_url(pr.get('url'))
+        if url is None:
+            raise ValueError('gh returned no usable PR URL')
+        lock = run_state.read_no_merge_prs().get(url)
+        if lock is not None:
+            return (
+                'Merging {} is not authorized. The run at {} locked it at {}. Only after explicit user merge '
+                'authorization, run `python3 {} allow-merge --pr {}`.'
+            ).format(url, lock['store'], lock['updated_at'], script, url)
         head = pr['headRefOid']
         if not isinstance(head, str) or not head:
             raise ValueError('gh returned no head commit')
-        url = pr.get('url') or label
         if request.head != head:
             return UNPINNED.format(head=head, url=url)
         paths, changed_files, body = changed_paths(pr.get('files')), pr.get('changedFiles'), pr.get('body')
@@ -539,7 +558,7 @@ def decide(event: dict) -> str | None:
         return NOT_ALONE
     if request == 'skip':
         return None
-    return refusal(request, event.get('cwd') or os.getcwd())
+    return refusal(request, event.get('cwd') or os.getcwd(), event.get('session_id'))
 
 
 def from_antigravity(event: dict) -> dict:
@@ -547,7 +566,8 @@ def from_antigravity(event: dict) -> dict:
     if call['name'] != 'run_command':
         return {'tool_name': call['name']}
     cwd = os.path.join(event.get('cwd') or '', call['args'].get('Cwd') or '')
-    return {'tool_name': 'Bash', 'tool_input': {'command': call['args']['CommandLine']}, 'cwd': cwd}
+    return {'tool_name': 'Bash', 'tool_input': {'command': call['args']['CommandLine']}, 'cwd': cwd,
+            'session_id': event.get('conversationId')}
 
 
 def main():
