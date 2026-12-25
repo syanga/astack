@@ -548,12 +548,27 @@
     },
     "note": "Drops disable-model-invocation so the skill stays reachable by natural-language requests and alongside other skills, and replaces the slash-only description clause with a model-facing trigger."
   },
-  "catch-up": {
+  "revisit-thread": {
     "repository": "https://github.com/t3dotgg/tstack.git",
     "path": "skills/catch-up",
     "commit": "2b470e969b7a34a56a1c602d30539fcecba0efa5",
-    "license": "MIT, kept in skills/catch-up/LICENSE",
-    "note": "Kept model-invoked with upstream's pre-authorization, at the user's choice. Replaces leaving-pr-comments with astack's posting.md attribution and unslop, because astack does not install leaving-pr-comments. Delegates Drop cleanup and settlement to worktree-cleanup so worktree retirement, program stores, previews, and holds follow one path. Keeps catch-up checks local instead of posting reviews or test results, so a quick triage does not publish unrequested GitHub records."
+    "license": "MIT, kept in skills/revisit-thread/LICENSE",
+    "files": {
+      "skills/catch-up/SKILL.md": "skills/revisit-thread/SKILL.md",
+      "skills/catch-up/LICENSE": "skills/revisit-thread/LICENSE"
+    },
+    "note": "Renamed from catch-up to revisit-thread so casual 'catch me up' requests route to read-only ketchup instead of triggering branch rebases, PR closes, or thread settlement. Keeps upstream's pre-authorization under an explicit stale-work trigger, at the user's choice. Replaces leaving-pr-comments with astack's posting.md attribution and unslop, delegates Drop cleanup and settlement to worktree-cleanup, and keeps checks local."
+  },
+  "ketchup": {
+    "repository": "https://github.com/cursor/plugins.git",
+    "path": "pstack/skills/ketchup",
+    "commit": "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb",
+    "license": "MIT, kept in skills/ketchup/LICENSE",
+    "files": {
+      "pstack/skills/ketchup/SKILL.md": "skills/ketchup/SKILL.md",
+      "pstack/LICENSE": "skills/ketchup/LICENSE"
+    },
+    "note": "Drops disable-model-invocation so 'catch me up' and 'what did I miss' trigger naturally while routing stale-thread audits to revisit-thread. Replaces upstream's /bro link with unslop plus plain human voice, replaces Cursor's /visualize with T3 Code's html_preview/html_render, t3-preview, and inline Mermaid diagrams, and aligns open action items with decision-requests."
   },
   "no-prose": {
     "repository": "https://github.com/cursor/plugins.git",
@@ -626,7 +641,7 @@
     "path": "skills/modernize",
     "commit": "b4260d887cf22bd26617cdf86847138577d46414",
     "license": "MIT, kept in skills/modernize/LICENSE",
-    "note": "astack does not install leaving-pr-comments. The Gitleaks hook step matches catch-up's force-push."
+    "note": "astack does not install leaving-pr-comments. The Gitleaks hook step matches revisit-thread's force-push."
   },
   "takeover": {
     "repository": "https://github.com/t3dotgg/tstack.git",
