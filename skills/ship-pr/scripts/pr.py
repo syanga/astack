@@ -22,6 +22,7 @@ or a precondition failed, such as a commit outside the PR or missing push access
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 import re
@@ -527,14 +528,56 @@ def git(repo_dir, *args, stdin=None):
     return result.stdout
 
 
+def parse_raw_entries(raw):
+    entries = []
+    parts = raw.split(b"\0")
+    idx = 0
+    while idx < len(parts):
+        meta = parts[idx]
+        idx += 1
+        if not meta:
+            continue
+        if idx >= len(parts):
+            fail("unexpected git diff-tree --raw output")
+        path = parts[idx]
+        idx += 1
+        fields = meta.lstrip(b":").split()
+        if len(fields) != 5:
+            fail("unexpected git diff-tree --raw metadata")
+        old_mode, new_mode, old_blob, new_blob, status = fields
+        entries.append((status, old_mode, new_mode, old_blob, new_blob, path))
+    return entries
+
+
+def binary_paths(numstat):
+    found = set()
+    for entry in numstat.split(b"\0"):
+        if entry.startswith(b"-\t-\t"):
+            found.add(entry[4:])
+    return found
+
+
 def describe_patch(repo_dir, base, head):
     base_sha, head_sha = (git(repo_dir, "rev-parse", "--verify", ref + "^{commit}").decode().strip() for ref in (base, head))
     merge_base = git(repo_dir, "merge-base", base_sha, head_sha).decode().strip()
+    raw = git(repo_dir, "diff-tree", "-r", "--raw", "--no-renames", "-z", "--ignore-submodules=none", merge_base, head_sha)
+    entries = parse_raw_entries(raw)
+    if not entries:
+        return {"patch_id": None, "merge_base": merge_base, "head": head_sha}
+    numstat = git(repo_dir, "diff-tree", "-r", "--numstat", "--no-renames", "-z", "--ignore-submodules=none", merge_base, head_sha)
+    binaries = binary_paths(numstat)
     diff = git(repo_dir, "diff-tree", "-p", "--no-ext-diff", "--binary", "--ignore-submodules=none", merge_base, head_sha)
     if b"\0" in diff:
         fail("git patch-id ignores text after a NUL byte, so it cannot compare the diff from {} to {}".format(merge_base, head_sha))
-    patch_id = git(repo_dir, "patch-id", "--verbatim", stdin=diff).decode().split()[0] if diff else None
-    return {"patch_id": patch_id, "merge_base": merge_base, "head": head_sha}
+    id_out = git(repo_dir, "patch-id", "--verbatim", stdin=diff).decode().split() if diff else []
+    raw_patch_id = id_out[0] if id_out else ""
+    digest = hashlib.sha256()
+    digest.update(b"patch-id:" + raw_patch_id.encode() + b"\0")
+    for status, old_mode, new_mode, old_blob, new_blob, path in entries:
+        digest.update(b"entry:" + status + b":" + old_mode + b":" + new_mode + b":" + path + b"\0")
+        if path in binaries:
+            digest.update(b"binary:" + old_blob + b":" + new_blob + b":" + path + b"\0")
+    return {"patch_id": digest.hexdigest(), "merge_base": merge_base, "head": head_sha}
 
 
 def command_same_patch(args):

@@ -1,6 +1,6 @@
 # Follow the PR
 
-Use `python3 "<ship-pr directory>/scripts/pr.py" status --pr <n>` for a GitHub snapshot and `history --pr <n>` for earlier reviews and thread replies. Add `--repo owner/name` when needed. `reply` and `resolve` take no `--pr` or `--repo`, because thread IDs are global. A status-only request ends with a report. When asked only to handle review threads, triage them, fix or reply, push, and stop without rebasing, waiting on CI, or merging. Read the current head, checks, approvals, unresolved threads, and review evidence before changing anything. `status` omits the PR description, so read it with `gh pr view <n> --json body`. The helper reports state, not a verdict about correctness or merge readiness.
+Use `python3 "<ship-pr directory>/scripts/pr.py" status --pr <n>` for a GitHub snapshot and `history --pr <n>` for earlier reviews and thread replies. Add `--repo owner/name` when needed. `reply` and `resolve` take no `--pr` or `--repo`, because thread IDs are global. A status-only request ends with a report. When asked only to handle review threads, skip rebasing, CI waiting, and merging: push any fixes, reply with the commit and evidence, resolve addressed threads, and stop. Read the current head, checks, approvals, unresolved threads, and review evidence before changing anything. `status` omits the PR description, so read it with `gh pr view <n> --json body`. The helper reports state, not a verdict about correctness or merge readiness.
 
 When `pr.py`, `gh pr`, or `watch_pull_request` fails on a GitHub rate limit, check `gh api rate_limit --jq .resources.graphql`. While GraphQL is low, read the PR with REST: `gh api repos/<owner>/<repo>/pulls/<n>`, and `gh api --paginate` for `.../pulls/<n>/reviews`, `.../pulls/<n>/comments`, `.../issues/<n>/comments`, `.../commits/<sha>/check-runs`, and the combined `.../commits/<sha>/status` (which keeps only the newest status per context).
 
@@ -35,7 +35,7 @@ For conflicts, read the intent on both sides and preserve it through the resolut
 
 Apply [open-pr's diff cleanup and pre-push protection](../open-pr/SKILL.md) to fixes. Update any PR description made inaccurate by the changes, but keep any pass-limit alert from [posting.md](posting.md). Prefer new commits for review fixes; use a rebase when the base or conflicts require it. Before pushing, fetch the remote head and compare it with the snapshot. If another actor advanced the branch, inspect their work before proceeding. Use an explicit lease for a necessary rewritten push.
 
-Take a fresh snapshot after each push. Then wait with one watcher per PR, never a polling or `sleep` loop of your own:
+Take a fresh snapshot after each push. In a threads-only pass, skip the watcher and stop after replying and resolving addressed threads. Otherwise wait with one watcher per PR, never a polling or `sleep` loop of your own:
 
 - In T3 Code, handle the current checks and comments first, then call `watch_pull_request` and end the turn. Call `unwatch_pull_request` before handing off, blocking on the user, or asking a question.
 - Elsewhere, run `pr.py wait --pr <n> --max-minutes 0.5` to wait in short intervals while checks or mergeability settle. It returns when they settle, the head changes, the PR closes, checks fail or stall, or the interval expires.

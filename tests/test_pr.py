@@ -574,7 +574,7 @@ class SamePatchTests(RepositoryTestCase):
         new_head = self.git("rev-parse", "HEAD")
         exit_code, report, _ = self.same_patch("main", self.old_head, "main", "rebased")
         self.assertEqual(exit_code, 0)
-        self.assertRegex(report["old_patch_id"], r"^[0-9a-f]{40}$")
+        self.assertRegex(report["old_patch_id"], r"^[0-9a-f]{64}$")
         self.assertEqual(report, {"same": True, "old_patch_id": report["old_patch_id"], "new_patch_id": report["old_patch_id"],
                                   "old_merge_base": self.old_base, "new_merge_base": new_base,
                                   "old_head": self.old_head, "new_head": new_head})
@@ -612,6 +612,35 @@ class SamePatchTests(RepositoryTestCase):
         self.assertEqual((exit_code, report["same"], report["old_patch_id"], report["new_patch_id"]), (0, True, None, None))
         exit_code, report, _ = self.same_patch("main", "main", "main", "feature")
         self.assertEqual((exit_code, report["same"], report["old_patch_id"]), (0, False, None))
+
+    def test_a_binary_rename_or_mode_change_is_a_different_patch_while_clean_binary_rebase_matches(self):
+        png_a = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR-a"
+        png_b = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR-b"
+        self.git("checkout", "-q", "-b", "bin-feature", "feature")
+        (self.root / "logo.png").write_bytes(png_a)
+        (self.root / "banner.png").write_bytes(png_b)
+        self.git("add", "logo.png", "banner.png")
+        self.git("commit", "-q", "-m", "add assets")
+        bin_old = self.git("rev-parse", "HEAD")
+
+        self.move_main({1: "    return 10"})
+        self.git("checkout", "-q", "-b", "bin-rebased", "bin-feature")
+        self.git("rebase", "-q", "main")
+        exit_code, same_report, _ = self.same_patch("main", bin_old, "main", "bin-rebased")
+        self.assertEqual((exit_code, same_report["same"]), (0, True))
+
+        self.git("checkout", "-q", "-b", "bin-renamed", "bin-rebased")
+        self.git("mv", "banner.png", "company.png")
+        self.git("commit", "-q", "-m", "rename binary")
+        exit_code, renamed_report, _ = self.same_patch("main", bin_old, "main", "bin-renamed")
+        self.assertEqual((exit_code, renamed_report["same"]), (0, False))
+
+        self.git("checkout", "-q", "-b", "mode-only", "main")
+        (self.root / "app.py").chmod(0o755)
+        self.git("add", "app.py")
+        self.git("commit", "-q", "-m", "chmod")
+        exit_code, mode_report, _ = self.same_patch("main", "main", "main", "mode-only")
+        self.assertEqual((exit_code, mode_report["same"]), (0, False))
 
     def test_a_bad_ref_unrelated_history_or_nul_text_reports_no_comparison(self):
         (self.root / ".git/info/attributes").write_text("*.strings diff\n")
