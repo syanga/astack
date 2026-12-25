@@ -34,7 +34,7 @@ Open the description with the problem in plain words, from the user's original r
 
 Upload screenshots or recordings as GitHub attachments with `gh pr edit --attach` or GitHub's editor. Keep logs and bulky evidence in linked artifacts.
 
-End the description with the model and harness that made the change, such as `Created with <model> in <harness>.`, including subagent models that wrote part of it. Use the human-readable model name the harness, runtime info, or model catalog reports, and treat it as public even when it is newer than your training cutoff. Use the harness name alone only when the harness exposes no model identity. When updating, keep any pass-limit alert or verdict line from [posting.md](../ship-pr/posting.md).
+End the description with the model and harness that made the change, such as `Created with <model> in <harness>.`, including subagent models that wrote part of it. Use the human-readable model name the harness, runtime info, or model catalog reports, and treat it as public even when it is newer than your training cutoff. Use the harness name alone only when the harness exposes no model identity. When updating, keep any unconverged alert or verdict line from [posting.md](../ship-pr/posting.md).
 
 Before posting, reread the body and cut each clause a reviewer could learn from the diff. Check the title, body, and attachments for secrets and private details.
 
@@ -50,4 +50,4 @@ In T3 Code, use `pull_request_create` or `pull_request_update` with an inline bo
 
 Finish the requested phase or stack first. Then run [review-pr](../review-pr/SKILL.md) on each PR you opened or pushed to, unless the user declines review. Use fix-and-review mode unless the user asks for report-only review. When the PR description has a verdict line for a commit the branch still contains, pass that commit to review-pr as the fixed point.
 
-Return the URL, a brief verification summary, the review outcome, and any unresolved findings or limitations. When review-pr stopped at its pass limit, or the PR has a pass-limit alert, report that first, advise against merging, and repeat the direction assessment.
+Return the URL, a brief verification summary, the review outcome, and any unresolved findings or limitations. When review-pr ended in an unconverged stop, or the PR has an unconverged alert, report that first, advise against merging, and repeat the direction assessment.

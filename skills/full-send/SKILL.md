@@ -46,7 +46,7 @@ An **assumed decision** is a delegated reversible pick (architect candidate, sco
 
 ## 4. Gates
 
-Gates are unsettled deploy, live-system, destructive, or secrets actions, missing access, an unverifiable implement step 5 check (unless waived in step 1), an unrequested relaxation of a check, budget, allowlist, or threshold outside orchestrate, a human change request, a missing approval not cleared by [admin merge](#5-merge), a [review-pr](../review-pr/SKILL.md) pass-limit stop, or a silent review bot.
+Gates are unsettled deploy, live-system, destructive, or secrets actions, missing access, an unverifiable implement step 5 check (unless waived in step 1), an unrequested relaxation of a check, budget, allowlist, or threshold outside orchestrate, a human change request, a missing approval not cleared by [admin merge](#5-merge), a [review-pr](../review-pr/SKILL.md) unconverged stop, or a silent review bot.
 
 On orchestrate, park gates via [orchestrate's escalation](../orchestrate/SKILL.md#escalation). Otherwise track each [decision request](../decision-requests/SKILL.md) in `<store>/open-decisions.md` with artifacts in the store. Continue unblocked work. When blocked, run `run_state.py update --store "<store>" --status waiting_gate`, ask via the question tool if available (or end the turn with the request), and send a push notification.
 
@@ -56,7 +56,7 @@ Before ending a turn, verify a running worker, watcher, timer, or promised messa
 
 Before merging, or reporting merge-ready in no-merge mode:
 
-1. Get a converged [review-pr](../review-pr/SKILL.md) fix-and-review run on the final head (or user merge confirmation after a pass-limit stop), treating consequential PRs as hardening requests. Run [Finish or merge's](../ship-pr/pr-work.md#finish-or-merge) review check, including in no-merge mode.
+1. Get a converged [review-pr](../review-pr/SKILL.md) fix-and-review run on the final head (or user merge confirmation after an unconverged stop). Run [Finish or merge's](../ship-pr/pr-work.md#finish-or-merge) review check, including in no-merge mode.
 2. Wait for a final-head review from each non-advisory review bot seen on this PR or recent merged PRs (never CodeRabbit). In T3 Code, watch with `watch_pull_request` and check [`pr.py status`](../ship-pr/pr-work.md) now and on each wake. Once checks pass and a bot is silent, request a re-review once (if supported) and open or update a silent-bot gate naming that head while keeping the watch on, resolving it if the bot reviews. Elsewhere, run a 30-minute background timer (the `run-job` skill in Claude Code, `codex-background-jobs` in Codex), request a re-review and start a second timer if the first fires, and open the gate if the second fires.
 3. File actionable follow-ups (including `followups.md`) as GitHub issues linked from the PR, and list other notes under `Deferred follow-ups`.
 
