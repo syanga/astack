@@ -630,7 +630,7 @@ class SamePatchTests(RepositoryTestCase):
         self.assertEqual((exit_code, same_report["same"]), (0, True))
 
         self.git("checkout", "-q", "-b", "bin-renamed", "bin-rebased")
-        self.git("mv", "banner.png", "company.png")
+        self.git("mv", "logo.png", "company.png")
         self.git("commit", "-q", "-m", "rename binary")
         exit_code, renamed_report, _ = self.same_patch("main", bin_old, "main", "bin-renamed")
         self.assertEqual((exit_code, renamed_report["same"]), (0, False))
