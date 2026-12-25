@@ -252,6 +252,40 @@ class HillclimbPlotTests(unittest.TestCase):
         self.assertIn('"scores":{"claude":9.2,"codex":8.5}', html)
         self.assertNotIn('"codex":9.3', html)
 
+    def test_explore_without_winner_uses_primary_candidate_for_confirm_vote(self):
+        history = {
+            'members': ['claude', 'codex'],
+            'baseline': {'scores': {'claude': {'start': 7.0}, 'codex': {'start': 7.0}}},
+            'rounds': [
+                {
+                    'round': 1,
+                    'status': 'reverted',
+                    'votes': [
+                        {
+                            'kind': 'explore',
+                            'candidates': ['cand-a', 'cand-b'],
+                            'scores': {
+                                'claude': {'cand-a': 7.4, 'cand-b': 6.0, 'best': 7.0},
+                                'codex': {'cand-a': 7.2, 'cand-b': 6.1, 'best': 7.0},
+                            },
+                        },
+                        {
+                            'kind': 'explore',
+                            'candidates': ['cand-a', 'cand-b'],
+                            'scores': {
+                                'claude': {'cand-a': 5.0, 'cand-b': 7.3, 'best': 7.0},
+                                'codex': {'cand-a': 5.1, 'cand-b': 7.2, 'best': 7.0},
+                            },
+                        },
+                    ],
+                },
+            ],
+        }
+        html = self.run_plot(history).stdout
+        self.assertIn('"scores":{"claude":7.4,"codex":7.2}', html)
+        self.assertIn('"confirm":{"claude":5.0,"codex":5.1}', html)
+        self.assertNotIn('"claude":7.3', html)
+
     def test_rejects_invalid_inputs(self):
         self.run_plot({'mode': 'scalar', 'rounds': []}, expect_ok=False)
         self.run_plot({'mode': 'council', 'members': [], 'rounds': [{'scores': {}}]}, expect_ok=False)

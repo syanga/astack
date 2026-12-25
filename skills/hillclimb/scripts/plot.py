@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 PROVIDER_SVGS: Dict[str, str] = {
@@ -269,9 +269,20 @@ def _extract_vote_scores(
     label: str,
     winner: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
+    scores, _ = _extract_vote_scores_with_target(vote, members, references, label, winner=winner)
+    return scores
+
+
+def _extract_vote_scores_with_target(
+    vote: Dict[str, Any],
+    members: List[Dict[str, str]],
+    references: List[str],
+    label: str,
+    winner: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     raw_scores = vote.get('scores')
     if not isinstance(raw_scores, dict):
-        return None
+        return None, None
     same_as = vote.get('same_as') if isinstance(vote.get('same_as'), dict) else {}
     kind = vote.get('kind')
     chosen_winner = winner or vote.get('winner')
@@ -297,7 +308,7 @@ def _extract_vote_scores(
             val = _normalize_score_entry(m_scores[resolved_key], '{}.{}.{}'.format(label, mid, target_key))
             if val is not None:
                 out[mid] = val
-    return out if out else None
+    return (out if out else None), explore_target
 
 
 def _normalize_ballot_history_rounds(raw: Dict[str, Any], members: List[Dict[str, str]]) -> List[Dict[str, Any]]:
@@ -340,18 +351,21 @@ def _normalize_ballot_history_rounds(raw: Dict[str, Any], members: List[Dict[str
             trim_votes = [v for v in votes if isinstance(v, dict) and v.get('kind') == 'trim']
             if trim_votes:
                 trim_idx = votes.index(trim_votes[-1])
-                primary_scores = _extract_vote_scores(trim_votes[-1], members, references, 'round{}.trim'.format(rnum), winner=winner)
+                primary_scores, chosen = _extract_vote_scores_with_target(trim_votes[-1], members, references, 'round{}.trim'.format(rnum), winner=winner)
+                round_winner = winner or chosen
                 after_trim = [v for v in votes[trim_idx + 1:] if isinstance(v, dict)]
                 if after_trim:
-                    confirm_scores = _extract_vote_scores(after_trim[0], members, references, 'round{}.confirm'.format(rnum), winner=winner)
+                    confirm_scores = _extract_vote_scores(after_trim[0], members, references, 'round{}.confirm'.format(rnum), winner=round_winner)
             else:
                 dict_votes = [v for v in votes if isinstance(v, dict)]
+                round_winner = winner
                 if dict_votes:
-                    primary_scores = _extract_vote_scores(dict_votes[0], members, references, 'round{}.primary'.format(rnum), winner=winner)
+                    primary_scores, chosen = _extract_vote_scores_with_target(dict_votes[0], members, references, 'round{}.primary'.format(rnum), winner=round_winner)
+                    round_winner = round_winner or chosen
                 if len(dict_votes) >= 2:
-                    confirm_scores = _extract_vote_scores(dict_votes[1], members, references, 'round{}.confirm'.format(rnum), winner=winner)
+                    confirm_scores = _extract_vote_scores(dict_votes[1], members, references, 'round{}.confirm'.format(rnum), winner=round_winner)
                 if len(dict_votes) >= 3:
-                    repeat_scores = _extract_vote_scores(dict_votes[2], members, references, 'round{}.repeat'.format(rnum), winner=winner)
+                    repeat_scores = _extract_vote_scores(dict_votes[2], members, references, 'round{}.repeat'.format(rnum), winner=round_winner)
 
         if primary_scores is None and isinstance(rnd.get('scores'), dict):
             primary_scores = _normalize_score_map(rnd['scores'], members, 'round{}.scores'.format(rnum))
@@ -979,17 +993,17 @@ def render_html(data: Dict[str, Any]) -> str:
     const nums = rounds.map(r => r.value).filter(v => v != null).map(Number);
     if (DATA.target != null) nums.push(Number(DATA.target));
     if (!nums.length) return 1;
-    let dec = Math.max(...nums.map(decimalsOf));
+    if (nums.every(n => Math.abs(n - Math.round(n)) < 1e-9)) return 0;
+    const maxInputDec = Math.max(...nums.map(decimalsOf));
     const sorted = [...nums].sort((a, b) => a - b);
     let minGap = Infinity;
     for (let i = 1; i < sorted.length; i++) {{
       const g = sorted[i] - sorted[i - 1];
       if (g > 1e-12 && g < minGap) minGap = g;
     }}
-    if (Number.isFinite(minGap) && minGap < 1) {{
-      dec = Math.max(dec, Math.ceil(-Math.log10(minGap) - 1e-9));
-    }}
-    return Math.max(0, Math.min(6, dec));
+    if (!Number.isFinite(minGap)) return Math.min(2, maxInputDec);
+    const gapDec = Math.max(1, Math.floor(-Math.log10(minGap)) + 2);
+    return Math.max(0, Math.min(6, Math.min(maxInputDec, gapDec)));
   }})();
 
   function fmtVal(n, withUnit = false) {{
@@ -1357,7 +1371,7 @@ def render_html(data: Dict[str, Any]) -> str:
 
     ticks.forEach(t => {{
       const y = yAt(t);
-      const isTargetTick = DATA.target != null && Math.abs(t - Number(DATA.target)) < Math.max(1e-4, (maxY - minY) * 1e-4);
+      const isTargetTick = DATA.target != null && Math.abs(t - Number(DATA.target)) < (maxY - minY) * 1e-4;
       if (!isTargetTick) {{
         out += `<line x1="${{padL}}" y1="${{y.toFixed(1)}}" x2="${{(width - padR).toFixed(1)}}" y2="${{y.toFixed(1)}}" stroke="var(--line)" stroke-width="1"/>`;
       }}
