@@ -647,16 +647,19 @@ def _to_raw_judge_score(value: Any, label: str) -> Decimal:
     return dec
 
 
-def _to_effective_score(value: Any, label: str) -> Decimal:
+def _to_effective_score(value: Any, label: str) -> tuple[Decimal, frozenset[str] | None]:
     if isinstance(value, dict):
         if not value:
             raise BallotError('empty multi-axis score for {}'.format(label))
-        axis_scores = [
-            _to_raw_judge_score(axis_val, '{}.{}'.format(label, axis_name))
-            for axis_name, axis_val in value.items()
-        ]
-        return min(axis_scores)
-    return _to_raw_judge_score(value, label)
+        axes: list[str] = []
+        axis_scores: list[Decimal] = []
+        for axis_name, axis_val in value.items():
+            if not isinstance(axis_name, str) or not axis_name.strip():
+                raise BallotError('invalid axis name for {}: {!r}'.format(label, axis_name))
+            axes.append(axis_name)
+            axis_scores.append(_to_raw_judge_score(axis_val, '{}.{}'.format(label, axis_name)))
+        return min(axis_scores), frozenset(axes)
+    return _to_raw_judge_score(value, label), None
 
 
 def _normalize_scores(
@@ -682,11 +685,19 @@ def _normalize_scores(
             missing.append(member)
             continue
         mapped: dict[str, Decimal] = {}
+        expected_axes: frozenset[str] | None = None
+        axes_seen = False
         for k, v in entry.items():
             if v is None:
                 continue
             v_name = labels_lookup.get(k, k)
-            mapped[v_name] = _to_effective_score(v, '{}.{}'.format(member, k))
+            score_val, axis_keys = _to_effective_score(v, '{}.{}'.format(member, k))
+            if not axes_seen:
+                expected_axes = axis_keys
+                axes_seen = True
+            elif axis_keys != expected_axes:
+                raise BallotError('member {!r} must use identical axes across all versions in a vote'.format(member))
+            mapped[v_name] = score_val
         for dup_name, canonical in same_as.items():
             if dup_name not in mapped and canonical in mapped:
                 mapped[dup_name] = mapped[canonical]
@@ -712,60 +723,89 @@ def _favors(scores: dict[str, dict[str, Decimal] | None]) -> bool:
     return bool(deltas) and all(d >= Decimal('0') for d in deltas) and any(d > Decimal('0') for d in deltas)
 
 
-def _extract_major_version_flaws(
+def _extract_target_check_quotes_flaws(
     raw_flaws: Any,
-    target_version: str,
-    label_map: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    if isinstance(raw_flaws, list):
-        collected: list[dict[str, Any]] = []
-        for flaw in raw_flaws:
+    members: list[str],
+    primary: dict[str, dict[str, Decimal] | None],
+    label_map: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not (
+        isinstance(raw_flaws, dict)
+        and isinstance(raw_flaws.get('present'), dict)
+        and isinstance(raw_flaws.get('absent'), dict)
+    ):
+        raise BallotError('--flaws for --kind target must be check-quotes JSON output')
+
+    skipped = raw_flaws.get('skipped_versions') or []
+    if not isinstance(skipped, list):
+        raise BallotError('check-quotes skipped_versions must be a list')
+    map_versions = (label_map.get('versions') or {}) if label_map is not None else None
+    for raw_ver in skipped:
+        ver = _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map)
+        if ver == 'best':
+            raise BallotError('cannot confirm target stop: best was skipped by check-quotes (pass --text for visual ballots)')
+        if map_versions is not None and ver not in map_versions:
+            raise BallotError('cannot confirm target stop: unknown skipped version {!r} in check-quotes output'.format(raw_ver))
+
+    quoted_other = raw_flaws.get('quoted_other_version') or {}
+    if not isinstance(quoted_other, dict):
+        raise BallotError('check-quotes quoted_other_version must be an object')
+    for member in members:
+        per_ver = quoted_other.get(member)
+        if not isinstance(per_ver, dict):
+            continue
+        flagged_best = any(
+            _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map) == 'best'
+            for raw_ver in per_ver.keys()
+        )
+        if flagged_best and primary.get(member) is not None:
+            raise BallotError(
+                'active member {!r} quoted another version on best; discard its score before evaluating'.format(member)
+            )
+
+    present_major: list[dict[str, Any]] = []
+    for member, flaw_list in raw_flaws['present'].items():
+        if not isinstance(flaw_list, list):
+            raise BallotError('present flaws for {!r} must be a list'.format(member))
+        for flaw in flaw_list:
             if not isinstance(flaw, dict):
                 continue
             raw_ver = flaw.get('version')
             if raw_ver is not None:
                 ver = _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map)
-                if ver != target_version:
+                if ver != 'best':
                     continue
-            if str(flaw.get('severity', 'major')).lower() == 'major':
-                collected.append(dict(flaw))
-        return collected
-    if isinstance(raw_flaws, dict):
-        if isinstance(raw_flaws.get('present'), dict) and 'absent' in raw_flaws:
-            collected = []
-            for member, flaw_list in raw_flaws['present'].items():
-                if not isinstance(flaw_list, list):
-                    raise BallotError('present flaws for {!r} must be a list'.format(member))
-                for flaw in flaw_list:
-                    if not isinstance(flaw, dict):
-                        continue
-                    raw_ver = flaw.get('version')
-                    if raw_ver is not None:
-                        ver = _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map)
-                        if ver != target_version:
-                            continue
-                    if str(flaw.get('severity', '')).lower() == 'major':
-                        item = dict(flaw)
-                        item.setdefault('member', member)
-                        collected.append(item)
-            return collected
-        collected = []
-        for member, per_version in raw_flaws.items():
-            if not isinstance(per_version, dict):
-                raise BallotError('flaws for member {!r} must be an object mapping version to flaw list'.format(member))
-            for raw_ver, flaw_list in per_version.items():
-                if not isinstance(flaw_list, list):
-                    raise BallotError('flaws for {!r}/{!r} must be a list'.format(member, raw_ver))
-                ver = _canonical_version(_resolve_version_key(raw_ver, label_map), label_map)
-                if ver != target_version:
+            raw_sev = flaw.get('severity')
+            sev = raw_sev.strip().lower() if isinstance(raw_sev, str) else ''
+            if sev not in ('major', 'minor'):
+                raise BallotError(
+                    'present flaw on best for {!r} must have severity major or minor, got {!r}'.format(member, raw_sev)
+                )
+            if sev == 'major':
+                item = dict(flaw)
+                item.setdefault('member', member)
+                present_major.append(item)
+
+    absent_major: list[dict[str, Any]] = []
+    for member, flaw_list in raw_flaws['absent'].items():
+        if not isinstance(flaw_list, list):
+            raise BallotError('absent flaws for {!r} must be a list'.format(member))
+        for flaw in flaw_list:
+            if not isinstance(flaw, dict):
+                continue
+            raw_ver = flaw.get('version')
+            if raw_ver is not None:
+                ver = _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map)
+                if ver != 'best':
                     continue
-                for flaw in flaw_list:
-                    if isinstance(flaw, dict) and str(flaw.get('severity', '')).lower() == 'major':
-                        item = dict(flaw)
-                        item.setdefault('member', member)
-                        collected.append(item)
-        return collected
-    raise BallotError('flaws JSON must be a check-quotes output, member->version mapping, or list')
+            raw_sev = flaw.get('severity')
+            sev = raw_sev.strip().lower() if isinstance(raw_sev, str) else ''
+            if sev != 'minor':
+                item = dict(flaw)
+                item.setdefault('member', member)
+                absent_major.append(item)
+
+    return present_major, absent_major
 
 
 def _has_version_in_vote(
@@ -798,38 +838,6 @@ def _serialize_vote_scores(
     return out
 
 
-def _check_quotes_target_validity(
-    raw_flaws: Any,
-    members: list[str],
-    primary: dict[str, dict[str, Decimal] | None],
-    label_map: dict[str, Any] | None,
-) -> None:
-    if not (isinstance(raw_flaws, dict) and isinstance(raw_flaws.get('present'), dict) and 'absent' in raw_flaws):
-        return
-    skipped = raw_flaws.get('skipped_versions') or []
-    if not isinstance(skipped, list):
-        raise BallotError('check-quotes skipped_versions must be a list')
-    for raw_ver in skipped:
-        ver = _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map)
-        if ver == 'best':
-            raise BallotError('cannot confirm target stop: best was skipped by check-quotes (pass --text for visual ballots)')
-    quoted_other = raw_flaws.get('quoted_other_version') or {}
-    if not isinstance(quoted_other, dict):
-        raise BallotError('check-quotes quoted_other_version must be an object')
-    for member in members:
-        per_ver = quoted_other.get(member)
-        if not isinstance(per_ver, dict):
-            continue
-        flagged_best = any(
-            _canonical_version(_resolve_version_key(str(raw_ver), label_map), label_map) == 'best'
-            for raw_ver in per_ver.keys()
-        )
-        if flagged_best and primary.get(member) is not None:
-            raise BallotError(
-                'active member {!r} quoted another version on best; discard its score before evaluating'.format(member)
-            )
-
-
 def evaluate_vote(
     scores_raw: dict[str, Any],
     members: list[str],
@@ -857,26 +865,21 @@ def evaluate_vote(
         primary, primary_missing = _normalize_scores(scores_raw, members, label_map, use_confirm=False)
         if _has_version_in_vote('start', label_map, primary):
             raise BallotError('target evaluation requires a start-free ballot')
-        new_meta = (label_map.get('versions') or {}).get('new') if label_map is not None else None
-        new_is_alias = isinstance(new_meta, dict) and new_meta.get('same_as') == 'best'
-        if not new_is_alias and _has_version_in_vote('new', label_map, primary):
+        if _has_version_in_vote('new', label_map, primary):
             raise BallotError('target evaluation requires a standalone best ballot without new')
 
         required_set = {'best'}
         if label_map is not None:
             for v_name in (label_map.get('versions') or {}).keys():
-                if v_name != 'new':
-                    required_set.add(v_name)
+                required_set.add(v_name)
         for member_scores in primary.values():
             if member_scores is not None:
                 for v_name in member_scores.keys():
-                    if v_name != 'new':
-                        required_set.add(v_name)
+                    required_set.add(v_name)
         required = tuple(sorted(required_set))
         ref_versions = [v for v in required if v != 'best']
         primary_conclusive = not primary_missing and _vote_complete_for(primary, required)
-        _check_quotes_target_validity(flaws_raw, members, primary, label_map)
-        major_flaws = _extract_major_version_flaws(flaws_raw, 'best', label_map=label_map)
+        major_flaws, absent_major_flaws = _extract_target_check_quotes_flaws(flaws_raw, members, primary, label_map)
 
         below_target: dict[str, str] = {}
         not_above_refs: dict[str, list[str]] = {}
@@ -915,6 +918,7 @@ def evaluate_vote(
             'not_above_refs': not_above_refs,
             'major_flaws_count': len(major_flaws),
             'major_flaws': major_flaws,
+            'absent_major_flaws': absent_major_flaws,
             'blocking_reasons': blocking_reasons,
         }
 

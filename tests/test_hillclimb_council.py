@@ -361,8 +361,6 @@ class BallotScriptTests(unittest.TestCase):
         self.assertFalse(ev['trim_eligible'])
         self.assertEqual(ev['deltas'], {'claude': '0.5', 'codex': '0.5'})
         self.assertEqual(ev['scores'], {'claude': {'best': '7.9', 'new': '8.4'}, 'codex': {'best': '7.8', 'new': '8.3'}})
-        self.assertNotIn('baseline_scale', ev)
-        self.assertNotIn('anchors', ev)
 
         scores_small = self.write_json('s_small.json', {
             'claude': {'new': 8.3, 'best': 7.9},
@@ -426,6 +424,14 @@ class BallotScriptTests(unittest.TestCase):
             'evaluate', '--scores', str(empty_axes), '--members', 'claude,codex', expect_ok=False
         ).stderr)
 
+        mismatched_axes = self.write_json('mismatched_axes.json', {
+            'claude': {'new': {'ui': 9.0}, 'best': {'ui': 8.0, 'ux': 6.0}},
+            'codex': {'new': {'ui': 8.5, 'ux': 8.5}, 'best': {'ui': 8.0, 'ux': 8.0}},
+        })
+        self.assertIn('identical axes', self.run_ballot(
+            'evaluate', '--scores', str(mismatched_axes), '--members', 'claude,codex', expect_ok=False
+        ).stderr)
+
         with_start = self.write_json('with_start.json', {
             'claude': {'new': 8.5, 'best': 8.0, 'start': 6.0},
             'codex': {'new': 8.5, 'best': 8.0, 'start': 6.1},
@@ -438,14 +444,6 @@ class BallotScriptTests(unittest.TestCase):
             'claude': {'new': 8.5, 'best': 8.0},
             'codex': {'new': 8.5, 'best': 8.0},
         })
-        self.run_ballot(
-            'evaluate', '--scores', str(valid_scores), '--members', 'claude,codex',
-            '--baseline', str(valid_scores), expect_ok=False,
-        )
-        self.run_ballot(
-            'evaluate', '--scores', str(valid_scores), '--members', 'claude,codex',
-            '--anchors-out', str(self.work / 'anchors.json'), expect_ok=False,
-        )
         self.assertIn('--target is only valid', self.run_ballot(
             'evaluate', '--scores', str(valid_scores), '--members', 'claude,codex',
             '--target', '9.0', expect_ok=False,
@@ -481,8 +479,6 @@ class BallotScriptTests(unittest.TestCase):
         self.assertEqual(ev_rc['decision'], 'keep')
         self.assertTrue(ev_rc['keep'])
         self.assertFalse(ev_rc['trim_eligible'])
-        self.assertNotIn('new_base_anchors', ev_rc)
-        self.assertNotIn('baseline_scale', ev_rc)
 
         multi_axis_pair = self.write_json('ma_pair.json', {
             'claude': {'new': {'ui': 9.0, 'ux': 8.6}, 'best': {'ui': 8.4, 'ux': 8.1}},
@@ -538,7 +534,37 @@ class BallotScriptTests(unittest.TestCase):
         self.assertTrue(ev_stop['stop'])
         self.assertTrue(ev_stop['conclusive'])
         self.assertEqual(ev_stop['major_flaws_count'], 0)
+        self.assertEqual(len(ev_stop['absent_major_flaws']), 1)
+        self.assertEqual(ev_stop['absent_major_flaws'][0]['quote'], 'hallucinated text')
         self.assertEqual(ev_stop['blocking_reasons'], [])
+
+        missing_sev_checked = self.write_json('t_missing_sev.json', {
+            'absent': {},
+            'present': {
+                'claude': [{'version': 'v-best', 'severity': None, 'file': '08-edit.png', 'quote': 'Save changes'}],
+                'codex': [],
+                'gemini': [],
+            },
+            'skipped_versions': [],
+            'quoted_other_version': {},
+        })
+        self.assertIn('severity major or minor', self.run_ballot(
+            'evaluate', '--kind', 'target', '--target', '9.0',
+            '--scores', str(pass_scores), '--flaws', str(missing_sev_checked),
+            '--members', 'claude,codex,gemini', '--map', str(target_map), expect_ok=False,
+        ).stderr)
+
+        stale_skipped = self.write_json('t_stale_skipped.json', {
+            'absent': {},
+            'present': {'claude': [], 'codex': [], 'gemini': []},
+            'skipped_versions': ['v-oldlabel'],
+            'quoted_other_version': {},
+        })
+        self.assertIn('unknown skipped version', self.run_ballot(
+            'evaluate', '--kind', 'target', '--target', '9.0',
+            '--scores', str(pass_scores), '--flaws', str(stale_skipped),
+            '--members', 'claude,codex,gemini', '--map', str(target_map), expect_ok=False,
+        ).stderr)
 
         major_checked = self.write_json('t_major_checked.json', {
             'absent': {},
@@ -579,26 +605,26 @@ class BallotScriptTests(unittest.TestCase):
             'claude': {'best': 9.1},
             'codex': {'best': 9.0},
         })
-        raw_flaws_major = self.write_json('t_raw_flaws.json', {
-            'claude': {'best': [{'severity': 'major', 'file': '07-plan.png', 'quote': 'Generate plan'}]},
-            'codex': {'best': []},
+        empty_checked = self.write_json('t_empty_checked.json', {
+            'absent': {'claude': [], 'codex': []},
+            'present': {'claude': [], 'codex': []},
+            'skipped_versions': [],
+            'quoted_other_version': {},
         })
-        ev_solo_block = json.loads(self.run_ballot(
-            'evaluate', '--kind', 'target', '--target', '9.0',
-            '--scores', str(solo_scores), '--flaws', str(raw_flaws_major),
-            '--members', 'claude,codex',
-        ).stdout)
-        self.assertEqual(ev_solo_block['decision'], 'continue')
-        self.assertEqual(ev_solo_block['major_flaws_count'], 1)
-
-        empty_list_flaws = self.write_json('t_empty_list.json', [])
         ev_solo_pass = json.loads(self.run_ballot(
             'evaluate', '--kind', 'target', '--target', '9.0',
-            '--scores', str(solo_scores), '--flaws', str(empty_list_flaws),
+            '--scores', str(solo_scores), '--flaws', str(empty_checked),
             '--members', 'claude,codex',
         ).stdout)
         self.assertEqual(ev_solo_pass['decision'], 'stop')
         self.assertTrue(ev_solo_pass['stop'])
+
+        raw_list_flaws = self.write_json('t_raw_list.json', [])
+        self.assertIn('check-quotes JSON output', self.run_ballot(
+            'evaluate', '--kind', 'target', '--target', '9.0',
+            '--scores', str(solo_scores), '--flaws', str(raw_list_flaws),
+            '--members', 'claude,codex', expect_ok=False,
+        ).stderr)
 
         inc_scores = self.write_json('t_inc.json', {
             'claude': {'v-best': 9.1, 'v-ref': 8.8},
@@ -620,7 +646,7 @@ class BallotScriptTests(unittest.TestCase):
         })
         self.assertIn('start-free ballot', self.run_ballot(
             'evaluate', '--kind', 'target', '--target', '9.0',
-            '--scores', str(start_scores), '--flaws', str(empty_list_flaws),
+            '--scores', str(start_scores), '--flaws', str(empty_checked),
             '--members', 'claude,codex', expect_ok=False,
         ).stderr)
 
@@ -630,13 +656,13 @@ class BallotScriptTests(unittest.TestCase):
         })
         self.assertIn('standalone best ballot', self.run_ballot(
             'evaluate', '--kind', 'target', '--target', '9.0',
-            '--scores', str(new_scores), '--flaws', str(empty_list_flaws),
+            '--scores', str(new_scores), '--flaws', str(empty_checked),
             '--members', 'claude,codex', expect_ok=False,
         ).stderr)
 
         self.assertIn('--target is required', self.run_ballot(
             'evaluate', '--kind', 'target',
-            '--scores', str(solo_scores), '--flaws', str(empty_list_flaws),
+            '--scores', str(solo_scores), '--flaws', str(empty_checked),
             '--members', 'claude,codex', expect_ok=False,
         ).stderr)
         self.assertIn('--flaws is required', self.run_ballot(
@@ -646,7 +672,7 @@ class BallotScriptTests(unittest.TestCase):
         self.assertIn('--confirm-scores cannot be used', self.run_ballot(
             'evaluate', '--kind', 'target', '--target', '9.0',
             '--scores', str(solo_scores), '--confirm-scores', str(solo_scores),
-            '--flaws', str(empty_list_flaws), '--members', 'claude,codex', expect_ok=False,
+            '--flaws', str(empty_checked), '--members', 'claude,codex', expect_ok=False,
         ).stderr)
 
         skipped_best = self.write_json('t_skipped_best.json', {
@@ -849,7 +875,6 @@ class BallotScriptTests(unittest.TestCase):
         )
         self.assertIn('target 9.0 (ui 9.2, ux 9.0), ref 8.8', table)
         self.assertIn('recheck 9.1 vs 8.5, ref 8.8', table)
-        self.assertNotIn('baseline scale', table)
         self.assertIn('| Targeted / trimmed | - | F1, F2; trimmed part-2 | none | none |', table)
 
 
