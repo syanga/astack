@@ -23,7 +23,7 @@ Before you send, repeat, or count a request in a message, check that its questio
 
 When the user asks for status or about open decisions, start the reply with the current full text of each open request under a "Decisions you owe" heading.
 
-When another skill sets the format of your message, keep that format and put the request inside it. When [ketchup](../ketchup/SKILL.md) asks for a compact read-only recap, only read and report decisions (keeping each open decision's link, user impact, evidence, risk, and recommendation so the user can decide from the reply alone); defer `open-decisions.md` updates and artifact publication to the owning workflow.
+When another skill sets the format of your message, keep that format and put the request inside it. When [ketchup](../ketchup/SKILL.md) asks for a read-only recap, only read and report open decisions. Keep each decision's link, user impact, evidence, risk, and recommendation so the user can decide from the reply alone. Defer `open-decisions.md` updates and artifact publication to the owning workflow.
 
 ## Keep open requests in one file
 

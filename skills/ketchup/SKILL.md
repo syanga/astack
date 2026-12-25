@@ -1,6 +1,6 @@
 ---
 name: ketchup
-description: Read-only recap of what changed and pending decisions. Use for "ketchup", "catch me up", or "what did I miss". To decide whether to resume or drop stale work, use revisit-thread.
+description: Read-only recap of changes and pending decisions, including catching up on a stale PR. Use for "ketchup", "catch me up", or "what did I miss". To resume or drop stale work, use revisit-thread.
 ---
 
 # Ketchup

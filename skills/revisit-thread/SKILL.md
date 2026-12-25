@@ -1,13 +1,13 @@
 ---
 name: revisit-thread
-description: Revisit an old thread, branch, or PR to drop and clean it up or rebase and resume. Use when asked to revisit, revive, or drop stale work. For chat recaps, use ketchup.
+description: Revisit an old thread, branch, or PR to drop and clean it up or rebase and resume. Use when asked to revisit, revive, or drop stale work. For chat or PR recaps, use ketchup.
 ---
 
 # Revisit a thread
 
 Get the user back into flow on an old thread with minimal cognitive load, or clear the thread out if the work is no longer needed.
 
-A request to revisit an old thread, branch, or PR authorizes closing this thread's own PRs and obsolete issues, posting the teammate handoff comment, rebasing and pushing with `--force-with-lease`, cleaning up task-started resources and eligible worktrees, and settling the thread on Drop. Never merge or close a teammate's PR.
+A request to revisit an old thread, branch, or PR authorizes closing this thread's own PRs and obsolete issues, posting the teammate handoff comment, rebasing and pushing with `--force-with-lease`, cleaning up task-started resources and eligible worktrees, and settling the thread on Drop. A catch-up request alone does not authorize writes; use [ketchup](../ketchup/SKILL.md) for a read-only recap. Never merge or close a teammate's PR.
 
 For every GitHub comment this skill posts, prefix the body with `[<model name>] on behalf of <first name from git config user.name>` as [posting.md](../ship-pr/posting.md) describes, and apply [unslop](../unslop/SKILL.md). Check the full comment for secrets and private details before posting.
 
