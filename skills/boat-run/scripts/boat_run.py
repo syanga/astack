@@ -118,18 +118,27 @@ for arg in sys.argv[3:]:
 """
 
 
-def transfer(box_id, mode, paths):
-    boat("exec", box_id, "--", "python3", "-I", "-c", PREPARE, WORK, mode, *paths)
+def upload(box_id, paths):
+    boat("exec", box_id, "--", "python3", "-I", "-c", PREPARE, WORK, "put", *paths)
     for path in paths:
-        if mode == "put":
-            boat("files", "put", box_id, path.absolute(), WORK / path, timeout=1800)
-        else:
+        boat("files", "put", box_id, path.absolute(), WORK / path, timeout=1800)
+
+
+def pull(box_id, paths):
+    status = 0
+    for path in paths:
+        try:
+            boat("exec", box_id, "--", "python3", "-I", "-c", PREPARE, WORK, "get", path)
             local_file(path)
             path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=path.parent.absolute()) as tmp:
                 target = Path(tmp) / "artifact"
                 boat("files", "get", box_id, WORK / path, target, timeout=1800)
                 target.replace(path)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+            print(f"pull failed for {path}: {error}", file=sys.stderr)
+            status = 1
+    return status
 
 
 def stream(box_id, args):
@@ -156,15 +165,10 @@ def run(args, labels):
     if args.action == "exec":
         box_id = start(args, labels, box)
         print(f"Boat sandbox {box_id}", file=sys.stderr)
-        transfer(box_id, "put", args.input)
+        upload(box_id, args.input)
         code = stream(box_id, args)
-        if args.pull:
-            try:
-                transfer(box_id, "get", args.pull)
-            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
-                print(f"pull failed: {error}", file=sys.stderr)
-                return code or 1
-        return code
+        pull_status = pull(box_id, args.pull)
+        return code or pull_status
     if not box:
         if args.action == "pull":
             raise RuntimeError("no sandbox for this project and lane")
@@ -176,7 +180,7 @@ def run(args, labels):
             boat("stop", box["id"])
     else:
         wait_for_restore(box["id"])
-        transfer(box["id"], "get", args.pull)
+        return pull(box["id"], args.pull)
     return 0
 
 

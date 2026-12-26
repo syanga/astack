@@ -110,10 +110,11 @@ class BoatRunTest(unittest.TestCase):
                     "--", "python3", "train.py", " $HOME; echo")
         self.invoke("stop")
         self.assertIn("stopped", self.invoke("status").stdout)
-        result = self.invoke("exec", "--snapshot", "base", "--pull", "out/report", "--", "sh", "-c",
+        result = self.invoke("exec", "--snapshot", "base", "--pull", "absent", "--pull", "out/report", "--", "sh", "-c",
                              "mkdir out && cp cache out/report && echo ran && echo warning >&2 && exit 17", code=17)
         self.assertEqual(result.stdout, "ran\n")
         self.assertIn("warning", result.stderr)
+        self.assertIn("absent", result.stderr)
         self.assertEqual((self.project / "out/report").read_text(), "first $HOME; echo")
         self.assertFalse((self.project / "cache").exists())
         boxes = list(json.loads(self.fleet.read_text()).values())
@@ -150,7 +151,7 @@ class BoatRunTest(unittest.TestCase):
         self.invoke("exec", "--snapshot", "base", "--", "sh", "-c", "echo ok > result && ln -s result linked")
         self.invoke("pull", "linked", code=None)
         self.assertFalse((self.project / "linked").exists())
-        self.invoke("pull", "result")
+        self.invoke("pull", "missing", "result", code=1)
         self.assertEqual((self.project / "result").read_text(), "ok\n")
         self.assertEqual(outside.read_text(), "untouched")
 
