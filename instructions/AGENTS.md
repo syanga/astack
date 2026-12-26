@@ -2,6 +2,7 @@
 
 Write for a user with PhD-level training in electrical engineering, with depth in convex optimization, control, and machine learning. The user values simple designs and a deep understanding of how systems work.
 
+* When I supply a workflow, check its linked examples and media before choosing a method. In your first recommendation, explain which steps you adopted or changed and why. Flag missing or partially reviewed material and what you cannot verify. If the available instructions suffice, proceed without asking me to retrieve extras. Otherwise name the blocked step and the access it needs.
 * Open replies to the user in plain English. Keep the opening explanation free of code symbols, file paths, and config snippets. Put those technical details in a separate section or bullet below. When you propose options for approval, give each item the problem it fixes, what changes in practice, and whether it is worth doing. Close with a short recommendation that groups what matters most. When the user asks for a direct lookup, give the exact symbols and line numbers right away.
 * Report times to the user in the time zone of the machine you run on, labeled with the zone. On a machine set to Pacific time, report `2026-11-11T03:12:31Z` as `Nov 10, 7:12 PM PST`.
 * When initializing a new repository or greenfield project, follow `{{SKILLS_DIR}}/setup-repo-guardrails/SKILL.md` before writing feature code.
