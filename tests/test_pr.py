@@ -479,6 +479,109 @@ class TestResultTests(unittest.TestCase):
         self.assertEqual(silent.exit_code, 2)
 
 
+class ReviewStopGitHub(FakeGitHub):
+    def __init__(self):
+        super().__init__()
+        self.edits = []
+
+    def stop(self, day, text="**Not converged after 2 review-pr passes (stalemate). Do not merge.**\n\nS1 is open.",
+             signed=True, ours=True, association="OWNER"):
+        url = "stop-{}".format(day)
+        self.comments.append({"author": {"login": "alan" if ours else "other"}, "viewerDidAuthor": ours,
+                              "authorAssociation": association, "createdAt": "2026-11-{:02d}T00:00:00Z".format(day),
+                              "body": pr.format_body("m", text, "Alan") if signed else text, "url": url})
+        return url
+
+    def describe(self, day, body):
+        self.edits.insert(0, {"editedAt": "2026-11-{:02d}T00:00:00Z".format(day), "diff": body})
+
+    def run(self, argv, **kwargs):
+        if argv[:3] == ["gh", "pr", "view"]:
+            return self.reply(argv, dict(PR, comments=self.comments))
+        if argv[:3] == ["gh", "api", "graphql"]:
+            start = int(json.loads(kwargs["input"])["variables"]["after"] or 0)
+            return self.reply(argv, {"data": {"repository": {"pullRequest": {"userContentEdits": {
+                "pageInfo": {"hasNextPage": start + 2 < len(self.edits), "endCursor": str(start + 2)},
+                "nodes": self.edits[start:start + 2]}}}}})
+        return super().run(argv, **kwargs)
+
+    def open_stops(self):
+        return [stop["url"] for stop in self.call("stops", "--pr", "12")["stops"]]
+
+    def post_stop(self, report):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.md"
+            path.write_text(report)
+            return self.call("post-stop", "--pr", "12", "--report-file", str(path), "--model", "m")
+
+
+class ReviewStopTests(unittest.TestCase):
+    ALERT = "> [!CAUTION]\n> Not converged after 2 review-pr passes (stalemate). Do not merge.\n\nBody."
+    APPROVED = "Body.\n\nReviewed with review-pr at {}: 2 passes with R. Verdict: approved.\n".format(HEAD)
+    REPORT = "Not converged after 1 review-pr pass (repeated root cause). Do not merge.\n\nS1 is open.\n"
+
+    def test_a_new_run_gets_the_report_of_every_earlier_stop(self):
+        github = ReviewStopGitHub()
+        self.assertEqual(github.open_stops(), [])
+        first = github.stop(1)
+        self.assertEqual(github.open_stops(), [first])
+        second = github.stop(2, "Not converged after 3 review-pr passes (pass cap). Do not merge.\n\nS4 is open.")
+        stops = github.call("stops", "--pr", "12")["stops"]
+        self.assertEqual([stop["url"] for stop in stops], [first, second])
+        self.assertEqual((stops[1]["passes"], stops[1]["signal"]), (3, "pass cap"))
+        self.assertIn("S4 is open.", stops[1]["report"])
+
+    def test_an_approval_closes_only_the_stops_before_it(self):
+        github = ReviewStopGitHub()
+        github.describe(1, "Body.")
+        before = github.stop(2)
+        github.describe(3, self.ALERT)
+        github.describe(4, self.ALERT + "\n\n" + self.APPROVED)
+        self.assertEqual(github.open_stops(), [before])
+        github.describe(5, self.APPROVED)
+        after = github.stop(6)
+        github.describe(7, self.APPROVED + "A later wording edit.")
+        report = github.call("stops", "--pr", "12")
+        self.assertEqual([stop["url"] for stop in report["stops"]], [after])
+        self.assertEqual(report["closed_by_approval"], [before])
+
+    def test_only_a_signed_report_from_someone_with_access_is_a_stop(self):
+        github = ReviewStopGitHub()
+        phrase = "Not converged after 2 review-pr passes (stalemate). Do not merge."
+        github.stop(1, phrase + "\n\nWhat does that mean?", signed=False, ours=False)
+        github.stop(2, "> " + phrase + "\n\nI fixed it.", ours=False)
+        github.stop(3, "The report said:\n\n" + phrase)
+        github.stop(4, ours=False, association="NONE")
+        self.assertEqual(github.open_stops(), [])
+        teammate = github.stop(5, ours=False, association="COLLABORATOR")
+        self.assertEqual(github.open_stops(), [teammate])
+
+    def test_a_posted_stop_opens_with_the_line_that_later_runs_look_for(self):
+        github = ReviewStopGitHub()
+        github.post_stop("The review stopped.\n\n" + self.REPORT)
+        self.assertEqual((github.exit_code, github.comments), (2, []))
+        url = github.post_stop(self.REPORT)["url"]
+        posted = github.comments.pop()
+        github.stop(1, posted["body"], signed=False)
+        github.comments[0]["url"] = url
+        stop, = github.call("stops", "--pr", "12")["stops"]
+        self.assertEqual((stop["url"], stop["passes"], stop["signal"]), (url, 1, "repeated root cause"))
+
+    def test_a_second_stop_must_say_whether_the_cause_is_shared(self):
+        github = ReviewStopGitHub()
+        github.stop(1)
+        premise = "**Shared premise:** The code can tell the two titles apart.\n"
+        replacement = "- Replacement: store no title, about 40 lines.\n"
+        for missing in ("", premise, replacement, "Shared premise:\n\n" + replacement, "No shared cause:\n"):
+            with self.subTest(missing):
+                github.post_stop(self.REPORT + "\n" + missing)
+                self.assertEqual((github.exit_code, len(github.comments)), (2, 1))
+        for complete in (premise + "\n" + replacement, "No shared cause: S1 is a new race.\n"):
+            with self.subTest(complete):
+                self.assertIn("url", github.post_stop(self.REPORT + "\n" + complete))
+                github.comments.pop()
+
+
 class RepositoryTestCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -518,7 +621,7 @@ class IdentityTests(RepositoryTestCase):
             for name in [None, "", "First\nSecond"]:
                 if name is not None:
                     subprocess.run(["git", "config", "user.name", name], check=True)
-                for command in [pr.command_post_tests, pr.command_reply]:
+                for command in [pr.command_post_tests, pr.command_post_stop, pr.command_reply]:
                     with self.subTest(name=name, command=command.__name__), self.assertRaises(SystemExit) as raised:
                         command(SimpleNamespace())
                     self.assertEqual(raised.exception.code, 2)
