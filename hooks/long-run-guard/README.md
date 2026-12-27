@@ -38,6 +38,12 @@ or a UTC timestamp such as `2026-12-24T12:00:00Z`. Entering `running` sets `star
 resets the start time; changing an already-recorded worker without `--stuck-after`
 clears the prior deadline. Leaving `running` clears `stuck_after`.
 
+Time in `waiting_gate` or `paused` does not count toward a deadline. Each `update`
+to a waiting run moves its deadlines, including UTC timestamps, later by the time
+since the state's `updated_at`. A unit added during the wait keeps its full
+duration, and a unit that was overdue before the wait stays overdue. A deadline
+that the command itself sets is stored as given.
+
 ## Merge authorization
 
 `init` leaves `merge_authorized` unset (`null`) unless you pass
