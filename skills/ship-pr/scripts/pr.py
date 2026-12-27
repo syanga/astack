@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GitHub state, review history, test results, thread replies, and patch comparison for ship-pr, review-pr, and open-pr.
+"""GitHub state, review history, review stops, test results, thread replies, and patch comparison for ship-pr, review-pr, and open-pr.
 
 Bodies come from files and reach gh as JSON on stdin.
 
@@ -8,6 +8,11 @@ astack/tests/<suite> commit status per suite that links to it. A record counts
 only when its author also set one of those statuses. Creating a status needs
 push access. Each suite's status on a commit shows the result whose status for
 that suite was written last.
+
+A review stop is a signed PR comment that opens with the "Not converged after"
+line, from this account or someone with access to the repository. An approval
+closes every stop before it. The approval's time is that of the description edit
+that added a verdict line without the unconverged alert.
 
 Every posted body starts with:
 
@@ -76,6 +81,24 @@ mutation($thread: ID!) {
   resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } }
 }
 """
+
+DESCRIPTION_EDITS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      userContentEdits(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { editedAt diff }
+      }
+    }
+  }
+}
+"""
+
+STOP_LINE = re.compile(r"\**Not converged after (\d+) review-pr pass(?:es)?(?: \(([^()\n]+)\))?\. Do not merge\.")
+ALERT_LINE = re.compile(r"^> Not converged after ", re.MULTILINE)
+VERDICT_LINE = re.compile(r"^Reviewed with review-pr at .*Verdict: approved\.", re.MULTILINE)
+ACCESS_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 TEST_CONTEXT = "astack/tests"
 RECORD_PREFIX = "<!-- astack-test-result "
@@ -343,6 +366,74 @@ def command_history(args):
     owner, name = pr["url"].split("/")[3:5]
     threads, reviews, _ = fetch_threads(owner, name, pr["number"])
     sys.stdout.write(render_history(threads, reviews))
+
+
+def fetch_approved_at(owner, name, number):
+    edits, after = [], None
+    while True:
+        pull = graphql(DESCRIPTION_EDITS_QUERY, owner=owner, name=name, number=number, after=after)["repository"]["pullRequest"]
+        page = pull.get("userContentEdits")
+        if not page:
+            break
+        edits += page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        after = page["pageInfo"]["endCursor"]
+    approved_at, previous = None, None
+    for edit in sorted(edits, key=lambda edit: edit["editedAt"]):
+        body = edit.get("diff") or ""
+        verdict = None if ALERT_LINE.search(body) else VERDICT_LINE.search(body)
+        current = verdict.group() if verdict else None
+        if current and current != previous:
+            approved_at = edit["editedAt"]
+        previous = current
+    return approved_at
+
+
+def read_stops(pr):
+    owner, name = pr["url"].split("/")[3:5]
+    stops = []
+    for comment in pr["comments"]:
+        header, _, report = comment["body"].replace("\r\n", "\n").partition("\n")
+        line = STOP_LINE.match(report.lstrip())
+        if (line and ATTRIBUTION_HEADER.fullmatch(header.strip())
+                and (comment.get("viewerDidAuthor") or comment.get("authorAssociation") in ACCESS_ASSOCIATIONS)):
+            stops.append({"url": comment["url"], "at": comment["createdAt"], "passes": int(line.group(1)),
+                          "signal": line.group(2), "report": report.strip()})
+    approved_at = fetch_approved_at(owner, name, pr["number"]) if stops else None
+    return {"stops": [stop for stop in stops if not approved_at or stop["at"] > approved_at],
+            "closed_by_approval": [stop["url"] for stop in stops if approved_at and stop["at"] <= approved_at]}
+
+
+def command_stops(args):
+    json.dump(read_stops(fetch_pr(args)), sys.stdout, indent=2)
+    print()
+
+
+def has_answer(report, label):
+    return re.search(r"^[^\w\n]*" + label + r":[^\w\n]*\w", report, re.MULTILINE) is not None
+
+
+def command_post_stop(args):
+    identity = git_user_name()
+    with open(args.report_file, encoding="utf-8") as handle:
+        report = handle.read().strip()
+    line = STOP_LINE.match(report)
+    if not line or not line.group(2):
+        fail('start the report with "Not converged after <n> review-pr passes (<stop signal>). Do not merge."')
+    pr = fetch_pr(args)
+    earlier = read_stops(pr)["stops"]
+    if earlier and not has_answer(report, "No shared cause") and not (
+            has_answer(report, "Shared premise") and has_answer(report, "Replacement")):
+        fail("this PR already stopped without approval:\n{}\nCompare the open findings with those reports. For a shared "
+             'cause, add a "Shared premise:" line with the premise that every failed repair shared, and a "Replacement:" '
+             'line with the option to replace that mechanism and its cost. Otherwise add a "No shared cause:" line with '
+             "the reason.".format("\n".join(stop["url"] for stop in earlier)))
+    owner, name = pr["url"].split("/")[3:5]
+    comment = gh(["api", "--method", "POST", comments_endpoint(owner, name, pr["number"]), "--input", "-"],
+                 stdin=json.dumps({"body": format_body(args.model, report, identity)}))
+    json.dump({"url": comment["html_url"]}, sys.stdout)
+    print()
 
 
 def command_reply(args):
@@ -614,6 +705,14 @@ def main(argv=None):
 
     history = scoped("history", help="print earlier review bodies and threads as Markdown")
     history.set_defaults(run=command_history)
+
+    stops = scoped("stops", help="print the earlier unconverged review stops that no later approval closed, as JSON")
+    stops.set_defaults(run=command_stops)
+
+    post_stop = scoped("post-stop", help="post an unconverged stop's report as a PR comment")
+    post_stop.add_argument("--report-file", required=True)
+    post_stop.add_argument("--model", required=True, help="model name the harness reports, for the on-behalf-of header")
+    post_stop.set_defaults(run=command_post_stop)
 
     reply = commands.add_parser("reply", help="reply on a review thread from a file")
     reply.add_argument("--thread", required=True, help="thread id from the status snapshot")

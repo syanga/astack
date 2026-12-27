@@ -359,6 +359,61 @@ class RunStateGuardTests(unittest.TestCase):
         self.run_state('update', '--unit', 'api=running', '--stuck-after', '90s')
         self.assertIsNone(self.stop())
 
+    def let_time_pass(self, path, **duration):
+        def earlier(value):
+            if isinstance(value, dict):
+                return {key: earlier(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [earlier(item) for item in value]
+            try:
+                then = datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ')
+            except (TypeError, ValueError):
+                return value
+            return (then - timedelta(**duration)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        path.write_text(json.dumps(earlier(json.loads(path.read_text()))))
+
+    def test_waiting_for_the_user_does_not_use_up_a_running_units_deadline(self):
+        path = self.init('program', 'orchestrate', '--unit', 'api=running', '--stuck-after', '30m')
+        self.let_time_pass(path, minutes=10)
+        self.run_state('update', '--status', 'waiting_gate')
+        self.let_time_pass(path, hours=4)
+        self.run_state('update', '--unit', 'late=running', '--stuck-after', '5m')
+        self.let_time_pass(path, hours=1)
+        self.run_state('update', '--status', 'paused')
+        self.let_time_pass(path, hours=2)
+        self.assertIsNone(self.stop())
+        self.run_state('update', '--status', 'active')
+        self.assertIsNone(self.stop())
+        self.let_time_pass(path, minutes=6)
+        reason = self.stop()
+        self.assertIn('late', reason)
+        self.assertNotIn('api', reason)
+        self.run_state('update', '--unit', 'late=done')
+        self.run_state('update', '--status', 'paused')
+        self.let_time_pass(path, hours=3)
+        self.run_state('update', '--status', 'active')
+        self.let_time_pass(path, minutes=13)
+        self.assertIsNone(self.stop())
+        self.let_time_pass(path, minutes=2)
+        self.assertIn('api', self.stop())
+
+    def test_only_waiting_extends_a_deadline(self):
+        path = self.init('program', 'orchestrate', '--unit', 'late=running', '--stuck-after', '5m')
+        self.run_state('update', '--unit', 'reset=running', '--unit', 'far=running',
+                       '--stuck-after', '9999-12-31T23:59:59Z')
+        self.let_time_pass(path, minutes=6)
+        for status in ('waiting_gate', 'paused'):
+            with self.subTest(status):
+                self.run_state('update', '--status', status)
+                self.let_time_pass(path, hours=4)
+                self.run_state('update', '--status', 'active', '--unit', 'reset=running', '--stuck-after', '20m')
+                reason = self.stop()
+                self.assertIn('late', reason)
+                self.assertNotIn('reset', reason)
+                self.let_time_pass(path, minutes=21)
+                self.run_state('update', '--next-iteration')
+                self.assertIn('reset', self.stop())
+
     def test_legacy_units_still_run_and_replacing_a_worker_clears_expired_deadline(self):
         path = self.init('run')
         state = json.loads(path.read_text())

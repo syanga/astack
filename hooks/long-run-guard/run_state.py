@@ -17,6 +17,7 @@ import tempfile
 STATE_FILE = 'run-state.json'
 MODES = ('full-send', 'orchestrate', 'hillclimb', 'hillclimb-council')
 STATUSES = ('active', 'waiting_gate', 'paused', 'done')
+WAITING = ('waiting_gate', 'paused')
 SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID')
 SAFE_ID = re.compile(r'[A-Za-z0-9._-]{1,128}')
 UTC_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
@@ -217,6 +218,18 @@ def resolve(args) -> Path:
     return path
 
 
+def credit_wait(state: dict, current: str):
+    if state['status'] not in WAITING:
+        return
+    waited = parse_utc(current) - parse_utc(state['updated_at'])
+    for unit in state['units']:
+        if 'stuck_after' in unit:
+            try:
+                unit['stuck_after'] = (parse_utc(unit['stuck_after']) + waited).strftime(UTC_FORMAT)
+            except OverflowError:
+                pass
+
+
 def update_units(state: dict, args):
     changes = args.unit or []
     if (args.worker is not None or args.unit_pr is not None) and len(changes) != 1:
@@ -286,7 +299,9 @@ def command_init(args) -> tuple[Path, dict]:
 def command_update(args) -> tuple[Path, dict]:
     path = resolve(args)
     state = read_state(path)
-    state['updated_at'] = now()
+    current = now()
+    credit_wait(state, current)
+    state['updated_at'] = current
     if args.command == 'finish':
         state['status'] = 'done'
     else:
