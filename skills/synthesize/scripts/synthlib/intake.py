@@ -455,13 +455,14 @@ def check_quote(connection, source, item, name):
         raise Refusal(4, "{}: this source is not kept, so record an observation in your own words, not a quotation: "
                          "{!r}".format(name, item["text"]))
     anchor = item["anchor"]
-    original = search.passage_text(connection, source["source_revision_id"], anchor)
-    if original is None:
+    around, inside = search.passage_text(connection, source["source_revision_id"], anchor)
+    if around is None:
         return "not checkable"
-    if " ".join(item["text"].split()) not in " ".join(original.split()):
+    quote = " ".join(item["text"].split())
+    if quote not in " ".join(around.split()):
         raise Refusal(4, "{}: this quotation is not at {}. Copy it exactly, or fix the anchor: {!r}".format(
             name, describe_span(anchor), item["text"]))
-    return "matched"
+    return "matched" if quote in " ".join(inside.split()) else "not checkable"
 
 
 def register(commands):

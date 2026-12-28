@@ -437,22 +437,25 @@ class AcceptTests(IntakeFixture):
         self.assertEqual(self.open(receipt["findings"][0])["quote_check"], "not checkable")
 
     def quote_check(self, source, text, first, last):
-        receipt = self.accept(packet(source, 1, 4, [finding(text, first, last)]))["receipts"][0]
+        receipt = self.accept(packet(source, 1, 5, [finding(text, first, last)]))["receipts"][0]
         return self.open(receipt["findings"][0])["quote_check"]
 
     def test_a_quote_is_not_confirmed_at_a_finer_place_than_its_segment_can_show(self):
         segments = self.write("segments.json", [
             {"channel": "text", "first": 1, "last": 2, "text": "Glare ruined two takes.\nTape held the lens."},
-            {"channel": "text", "first": 3, "last": 4, "text": "The third take was clean."}])
+            {"channel": "text", "first": 3, "last": 4, "text": "The third take was clean."},
+            {"channel": "text", "first": 5, "last": 5}])
         for unit in ("page", "second", "line"):
-            source = self.add(self.write(unit + ".pdf", "%PDF " + unit), "--extent", "text:{}:1-4".format(unit),
+            source = self.add(self.write(unit + ".pdf", "%PDF " + unit), "--extent", "text:{}:1-5".format(unit),
                               "--segments", segments)
             by_line = unit == "line"
             with self.subTest(unit):
                 self.assertEqual(self.quote_check(source, "Tape held the lens.", 1, 2), "matched")
                 self.assertEqual(self.quote_check(source, "lens. The third take", 1, 4), "matched")
-                self.accept(packet(source, 1, 4, [finding("Tape held the mirror.", 1, 2)]), code=4)
+                self.assertEqual(self.quote_check(source, "Glare ruined two takes.", 1, 3), "matched")
                 self.assertEqual(self.quote_check(source, "The third take was clean.", 3, 3), "not checkable")
+                self.assertEqual(self.quote_check(source, "The third take was clean.", 1, 3), "not checkable")
+                self.assertEqual(self.quote_check(source, "clean. Nobody saved this.", 4, 5), "not checkable")
                 self.assertEqual(self.quote_check(source, "Glare ruined two takes.", 1, 1),
                                  "matched" if by_line else "not checkable")
                 misplaced = packet(source, 1, 4, [finding("Tape held the lens.", 1)])
@@ -460,6 +463,10 @@ class AcceptTests(IntakeFixture):
                     self.accept(misplaced, code=4)
                 else:
                     self.accept(misplaced)
+                saved = self.revision()
+                for first, last in ((1, 2), (1, 1), (3, 3), (2, 3)):
+                    self.accept(packet(source, 1, 5, [finding("Tape held the mirror.", first, last)]), code=4)
+                self.assertEqual(self.revision(), saved)
 
     def test_an_id_from_another_library_does_not_open(self):
         source = self.add_article()
