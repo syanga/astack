@@ -96,7 +96,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 """
 
 STOP_LINE = re.compile(r"\**Not converged after (\d+) review-pr pass(?:es)?(?: \(([^()\n]+)\))?\. Do not merge\.")
-OPEN_AT_STOP = re.compile(r"^[^\w\n]*Open at stop:[^\w\n]*(\d+)", re.MULTILINE)
+OPEN_AT_STOP = re.compile(r"^[^\w\n]*Open at stop:[^\w\n]*(\d+)[^\w\n]*$", re.MULTILINE)
 ALERT_LINE = re.compile(r"^> Not converged after ", re.MULTILINE)
 VERDICT_LINE = re.compile(r"^Reviewed with review-pr at .*Verdict: approved\.", re.MULTILINE)
 ACCESS_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -425,7 +425,7 @@ def command_post_stop(args):
     if not line or not line.group(2):
         fail('start the report with "Not converged after <n> review-pr passes (<stop signal>). Do not merge."')
     if not OPEN_AT_STOP.search(report):
-        fail('add an "Open at stop: <n>" line with the number of blocker and should findings that the last pass left '
+        fail('add an "Open at stop: <n>" line with one total, the number of blocker and should findings that the last pass left '
              "open, counted before any repair.")
     pr = fetch_pr(args)
     earlier = read_stops(pr)["stops"]

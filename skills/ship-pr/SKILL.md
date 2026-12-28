@@ -9,7 +9,7 @@ Follow [PR follow-through](pr-work.md) to take an existing PR or stack through r
 
 - Wait with one PR watcher, never your own polling loop: `watch_pull_request` in T3 Code, `pr.py wait` elsewhere.
 - Verify each bot finding against the code. Fix real bugs, dismiss the rest with a reason, and never hold a merge on CodeRabbit.
-- Prove each fix directly. Keep a permanent test only when it clears the repository's testing bar. Stop and check with the user when review fixes grow the PR meaningfully.
+- Prove each fix directly. Keep a permanent test only when it clears the repository's testing bar. Stop and check with the user when fixes for review comments grow the PR meaningfully, unless review-pr step 6 decides.
 - Fetch and check the base before calling a PR ready or merging, because the PR watcher does not report a PR that is behind its base.
 - Merge only when the user or a calling workflow authorized it. Otherwise report that the PR is ready.
 

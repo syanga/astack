@@ -571,7 +571,8 @@ class ReviewStopTests(unittest.TestCase):
 
     def test_a_posted_stop_records_how_many_findings_were_open_before_repair(self):
         github = ReviewStopGitHub()
-        for missing in (self.REPORT.replace("Open at stop: 1\n", ""), self.REPORT.replace(": 1", ": none")):
+        for missing in (self.REPORT.replace("Open at stop: 1\n", ""), self.REPORT.replace(": 1", ": none"),
+                        self.REPORT.replace(": 1", ": 1 blocker, 2 should")):
             with self.subTest(missing):
                 github.post_stop(missing)
                 self.assertEqual((github.exit_code, github.comments), (2, []))
