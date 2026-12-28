@@ -46,7 +46,7 @@ Inspect the returned snapshot or the wake's state; returning does not imply succ
 
 Finalizing ends when every in-scope PR has its repairs committed and pushed, current descriptions and review threads, and passing required checks. Required reviews must be complete and apply to each remote head, with no unresolved in-scope defects. Use the procedures above, routing stack changes through the designated owner.
 
-Honor explicit report-only, read-only, or local-only limits. If publication, verification, or a needed decision is blocked, report the unfinished PRs and the blocker. When a review-pr run ends in an unconverged stop, push its repairs. Then start the next run as review-pr step 6 allows, or stop and leave the remaining findings open.
+Honor explicit report-only, read-only, or local-only limits. If publication, verification, or a needed decision is blocked, report the unfinished PRs and the blocker. When a review-pr run ends in an unconverged stop, push its repairs and return to review-pr step 6. It posts the stop, then starts the next run or leaves the remaining findings open.
 
 ## Finish or merge
 

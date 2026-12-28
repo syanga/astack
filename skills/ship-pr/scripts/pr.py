@@ -96,6 +96,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 """
 
 STOP_LINE = re.compile(r"\**Not converged after (\d+) review-pr pass(?:es)?(?: \(([^()\n]+)\))?\. Do not merge\.")
+OPEN_AT_STOP = re.compile(r"^[^\w\n]*Open at stop:[^\w\n]*(\d+)", re.MULTILINE)
 ALERT_LINE = re.compile(r"^> Not converged after ", re.MULTILINE)
 VERDICT_LINE = re.compile(r"^Reviewed with review-pr at .*Verdict: approved\.", re.MULTILINE)
 ACCESS_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -398,8 +399,10 @@ def read_stops(pr):
         line = STOP_LINE.match(report.lstrip())
         if (line and ATTRIBUTION_HEADER.fullmatch(header.strip())
                 and (comment.get("viewerDidAuthor") or comment.get("authorAssociation") in ACCESS_ASSOCIATIONS)):
+            count = OPEN_AT_STOP.search(report)
             stops.append({"url": comment["url"], "at": comment["createdAt"], "passes": int(line.group(1)),
-                          "signal": line.group(2), "report": report.strip()})
+                          "signal": line.group(2), "open_at_stop": int(count.group(1)) if count else None,
+                          "report": report.strip()})
     approved_at = fetch_approved_at(owner, name, pr["number"]) if stops else None
     return {"stops": [stop for stop in stops if not approved_at or stop["at"] > approved_at],
             "closed_by_approval": [stop["url"] for stop in stops if approved_at and stop["at"] <= approved_at]}
@@ -421,6 +424,9 @@ def command_post_stop(args):
     line = STOP_LINE.match(report)
     if not line or not line.group(2):
         fail('start the report with "Not converged after <n> review-pr passes (<stop signal>). Do not merge."')
+    if not OPEN_AT_STOP.search(report):
+        fail('add an "Open at stop: <n>" line with the number of blocker and should findings that the last pass left '
+             "open, counted before any repair.")
     pr = fetch_pr(args)
     earlier = read_stops(pr)["stops"]
     if earlier and not has_answer(report, "No shared cause") and not (

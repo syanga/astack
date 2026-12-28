@@ -126,16 +126,16 @@ In report-only mode, finish with the report below without a direction assessment
 
 When a stop signal from step 5 fires, the run ends in an **unconverged stop**. That is not approval, and the PR must not merge. Assess the direction. Name the stop signal that fired. State whether open findings share a cause, whether fixes reopened earlier findings, and whether the direction misses a requirement. For a repeated root cause, recommend a design rethink or [correct](../correct/SKILL.md) instead of another local patch. When the open findings share a cause with an earlier stop from step 1, write a `Shared premise:` line that names in one sentence the premise that every failed repair shared. Add a `Replacement:` line that offers to replace that mechanism, with its cost, next to any local repair. When earlier stops share no cause with this one, write a `No shared cause:` line with the reason. Recommend keeping the direction with the repairs it still needs, or name a new direction.
 
-After finalizing the PR as the next paragraph describes, start a new run without asking the user when all of these hold, and report the stop and the restart in one line:
+In fix-and-review mode on an existing PR, [finalize the PR](../ship-pr/pr-work.md#finalize-reviewed-prs), including committing and pushing verified repairs. A fix made while finalizing, such as a CI fix, needs another pass when it changes behavior. Then add the verdict line or the unconverged alert that [posting.md](../ship-pr/posting.md) describes, unless the user limited publication. Without a PR, return the reviewed changes to the caller's delivery workflow.
+
+After an unconverged stop and its PR updates, start a new run without asking the user when all of these hold, and report the stop and the restart in one line:
 
 - Neither oscillation nor a repeated root cause fired.
 - Evidence settled every dispute.
-- The pass that ended this run left fewer `blocker` and `should` findings open, counted before any repair, than the pass that ended the previous unconverged stop on this change, or this is its first.
+- This stop's `Open at stop:` count is lower than the previous unconverged stop's on this change, or this is its first.
 - No open finding needs a product decision that no test settles.
 
-Otherwise ask the user how to proceed, and start a new run only as they direct.
-
-In fix-and-review mode on an existing PR, [finalize the PR](../ship-pr/pr-work.md#finalize-reviewed-prs), including committing and pushing verified repairs. A fix made while finalizing, such as a CI fix, needs another pass when it changes behavior. Then add the verdict line or the unconverged alert that [posting.md](../ship-pr/posting.md) describes, unless the user limited publication. Without a PR, return the reviewed changes to the caller's delivery workflow.
+Otherwise ask the user how to proceed, and start a new run only as they direct. Without a PR, decide before returning the changes.
 
 Report:
 
@@ -146,3 +146,4 @@ Report:
 - any required Tier 2 check with its skill and result, or why it did not run
 - the follow-ups. When findings repeat across passes from a shared cause, recommend running [correct](../correct/SKILL.md) as a separate hardening pass and name the mistake class and candidate structural check
 - on an unconverged stop, `Not converged after <n> review-pr passes (<stop signal>). Do not merge.` first, and the direction assessment last
+- on an unconverged stop, an `Open at stop: <n>` line with the number of `blocker` and `should` findings the last pass left open, counted before any repair

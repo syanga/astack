@@ -518,7 +518,8 @@ class ReviewStopGitHub(FakeGitHub):
 class ReviewStopTests(unittest.TestCase):
     ALERT = "> [!CAUTION]\n> Not converged after 2 review-pr passes (stalemate). Do not merge.\n\nBody."
     APPROVED = "Body.\n\nReviewed with review-pr at {}: 2 passes with R. Verdict: approved.\n".format(HEAD)
-    REPORT = "Not converged after 1 review-pr pass (repeated root cause). Do not merge.\n\nS1 is open.\n"
+    REPORT = ("Not converged after 1 review-pr pass (repeated root cause). Do not merge.\n\nS1 is open.\n"
+              "Open at stop: 1\n")
 
     def test_a_new_run_gets_the_report_of_every_earlier_stop(self):
         github = ReviewStopGitHub()
@@ -565,7 +566,19 @@ class ReviewStopTests(unittest.TestCase):
         github.stop(1, posted["body"], signed=False)
         github.comments[0]["url"] = url
         stop, = github.call("stops", "--pr", "12")["stops"]
-        self.assertEqual((stop["url"], stop["passes"], stop["signal"]), (url, 1, "repeated root cause"))
+        self.assertEqual((stop["url"], stop["passes"], stop["signal"], stop["open_at_stop"]),
+                         (url, 1, "repeated root cause", 1))
+
+    def test_a_posted_stop_records_how_many_findings_were_open_before_repair(self):
+        github = ReviewStopGitHub()
+        for missing in (self.REPORT.replace("Open at stop: 1\n", ""), self.REPORT.replace(": 1", ": none")):
+            with self.subTest(missing):
+                github.post_stop(missing)
+                self.assertEqual((github.exit_code, github.comments), (2, []))
+        self.assertIn("url", github.post_stop(self.REPORT.replace(": 1", ": **3**")))
+        github.stop(1, github.comments.pop()["body"], signed=False)
+        stop, = github.call("stops", "--pr", "12")["stops"]
+        self.assertEqual(stop["open_at_stop"], 3)
 
     def test_a_second_stop_must_say_whether_the_cause_is_shared(self):
         github = ReviewStopGitHub()
