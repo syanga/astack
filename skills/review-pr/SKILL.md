@@ -27,7 +27,7 @@ Keep any review the caller requires.
 5. For a visual change as [implement](../implement/SKILL.md) step 5 defines it, collect that step's head and shipped-page screenshots. Take them when they are missing.
 6. Run the checks that cover the change, reusing published results under [test results](../open-pr/test-results.md). Count staged, unstaged, and untracked files as changed since every published result. Record each result, marking runs on uncommitted work, and note checks that are missing or failed before review.
 7. Record the starting size of the change from step 2: `git diff --shortstat <base> <head>` when reviewing only committed PR state, or `git diff --shortstat <base>` plus the line count of in-scope untracked files when local edits are included.
-8. Set the pass cap to the number of passes the user names, or 8 by default. When an outer workflow resumes substantial implementation work after a converged run and later re-enters review-pr, start a fresh run with a new pass count while keeping any user-named cap. After an unconverged stop, start a new run only as the user directs.
+8. Set the pass cap to the number of passes the user names, or 8 by default. When an outer workflow resumes substantial implementation work after a converged run and later re-enters review-pr, start a fresh run with a new pass count while keeping any user-named cap. After an unconverged stop, start a new run only as step 6 allows.
 9. In fix-and-review mode on a PR, run `python3 "<ship-pr directory>/scripts/pr.py" stops --pr <n>`. It prints the report of each earlier unconverged stop that no later approval closed. Step 5 counts their open findings.
 
 ## 2. Reviewer
@@ -109,7 +109,7 @@ End the run in an **unconverged stop** in step 6 as soon as any of these stop si
 
 - **Oscillation.** A review fix reopens a previously resolved finding, or two consecutive passes each find a regression that a review fix caused.
 - **Stalemate.** The same `blocker` or `should` finding stays open across two consecutive passes, unfixed after a repair attempt or deadlocked in dispute.
-- **Repeated root cause.** A pass raises `blocker` or `should` findings from the same underlying design flaw, rather than isolated bugs, as the pass before it or as an open finding of an earlier stop from step 1.
+- **Repeated root cause.** A pass raises `blocker` or `should` findings from the same underlying design flaw, rather than isolated bugs, as the pass before it or as an open finding of an earlier stop from step 1. A finding that stays open after an incomplete repair is the same finding, not a new one from a shared flaw.
 - **Scope bloat.** Cumulative review fixes add more than a quarter of the starting size in changed lines, or add a file the change did not touch before review.
 - **Pass cap.** The run reaches the pass cap from step 1 with an open `blocker` or `should` finding, or with a behavior-changing fix after that pass.
 
@@ -124,7 +124,16 @@ In report-only mode, finish with the report below without a direction assessment
 - No `blocker` or `should` finding remains open.
 - All required checks pass.
 
-When a stop signal from step 5 fires, the run ends in an **unconverged stop**. That is not approval, and the PR must not merge. Assess the direction. Name the stop signal that fired. State whether open findings share a cause, whether fixes reopened earlier findings, and whether the direction misses a requirement. For a repeated root cause, recommend a design rethink or [correct](../correct/SKILL.md) instead of another local patch. When the open findings share a cause with an earlier stop from step 1, write a `Shared premise:` line that names in one sentence the premise that every failed repair shared. Add a `Replacement:` line that offers to replace that mechanism, with its cost, next to any local repair. When earlier stops share no cause with this one, write a `No shared cause:` line with the reason. Recommend keeping the direction with the repairs it still needs, or name a new direction. Then ask the user how to proceed, and start a new run only as they direct.
+When a stop signal from step 5 fires, the run ends in an **unconverged stop**. That is not approval, and the PR must not merge. Assess the direction. Name the stop signal that fired. State whether open findings share a cause, whether fixes reopened earlier findings, and whether the direction misses a requirement. For a repeated root cause, recommend a design rethink or [correct](../correct/SKILL.md) instead of another local patch. When the open findings share a cause with an earlier stop from step 1, write a `Shared premise:` line that names in one sentence the premise that every failed repair shared. Add a `Replacement:` line that offers to replace that mechanism, with its cost, next to any local repair. When earlier stops share no cause with this one, write a `No shared cause:` line with the reason. Recommend keeping the direction with the repairs it still needs, or name a new direction.
+
+After finalizing the PR as the next paragraph describes, start a new run without asking the user when all of these hold, and report the stop and the restart in one line:
+
+- Neither oscillation nor a repeated root cause fired.
+- Evidence settled every dispute.
+- The pass that ended this run left fewer `blocker` and `should` findings open, counted before any repair, than the pass that ended the previous unconverged stop on this change, or this is its first.
+- No open finding needs a product decision that no test settles.
+
+Otherwise ask the user how to proceed, and start a new run only as they direct.
 
 In fix-and-review mode on an existing PR, [finalize the PR](../ship-pr/pr-work.md#finalize-reviewed-prs), including committing and pushing verified repairs. A fix made while finalizing, such as a CI fix, needs another pass when it changes behavior. Then add the verdict line or the unconverged alert that [posting.md](../ship-pr/posting.md) describes, unless the user limited publication. Without a PR, return the reviewed changes to the caller's delivery workflow.
 

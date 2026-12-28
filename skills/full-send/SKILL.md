@@ -46,7 +46,7 @@ An **assumed decision** is a delegated reversible pick (architect candidate, sco
 
 ## 4. Gates
 
-Gates are unsettled deploy, live-system, destructive, or secrets actions, missing access, an unverifiable implement step 5 check (unless waived in step 1), an unrequested relaxation of a check, budget, allowlist, or threshold outside orchestrate, a human change request, a missing approval not cleared by [admin merge](#5-merge), a [review-pr](../review-pr/SKILL.md) unconverged stop, or a silent review bot.
+Gates are unsettled deploy, live-system, destructive, or secrets actions, missing access, an unverifiable implement step 5 check (unless waived in step 1), an unrequested relaxation of a check, budget, allowlist, or threshold outside orchestrate, a human change request, a missing approval not cleared by [admin merge](#5-merge), a [review-pr](../review-pr/SKILL.md) unconverged stop that its step 6 sends to the user, or a silent review bot.
 
 On orchestrate, park gates via [orchestrate's escalation](../orchestrate/SKILL.md#escalation). Otherwise track each [decision request](../decision-requests/SKILL.md) in `<store>/open-decisions.md` with artifacts in the store. Continue unblocked work. When blocked, run `run_state.py update --store "<store>" --status waiting_gate`, ask via the question tool if available (or end the turn with the request), and send a push notification.
 
