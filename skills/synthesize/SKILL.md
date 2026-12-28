@@ -24,7 +24,7 @@ Run the helper as `python3 "<this skill's directory>/scripts/synth.py" <command>
 Files that the user supplied for this task are not a library, so opening them by path needs no lookup. For a saved library, work in this order:
 
 1. **Look up the name, and wait for the result.** Run `synth.py library list`. It prints each name, alias, and ID without opening a library. Exit code 3 means that none exist yet. If you cannot run the helper, use a glob that returns paths only and has the exact name or ID as one whole folder. If you know of an index of names, read that file instead.
-2. **Search inside that library only.** With the helper, pass `--library "<name>"` to every command. Upper and lower case do not matter there. Without the helper, give every text search the folder you found as its path. A search with no path, or with a parent folder, returns text from other libraries.
+2. **Search inside that library only.** With the helper, pass `--library "<name>"` to `add`, `accept`, `search`, `open`, and `coverage`. A `library` command takes the name directly, as in `synth.py library show "<name>"`. Upper and lower case do not matter in a name. Without the helper, give every text search the folder you found as its path. A search with no path, or with a parent folder, returns text from other libraries.
 
    ```text
    Glob  pattern: **/Field Notes/**
@@ -87,7 +87,7 @@ Open a second library only when the user asks you to compare or combine them.
    }
    ```
 
-   Cover only what you inspected. The other kinds are `reported result` and `inference`. A source added with `--no-keep` takes those two kinds only. Record each range you could not inspect as a gap. A packet may hold only gaps. Running the same command again is safe.
+   Cover only what you inspected. The other kinds are `reported result` and `inference`. A source added with `--no-keep` takes those two kinds only. If the source states no `conditions` or `limits` for a finding, omit that field, because an empty value is refused. Record each range you could not inspect as a gap. A packet may hold only gaps. Running the same command again is safe.
 4. **Write the workflow.** Give each step its locator, the conditions and exceptions that apply to it, and a check. Say which steps the evidence supports, which you adapted, and which are open. Include the user's own past attempts. For each conflict that changes a decision, name the source that first made the claim and what it says, the sources that only repeat it, and the direct evidence against it, each with a locator. Say why your choice follows from the evidence. Being first or often repeated is not evidence.
 5. **Connect each open gap to the decision.** [State what is missing](#state-what-is-missing).
 6. **Save the answer.** Include the question, the conflicts, what you searched and left out, the cutoff date, and the gaps as of this library revision. Use a stable locator, so a later answer becomes a new revision of this one.
