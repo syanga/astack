@@ -19,7 +19,7 @@ Act on checks, comments, and reviews newer than the latest push. Review bodies c
 - Dismiss a false positive or a low-value request with a written reason, then resolve its thread.
 - Fix confirmed defects freely, but never dismiss a security, privacy, auth, billing, data-retention, permission-boundary, migration, schema, idempotency, or concurrency finding without code or test proof that disproves it. If you can neither disprove nor fix it, ask the user.
 
-Keep the PR small. Prove each fix directly, with a reproduction, a scenario run, or a temporary test. Keep a permanent test only when it guards a realistic regression that existing checks miss and clears the repository's testing bar; read [test-behavior-not-implementation.md](../principles/test-behavior-not-implementation.md) before adding one. Prefer deleting or narrowing code to adding guards, helpers, or options. When review fixes grow the PR meaningfully, as `git diff --shortstat origin/<base branch>...HEAD` shows, stop and check with the user before doing more.
+Keep the PR small. Prove each fix directly, with a reproduction, a scenario run, or a temporary test. Keep a permanent test only when it guards a realistic regression that existing checks miss and clears the repository's testing bar; read [test-behavior-not-implementation.md](../principles/test-behavior-not-implementation.md) before adding one. Prefer deleting or narrowing code to adding guards, helpers, or options. When fixes for review comments grow the PR meaningfully, as `git diff --shortstat origin/<base branch>...HEAD` shows, stop and check with the user before doing more. For review-pr's own fixes, its scope-bloat signal and step 6 decide instead.
 
 Use `pr.py reply --thread <id> --body-file <file> --model <model name>` for replies and `pr.py resolve --thread <id>` after addressing a thread. The helper adds the attribution that [posting.md](posting.md) describes.
 
@@ -46,7 +46,7 @@ Inspect the returned snapshot or the wake's state; returning does not imply succ
 
 Finalizing ends when every in-scope PR has its repairs committed and pushed, current descriptions and review threads, and passing required checks. Required reviews must be complete and apply to each remote head, with no unresolved in-scope defects. Use the procedures above, routing stack changes through the designated owner.
 
-Honor explicit report-only, read-only, or local-only limits. If publication, verification, or a needed decision is blocked, report the unfinished PRs and the blocker. When a review-pr run ends in an unconverged stop, push its repairs and stop. Leave the remaining findings open.
+Honor explicit report-only, read-only, or local-only limits. If publication, verification, or a needed decision is blocked, report the unfinished PRs and the blocker. When a review-pr run ends in an unconverged stop, push its repairs and return to review-pr step 6. It posts the stop, then starts the next run or leaves the remaining findings open.
 
 ## Finish or merge
 
