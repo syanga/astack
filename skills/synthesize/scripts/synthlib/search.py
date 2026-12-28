@@ -36,13 +36,16 @@ def require(connection, library, table, column, value):
 
 
 def passage_text(connection, source_revision_id, anchor):
-    """Return the saved text at the anchor, cut to its lines when each unit is a line, or None when text is missing."""
+    """Return the saved text at the anchor, or None when it is missing or a segment cannot be cut to the anchor."""
+    units = {extent["channel"]: extent["unit"] for extent in extents_of(connection, source_revision_id)}
     parts = []
     for row in overlapping_segments(connection, source_revision_id, anchor):
         if row["text"] is None:
             return None
         lines = row["text"].split("\n")
-        if len(lines) == row["last"] - row["first"] + 1:
+        if row["first"] < anchor["first"] or row["last"] > anchor["last"]:
+            if units[anchor["channel"]] != "line" or len(lines) != row["last"] - row["first"] + 1:
+                return None
             lines = lines[max(0, anchor["first"] - row["first"]):anchor["last"] - row["first"] + 1]
         parts += lines
     return "\n".join(parts) if parts else None

@@ -28,21 +28,33 @@ def data_root():
 
 @contextmanager
 def catalog_to_write():
+    """The tables are committed first, so a write that fails or dies leaves a catalog that can still be read."""
     store.private_folder(data_root())
     path = data_root() / "catalog.sqlite"
-    with store.storage_errors(path), closing(store.connect(path, "rwc")) as catalog, store.transaction(catalog):
-        for statement in CATALOG:
-            catalog.execute(statement)
-        yield catalog
+    with store.storage_errors(path), closing(store.connect(path, "rwc")) as catalog:
+        with store.transaction(catalog):
+            for statement in CATALOG:
+                catalog.execute(statement)
+        with store.transaction(catalog):
+            yield catalog
 
 
 @contextmanager
 def catalog_to_read():
     path = data_root() / "catalog.sqlite"
-    if not path.exists():
-        raise Refusal(3, "there are no libraries in {}".format(data_root()), libraries=[])
-    with store.storage_errors(path), closing(store.connect_to_read(path)) as catalog:
-        yield catalog
+    if path.exists():
+        with store.storage_errors(path), closing(store.connect_to_read(path)) as catalog:
+            if has_libraries(catalog):
+                yield catalog
+                return
+    raise Refusal(3, "there are no libraries in {}".format(data_root()), libraries=[])
+
+
+def has_libraries(catalog):
+    """No tables is a new root only while no library folder exists. After that, the catalog is damaged."""
+    if catalog.execute("SELECT 1 FROM sqlite_master").fetchone() is None and not (data_root() / "libraries").exists():
+        return False
+    return catalog.execute("SELECT 1 FROM libraries").fetchone() is not None
 
 
 def clean_name(text):

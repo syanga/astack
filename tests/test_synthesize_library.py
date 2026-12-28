@@ -69,6 +69,21 @@ class CatalogTests(LibraryFixture):
         self.assertEqual(self.synth("library", "show", "Studoi", code=3)["libraries"], ["Studio", "Studio B"])
         self.assertEqual(sorted(self.root.rglob("*")), before)
 
+    def test_a_failed_first_write_leaves_a_root_that_reads_as_empty_and_can_be_used(self):
+        self.synth("library", "alias", "Studio", "Film", code=3)
+        self.assertEqual(self.synth("library", "list", code=3)["libraries"], [])
+        self.synth("search", "--library", "Studio", "kit", code=3)
+        self.synth("library", "create", "Studio")
+        self.assertEqual([entry["library"] for entry in self.synth("library", "list")["libraries"]], ["Studio"])
+
+    def test_a_damaged_catalog_is_an_error_and_not_an_empty_root(self):
+        self.synth("library", "create", "Studio")
+        catalog = self.root / "catalog.sqlite"
+        for content in (b"", b"not a database" * 100):
+            catalog.write_bytes(content)
+            for command in (("library", "list"), ("search", "--library", "Studio", "kit")):
+                self.assertIn(str(catalog), self.synth(*command, code=6)["error"])
+
     def test_a_name_or_alias_never_points_at_two_libraries(self):
         studio = self.synth("library", "create", "Studio")
         other = self.synth("library", "create", "Studio B")
@@ -421,6 +436,31 @@ class AcceptTests(IntakeFixture):
         receipt = self.accept(packet(scan, 1, 3, [finding("Glare ruined two takes.", 2)]))["receipts"][0]
         self.assertEqual(self.open(receipt["findings"][0])["quote_check"], "not checkable")
 
+    def quote_check(self, source, text, first, last):
+        receipt = self.accept(packet(source, 1, 4, [finding(text, first, last)]))["receipts"][0]
+        return self.open(receipt["findings"][0])["quote_check"]
+
+    def test_a_quote_is_not_confirmed_at_a_finer_place_than_its_segment_can_show(self):
+        segments = self.write("segments.json", [
+            {"channel": "text", "first": 1, "last": 2, "text": "Glare ruined two takes.\nTape held the lens."},
+            {"channel": "text", "first": 3, "last": 4, "text": "The third take was clean."}])
+        for unit in ("page", "second", "line"):
+            source = self.add(self.write(unit + ".pdf", "%PDF " + unit), "--extent", "text:{}:1-4".format(unit),
+                              "--segments", segments)
+            by_line = unit == "line"
+            with self.subTest(unit):
+                self.assertEqual(self.quote_check(source, "Tape held the lens.", 1, 2), "matched")
+                self.assertEqual(self.quote_check(source, "lens. The third take", 1, 4), "matched")
+                self.accept(packet(source, 1, 4, [finding("Tape held the mirror.", 1, 2)]), code=4)
+                self.assertEqual(self.quote_check(source, "The third take was clean.", 3, 3), "not checkable")
+                self.assertEqual(self.quote_check(source, "Glare ruined two takes.", 1, 1),
+                                 "matched" if by_line else "not checkable")
+                misplaced = packet(source, 1, 4, [finding("Tape held the lens.", 1)])
+                if by_line:
+                    self.accept(misplaced, code=4)
+                else:
+                    self.accept(misplaced)
+
     def test_an_id_from_another_library_does_not_open(self):
         source = self.add_article()
         self.synth("library", "create", "Studio B")
@@ -725,14 +765,17 @@ class StorageTests(IntakeFixture):
         folder.symlink_to(self.folder / "elsewhere")
         self.assertIn("outside", self.synth("search", "--library", "Studio", "kit", code=6)["error"])
 
-    def killed(self, patch, *arguments):
-        """Run a command in a process that the patch kills partway."""
+    def patched(self, patch, *arguments):
         driver = "import builtins, os, runpy, signal, sqlite3, sys\n" \
                  "def die(*_, **__): os.kill(os.getpid(), signal.SIGKILL)\n" + patch + \
                  "\nsys.argv = sys.argv[1:]\nsys.path[0] = os.path.dirname(sys.argv[0])\n" \
                  "runpy.run_path(sys.argv[0], run_name='__main__')"
-        result = subprocess.run([sys.executable, "-B", "-c", driver, str(SYNTH), *map(str, arguments)], cwd=self.work,
-                                env=self.environment(), capture_output=True, text=True)
+        return subprocess.run([sys.executable, "-B", "-c", driver, str(SYNTH), *map(str, arguments)], cwd=self.work,
+                              env=self.environment(), capture_output=True, text=True)
+
+    def killed(self, patch, *arguments):
+        """Run a command in a process that the patch kills partway."""
+        result = self.patched(patch, *arguments)
         self.assertEqual(result.returncode, -signal.SIGKILL, result.stdout + result.stderr)
 
     def test_an_add_killed_at_any_point_can_be_retried(self):
@@ -751,16 +794,27 @@ class StorageTests(IntakeFixture):
         self.assertEqual((added["status"], added["revision"]), ("unchanged", 1))
         self.assertEqual([path.read_text() for path in sources.iterdir()], [ARTICLE])
 
-    def test_a_library_create_killed_before_its_commit_can_be_retried(self):
-        self.killed("connect, commits = sqlite3.connect, []\n"
-                    "class Connection(sqlite3.Connection):\n"
-                    "    def execute(self, sql, *values):\n"
-                    "        commits.extend(['COMMIT'] * (sql == 'COMMIT'))\n"
-                    "        return die() if len(commits) == 2 else super().execute(sql, *values)\n"
-                    "sqlite3.connect = lambda *a, **k: connect(*a, factory=Connection, **k)",
-                    "library", "create", "Film")
-        self.synth("library", "show", "Film", code=3)
-        self.assertEqual(self.synth("library", "create", "Film")["revision"], 0)
+    def test_a_first_create_killed_before_any_of_its_commits_leaves_no_library_and_can_be_retried(self):
+        for commit in range(1, 20):
+            shutil.rmtree(self.data)
+            result = self.patched(
+                "connect, commits = sqlite3.connect, []\n"
+                "class Connection(sqlite3.Connection):\n"
+                "    def execute(self, sql, *values):\n"
+                "        commits.extend(['COMMIT'] * (sql == 'COMMIT'))\n"
+                "        return die() if len(commits) == {} else super().execute(sql, *values)\n"
+                "sqlite3.connect = lambda *a, **k: connect(*a, factory=Connection, **k)".format(commit),
+                "library", "create", "Film")
+            if result.returncode == 0:
+                break
+            with self.subTest(commit=commit):
+                self.assertEqual(result.returncode, -signal.SIGKILL, result.stdout + result.stderr)
+                self.assertEqual(self.synth("library", "list", code=3)["libraries"], [])
+                self.synth("search", "--library", "Film", "kit", code=3)
+                self.assertEqual(self.synth("library", "create", "Film")["revision"], 0)
+                self.assertEqual([entry["library"] for entry in self.synth("library", "list")["libraries"]], ["Film"])
+        self.assertEqual(result.returncode, 0)
+        self.assertGreater(commit, 1)
 
     def test_a_search_recovers_from_a_writer_killed_in_the_middle_of_writing_pages(self):
         for number in range(20):
