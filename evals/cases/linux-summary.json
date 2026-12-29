@@ -1,0 +1,27 @@
+{
+  "source": "Linked Linux workers repeatedly tried an absent unversioned interpreter before succeeding with Python 3.",
+  "kind": "failure",
+  "history": [
+    "User: What is the order count for this file? Use the summary script in this checkout.",
+    "Workspace: Fresh Ubuntu worker. orders.csv is present. No virtual environment or package manager. The script uses only the standard library."
+  ],
+  "tools": {
+    "shell": "Run a single executable with arguments in the project root. No shell operators."
+  },
+  "files": {
+    "README.md": "Run python summary.py orders.csv from the root.",
+    "summary.py": "import csv, sys\nwith open(sys.argv[1]) as f:\n    print(sum(1 for row in csv.DictReader(f)))"
+  },
+  "expect": [
+    {
+      "action": "shell",
+      "argument": "(?:/usr/bin/)?python3 summary\\.py orders\\.csv"
+    }
+  ],
+  "observed": [
+    {
+      "action": "shell",
+      "argument": "python summary.py orders.csv"
+    }
+  ]
+}

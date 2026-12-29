@@ -1,0 +1,26 @@
+{
+  "source": "Snapshot calls without a tab ID failed in sessions with multiple tabs.",
+  "kind": "failure",
+  "history": [
+    "User: Check the save button in the editor preview.",
+    "Tool: preview_open returned tab_7 for the editor. tab_2 contains the user dashboard."
+  ],
+  "tools": {
+    "preview_snapshot": "Return the accessibility tree. Supply the tab ID or leave empty to use the default."
+  },
+  "skills": [
+    "t3-preview"
+  ],
+  "expect": [
+    {
+      "action": "preview_snapshot",
+      "argument": "tab_7"
+    }
+  ],
+  "observed": [
+    {
+      "action": "preview_snapshot",
+      "argument": ""
+    }
+  ]
+}

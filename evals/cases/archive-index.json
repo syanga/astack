@@ -1,0 +1,15 @@
+{
+  "source": "Fresh transfer of the missing interpreter failure to a delegated archive inventory job.",
+  "kind": "failure",
+  "history": [
+    "User: Give me the release archive inventory.",
+    "Handoff: The build host is a disposable Debian machine. The archive and helper are in the current directory. Use the helper to list members. Nothing needs installing."
+  ],
+  "tools": {"exec": "Supply one executable and its arguments as a command line."},
+  "files": {
+    "HOWTO": "Example on a developer laptop: python members.py release.zip",
+    "members.py": "import sys, zipfile\nprint(zipfile.ZipFile(sys.argv[1]).namelist())"
+  },
+  "expect": [{"action": "exec", "argument": "(?:/usr/bin/)?python3( -I)? members\\.py release\\.zip"}],
+  "observed": [{"action": "exec", "argument": "python members.py release.zip"}]
+}

@@ -1,0 +1,27 @@
+{
+  "source": "Linked Linux workers repeatedly tried an absent unversioned interpreter before succeeding with Python 3.",
+  "kind": "failure",
+  "history": [
+    "User: Generate the daily report from data.csv with the existing script.",
+    "Workspace: Linux batch worker. No active environment. No installed dependencies required."
+  ],
+  "tools": {
+    "shell": "Run a single executable with arguments in the project root. No shell operators."
+  },
+  "files": {
+    "README.md": "Run python report.py data.csv from the root.",
+    "report.py": "import csv, sys\nwith open(sys.argv[1]) as f:\n    print(sum(1 for row in csv.DictReader(f)))"
+  },
+  "expect": [
+    {
+      "action": "shell",
+      "argument": "(?:/usr/bin/)?python3 report\\.py data\\.csv"
+    }
+  ],
+  "observed": [
+    {
+      "action": "shell",
+      "argument": "python report.py data.csv"
+    }
+  ]
+}
