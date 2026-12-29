@@ -329,20 +329,33 @@ class DossierTests(LinkFixture):
                 against = {entry["against"] for entry in item["links"]}
                 self.assertIn(self.trace(target)["record"]["id"], against)
 
-    def test_a_challenge_to_a_finding_that_a_source_reports_reaches_what_rests_on_the_source(self):
-        contrary = self.oppose("qualifies", self.held)
-        digest, (retold, own) = self.save("digest", "The trial held the frame.", "Our own bench test held too.")
-        repost, (copied,) = self.save("repost", "A digest says that the frame held.")
-        self.link(link(digest, "reports", self.held), link(repost, "reports", digest), link(own, "reports", "bench"),
-                  link(retold, "supports", "told"), link(copied, "supports", "copied"), link(own, "supports", "own"),
-                  studies=[{"name": "bench", "text": "A bench test."}],
-                  claims=[{**CLAIM, "name": name} for name in ("told", "copied", "own")])
-        for name, expected in (("told", [contrary]), ("copied", [contrary]), ("own", [])):
+    def test_a_dispute_reaches_another_finding_only_over_a_link_between_the_findings(self):
+        rebuttal, (rain, cost, planned, checked) = self.save(
+            "rebuttal", "Rain erased the marks.", "The kit cost six dollars.", "Our plan reuses the forty sessions.",
+            "Our bench test agrees with the forty sessions.")
+        _, (copied,) = self.save("repost", "A rebuttal says that the kit was cheap.")
+        _, (caveat,) = self.save("caveat", "Only heavy rain erases the marks.")
+        reported = link(rebuttal, "reports", self.held)
+        support = {"rain": rain, "cost": cost, "copied": copied, "planned": planned, "checked": checked}
+        self.link(reported, link(rebuttal, "reports", "hallam"), link(copied, "reports", rebuttal),
+                  link(rain, "challenges", self.held), link(caveat, "qualifies", rain),
+                  link(planned, "derives", self.held), link(self.held, "supports", checked),
+                  *(link(found, "supports", name) for name, found in support.items()),
+                  claims=[{**CLAIM, "name": name} for name in support])
+        both = {"forty", "hallam"}
+        for name, challenges, qualifies, studies in (
+                ("one-pass-is-enough", [rain], [], {"forty"}), ("rain", [], [caveat], both), ("cost", [], [], both),
+                ("copied", [], [], both), ("planned", [rain], [], {"forty"}), ("checked", [rain], [], both)):
             with self.subTest(name):
                 claim = self.claim(name)
-                self.assertEqual(self.evidence(claim["qualifies"]), expected)
-                self.assertEqual(claim["opposition"]["qualifies"], len(expected))
-                self.assertEqual(self.trace(name)["opposition"]["qualifies"], len(expected))
+                self.assertEqual(self.evidence(claim["challenges"]), challenges)
+                self.assertEqual(self.evidence(claim["qualifies"]), qualifies)
+                self.assertEqual([claim["opposition"][kind] for kind in ("challenges", "qualifies")],
+                                 [len(challenges), len(qualifies)])
+                self.assertEqual({study["study"] for group in claim["supports"] for study in group["studies"]}, studies)
+        self.assertEqual(self.link(reported)["links"][0]["status"], "unchanged")
+        self.assertIn((rebuttal, "reports", self.held),
+                      [(step["from"], step["kind"], step["to"]) for step in self.trace("cost")["basis"]])
 
     def test_support_for_a_premise_is_not_support_for_the_conclusion(self):
         self.link(link("cheap", "derives", "one-pass-is-enough"), link("one-pass-is-enough", "supports", "cheap"),
@@ -575,35 +588,48 @@ class LinkedSearchTests(LinkFixture):
         self.save("more-kits", *["A kit. Kit {}.".format(number) for number in range(6, 90)])
         check("far from the hits, among many challenges")
 
-    def test_a_challenge_to_a_finding_that_a_source_reports_is_found_from_the_findings_of_the_source(self):
+    def test_a_rebuttal_neither_opposes_itself_nor_hides_the_challenge_to_it(self):
+        rebuttal, (rain, cost) = self.save("rebuttal", "Rain erased the marks.", "The gear was six dollars.")
+        self.link(link(rebuttal, "reports", self.held[1]), link(rain, "challenges", self.held[1]),
+                  link(rain, "supports", "rain"), link(cost, "supports", "cheap"),
+                  link(self.contrary, "challenges", "rain"),
+                  claims=[{**CLAIM, "name": "rain"}, {**CLAIM, "name": "cheap"}])
+        with self.subTest("the rebuttal"):
+            found = self.search("Rain", "--limit", 2)
+            self.assertEqual((found["hits"][-1]["id"], found["hits"][-1]["label"]), (self.contrary, "linked"))
+            self.assertEqual(found["opposition"], {"questions": ["one-pass"], "challenges": 1, "qualifies": 0})
+        with self.subTest("another finding of the same source"):
+            found = self.search(cost)
+            self.assertEqual([hit["id"] for hit in found["hits"]], [cost])
+            self.assertEqual(found["opposition"], {"questions": ["one-pass"], "challenges": 0, "qualifies": 0,
+                                                   "note": "no opposition recorded in this scope"})
+
+    def test_a_buried_match_leads_to_a_dispute_only_over_a_link_between_the_findings(self):
         remark = "A long remark about tripods, lenses, benches, cables, lamps, and tape: the {} crew had a kit."
-        digest, (low, own) = self.save("digest", remark.format("first"), remark.format("second"))
-        repost, (copied,) = self.save("repost", remark.format("third"))
-        self.link(link(digest, "reports", self.held[1]), link(own, "reports", "hallam"),
-                  link(low, "supports", "cheap"), link(own, "supports", "quiet"), link(copied, "supports", "later"),
+        digest, (low, aside) = self.save("digest", remark.format("first"), remark.format("second"))
+        _, (copied,) = self.save("repost", remark.format("third"))
+        self.link(link(digest, "reports", self.held[1]), link(copied, "reports", digest),
+                  link(low, "supports", "cheap"), link(aside, "supports", "quiet"), link(copied, "supports", "later"),
                   link(self.contrary, "challenges", self.held[1]),
                   questions=[{"name": name, "text": name} for name in ("cost", "noise", "wear")],
                   claims=[{**CLAIM, "name": claim, "question": question} for claim, question in (
                       ("cheap", "cost"), ("quiet", "noise"), ("later", "wear"))])
-        self.assertEqual(self.search(low)["hits"][-1]["id"], self.contrary)
-        self.assertEqual(self.search(own)["opposition"], {"questions": ["noise"], "challenges": 0, "qualifies": 0,
-                                                          "note": "no opposition recorded in this scope"})
         self.save("kits", *["A kit. Kit {}.".format(number) for number in range(6)])
         scan = self.environment(PYTHONPATH=python_path_without_fts5(self.folder))
 
-        def check(case, question):
+        def check(case, questions):
             for env in (None, scan):
                 with self.subTest(case, scan=env is scan):
                     found = self.search("kit spanner", "--limit", 2, env=env)
-                    self.assertTrue({low, own, copied}.isdisjoint(hit["id"] for hit in found["hits"]))
-                    self.assertEqual((found["hits"][-1]["id"], found["hits"][-1]["label"]), (self.contrary, "linked"))
-                    self.assertEqual(found["opposition"], {"questions": question, "challenges": 1, "qualifies": 0})
+                    self.assertTrue({low, aside, copied}.isdisjoint(hit["id"] for hit in found["hits"]))
+                    self.assertEqual(self.contrary in [hit["id"] for hit in found["hits"]], bool(questions))
+                    self.assertEqual((found["opposition"]["questions"], found["opposition"]["challenges"]),
+                                     (questions, len(questions)))
 
-        check("few challenges", ["cost"])
-        self.link(link(repost, "reports", digest))
-        self.assertEqual(self.search(copied)["opposition"], {"questions": ["wear"], "challenges": 1, "qualifies": 0})
-        check("few challenges, one through a repost", ["cost", "wear"])
         others = ["other-{}".format(number) for number in range(201)]
+        check("no link between the findings", [])
+        self.link(link(low, "derives", self.held[1]))
+        check("few challenges", ["cost"])
         self.link(*(link(self.contrary, "challenges", name) for name in others),
                   claims=[{**CLAIM, "name": name} for name in others])
         self.save("more-kits", *["A kit. Kit {}.".format(number) for number in range(6, 90)])

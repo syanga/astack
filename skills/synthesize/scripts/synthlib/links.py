@@ -278,26 +278,18 @@ STANDING = """coalesce((SELECT CASE WHEN source_id != coalesce(?, source_id) THE
         WHERE newer.kind = 'supersedes' AND newer.to_id IN (links.from_id, source_id)) END
     FROM passages JOIN source_revisions USING (source_revision_id) WHERE passage_id = links.from_id), {0})""".format(
     UNLISTABLE)
-# As in `inherited_sources`, a finding that names no origin of its own has the origins of its source.
-OWN_ORIGIN = "SELECT 1 FROM links AS own WHERE own.from_id = {} AND own.kind IN ('derives', 'reports')"
 RELIED_ON = """WITH RECURSIVE relied_on (record) AS (
       SELECT * FROM (VALUES {{}}) UNION
-      SELECT CASE kind WHEN 'supports' THEN from_id ELSE to_id END FROM relied_on CROSS JOIN links
-      ON kind IN ('derives', 'reports') AND substr(to_id, 1, 3) IN ('clm', 'fnd', 'src') AND from_id IN (record, (
-          SELECT source_id FROM passages JOIN source_revisions USING (source_revision_id)
-          WHERE passage_id = record AND NOT EXISTS ({})))
-        OR kind = 'supports' AND to_id = record)
+      SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM relied_on CROSS JOIN links
+      ON from_id = record AND kind IN ('derives', 'reports') AND substr(to_id, 1, 3) IN ('clm', 'fnd')
+        OR to_id = record AND kind = 'supports')
     SELECT links.rowid AS position, links.*, {} AS standing FROM relied_on CROSS JOIN links ON to_id = record
-    WHERE kind IN ('challenges', 'qualifies')""".format(OWN_ORIGIN.format("record"), STANDING)
-INHERITS = """source_revisions CROSS JOIN packets USING (source_revision_id) CROSS JOIN findings USING (packet_id)
-      WHERE source_id = record AND NOT EXISTS ({})""".format(OWN_ORIGIN.format("finding_id"))
-CONTESTED = """WITH RECURSIVE reached (record) AS (
-      {{}} UNION
-      SELECT CASE kind WHEN 'supports' THEN to_id ELSE from_id END FROM reached CROSS JOIN links
-      ON kind IN ('derives', 'reports') AND to_id IN (SELECT record UNION ALL SELECT finding_id FROM {0})
-        OR kind = 'supports' AND from_id IN (SELECT record UNION ALL SELECT finding_id FROM {0})),
-    contested (record) AS (
-      SELECT record FROM reached UNION SELECT finding_id FROM reached CROSS JOIN {0})""".format(INHERITS)
+    WHERE kind IN ('challenges', 'qualifies')""".format(STANDING)
+CONTESTED = """WITH RECURSIVE contested (record) AS (
+      {} UNION
+      SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM contested CROSS JOIN links
+      ON to_id = record AND kind IN ('derives', 'reports') AND substr(from_id, 1, 3) IN ('clm', 'fnd')
+        OR from_id = record AND kind = 'supports')"""
 LEADING_FINDINGS = CONTESTED.format(
     "SELECT to_id FROM links WHERE kind IN ('challenges', 'qualifies') AND {} = ?".format(STANDING)) + """
     SELECT record AS finding FROM contested WHERE substr(record, 1, 3) = 'fnd' UNION
@@ -733,8 +725,13 @@ def register(commands):
         "text}], claims: [{name, question, text, scope}], links: [{from, kind, to, reason}], exclusions: [{question, "
         "record, reason}]}. Every part but the author is optional. A link and an exclusion name a record by its ID or "
         "its name. Findings and claims support, challenge, or qualify a claim or a finding. A source or a finding "
-        "reports a study, a source, or a finding. A record derives from or supersedes another of its own type. Give "
-        "a study unknown_dependence, with the reason, when nobody can tell whether it repeats another study. "
+        "reports a study, a source, or a finding. A record derives from or supersedes another of its own type. A "
+        "dispute reaches another finding only over a link between the two findings. Record that one relies on the "
+        "other in one of two ways. Let the other support it, which keeps the studies of its source. Or let it derive "
+        "from or report the other, which gives it the studies of the other and not those of its source. A finding "
+        "that only disputes another needs just the challenge. A source that reports a finding shows where its "
+        "studies come from and carries no dispute. Give a study unknown_dependence, with the reason, when nobody can "
+        "tell whether it repeats another study. "
         "Everything in the file is saved together, or nothing."))
     linking.add_argument("file", type=Path)
     root.library_option(linking)
@@ -755,7 +752,8 @@ def register(commands):
     tracing = commands.add_parser("trace", help="follow the links from one record both ways, with the reasons",
                                   description=(
         "The basis is what the record rests on, back to the studies. The effects are what rests on the record. The "
-        "opposition lists each challenge and qualification of any record on the way."))
+        "opposition lists each challenge and qualification of any record on the way. The way goes through sources, so "
+        "it can list a dispute that does not count against the record. The dossier shows what counts against a claim."))
     tracing.add_argument("record", help="name of a study, claim, or question, or the ID of any linked record")
     root.library_option(tracing)
     tracing.add_argument("--limit", type=root.count, default=100, help="how many steps to list in each direction")
