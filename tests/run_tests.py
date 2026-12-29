@@ -38,7 +38,7 @@ def discover_work_units(
     start_dir: Path,
     pattern: str,
     shard_size: int = DEFAULT_SHARD_SIZE,
-) -> tuple[list[tuple[str, list[str]]], list[tuple[str, str]]]:
+) -> tuple[list[tuple[str, list[str]]], list[tuple[str, str]], int]:
     top_level = _top_level_dir(start_dir)
     if str(top_level) not in sys.path:
         sys.path.insert(0, str(top_level))
@@ -47,8 +47,10 @@ def discover_work_units(
     by_class: dict[str, list[str]] = {}
     class_types: dict[str, type[unittest.TestCase]] = {}
     errors: list[tuple[str, str]] = []
+    skipped_modules = 0
 
     def walk(node: unittest.TestSuite | unittest.TestCase) -> None:
+        nonlocal skipped_modules
         if isinstance(node, unittest.TestSuite):
             for child in node:
                 walk(child)
@@ -56,6 +58,9 @@ def discover_work_units(
         if node.__class__.__module__ == "unittest.loader" and node.__class__.__name__ == "_FailedTest":
             exc = getattr(node, "_exception", None)
             errors.append((node.id(), str(exc) if exc is not None else "import error"))
+            return
+        if node.__class__.__module__ == "unittest.loader" and node.__class__.__name__ == "ModuleSkipped":
+            skipped_modules += 1
             return
         key = "{}.{}".format(node.__class__.__module__, node.__class__.__qualname__)
         class_types[key] = node.__class__
@@ -72,7 +77,7 @@ def discover_work_units(
         else:
             units.append((key, [key]))
     units.sort(key=lambda item: (-len(item[1]) if len(item[1]) > 1 else -len(by_class.get(item[0], ())), item[0]))
-    return units, errors
+    return units, errors, skipped_modules
 
 
 def parse_summary(stderr: str) -> tuple[int, int]:
@@ -112,7 +117,7 @@ def run_unit(
     cmd.extend(targets)
 
     started = time.monotonic()
-    completed = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env, capture_output=True, text=True)
+    completed = subprocess.run(cmd, cwd=str(top_level), env=env, capture_output=True, text=True)
     elapsed = time.monotonic() - started
     ran, skipped = parse_summary(completed.stderr or "")
     return {
@@ -134,8 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-s", "--start-directory", type=Path, default=TESTS_DIR,
                         help="directory to start discovery (default: tests/)")
-    parser.add_argument("-p", "--pattern", default="test_*.py",
-                        help="pattern to match test files (default: test_*.py)")
+    parser.add_argument("-p", "--pattern", default="test*.py",
+                        help="pattern to match test files (default: test*.py)")
     parser.add_argument("-j", "--jobs", type=int, default=default_jobs(),
                         help="maximum parallel test worker processes (default: min(cpu_count, 10))")
     parser.add_argument("--shard-size", type=int, default=DEFAULT_SHARD_SIZE,
@@ -154,14 +159,17 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGHUP, signal.SIG_DFL)
 
     start_dir = args.start_directory.resolve()
-    units, load_errors = discover_work_units(start_dir, args.pattern, shard_size=args.shard_size)
+    units, load_errors, skipped_modules = discover_work_units(start_dir, args.pattern, shard_size=args.shard_size)
     if load_errors:
         for failed_id, detail in load_errors:
             print("ERROR: failed to load {}: {}".format(failed_id, detail), file=sys.stderr)
         return 1
     if not units:
-        print("Ran 0 tests in 0.000s\n\nOK", file=sys.stderr)
-        return 0
+        if skipped_modules:
+            print("Ran 0 tests in 0.000s\n\nOK (skipped={})".format(skipped_modules), file=sys.stderr)
+            return 0
+        print("Ran 0 tests in 0.000s\n\nNO TESTS RAN", file=sys.stderr)
+        return 5
 
     wall_start = time.monotonic()
     results: list[dict] = []
@@ -213,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
 
     wall = time.monotonic() - wall_start
     total_ran = sum(r["ran"] for r in results)
-    total_skipped = sum(r["skipped"] for r in results)
+    total_skipped = sum(r["skipped"] for r in results) + skipped_modules
     cpu_sum = sum(r["elapsed"] for r in results)
 
     for result in failed:
