@@ -19,7 +19,8 @@ skill inventories in the README or other overview documents.
 
 ## Verification
 
-Run `python3 -m unittest discover -s tests -v`. Keep tests offline and confined
+Run `python3 tests/run_tests.py` for the full suite in parallel (or
+`python3 -m unittest discover -s tests -v` sequentially). Keep tests offline and confined
 to temporary directories. Use Python 3.10+, the standard library, and Git for
 scripts, with support for macOS and Linux.
 
