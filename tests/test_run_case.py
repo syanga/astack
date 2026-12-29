@@ -16,6 +16,14 @@ from test_install import clone_or_copy
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = Path(".agents/skills/author-skill/scripts/run_case.py")
 UNCOPIED = shutil.ignore_patterns(".git", ".claude", ".scratch", "__pycache__", "node_modules", "*.pyc", "*.pyo")
+FIXTURE_HANDOFF_SKILL = (
+    "---\n"
+    "name: handoff\n"
+    "description: Exercise argument-hint metadata validation.\n"
+    "argument-hint: [topic]\n"
+    "---\n\n"
+    "Handoff instructions.\n"
+)
 FIXTURE_TDD_SKILL = (
     "---\n"
     "name: tdd\n"
@@ -142,6 +150,9 @@ class RunCaseTests(unittest.TestCase):
         shutil.copy2(REPO / SCRIPT_PATH, script_dst)
         for folder in ("instructions", "scripts", "hooks"):
             shutil.copytree(REPO / folder, cls.checkout / folder, ignore=UNCOPIED)
+        handoff = cls.checkout / "skills/handoff/SKILL.md"
+        handoff.parent.mkdir(parents=True)
+        handoff.write_text(FIXTURE_HANDOFF_SKILL, encoding="utf-8")
         tdd = cls.checkout / "skills/tdd/SKILL.md"
         tdd.parent.mkdir(parents=True)
         tdd.write_text(FIXTURE_TDD_SKILL, encoding="utf-8")

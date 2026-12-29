@@ -120,32 +120,46 @@ class ComponentFixture(InstallerFixture):
                 for p in self.home.rglob("*") if p.is_file() and p.name not in ("manifest.json", "activation.lock")}
 
     def module(self):
-        for name in ("claude_router", "astack_reminders"):
-            sys.modules.pop(name, None)
         previous_path = list(sys.path)
         try:
-            spec = importlib.util.spec_from_file_location("astack_manager", self.repo / "scripts/manage.py")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module
+            with patch.dict(sys.modules):
+                for name in ("claude_router", "astack_reminders", "astack_files",
+                             "astack_plugins", "astack_settings", "astack_components"):
+                    sys.modules.pop(name, None)
+                spec = importlib.util.spec_from_file_location("astack_manager", self.repo / "scripts/manage.py")
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
         finally:
             sys.path[:] = previous_path
 
     def run_module(self, module, env, *arguments):
-        with patch.object(module.Path, "home", return_value=self.home), \
-                patch.dict(module.os.environ, dict(self.env, **env), clear=True), \
-                patch.object(module.sys, "argv", ["manage.py", *arguments]), \
-                redirect_stdout(io.StringIO()):
-            module.main()
+        previous_path = list(sys.path)
+        try:
+            with patch.dict(sys.modules), \
+                    patch.object(module.Path, "home", return_value=self.home), \
+                    patch.dict(module.os.environ, dict(self.env, **env), clear=True), \
+                    patch.object(module.sys, "argv", ["manage.py", *arguments]), \
+                    redirect_stdout(io.StringIO()):
+                module.main()
+        finally:
+            sys.path[:] = previous_path
 
     def install_component(self, *arguments, **env):
         self.run_module(self.module(), env, "install", "--home", str(self.home), "--component", "claude-router", *arguments)
 
     def router(self):
-        spec = importlib.util.spec_from_file_location("router_helper", self.repo / "scripts/claude_router.py")
-        router = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(router)
-        return router
+        previous_path = list(sys.path)
+        try:
+            with patch.dict(sys.modules):
+                for name in ("claude_router", "astack_settings", "astack_files"):
+                    sys.modules.pop(name, None)
+                spec = importlib.util.spec_from_file_location("router_helper", self.repo / "scripts/claude_router.py")
+                router = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(router)
+                return router
+        finally:
+            sys.path[:] = previous_path
 
     def activate(self, settings_path):
         router = self.router()
