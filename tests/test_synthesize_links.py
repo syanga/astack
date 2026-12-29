@@ -1,0 +1,421 @@
+"""Drive the commands that link evidence to studies and claims. Every library lives in a temporary directory."""
+
+from contextlib import closing
+import json
+import sqlite3
+import unittest
+
+from test_synthesize_library import IntakeFixture, finding, packet
+
+QUESTION = {"name": "one-pass", "text": "Is one locked pass enough?"}
+CLAIM = {"name": "one-pass-is-enough", "question": "one-pass", "text": "One locked pass is enough.",
+         "scope": "fixed overhead camera"}
+FORTY = {"name": "forty", "text": "Forty bench sessions with one overhead camera."}
+HALLAM = {"name": "hallam", "text": "Twelve sessions with viewers who were asked to follow one part."}
+CONTRARY = "Viewers lost the part when a forearm covered the board."
+
+
+def link(origin, kind, target, reason="It says so."):
+    return {"from": origin, "kind": kind, "to": target, "reason": reason}
+
+
+class LinkFixture(IntakeFixture):
+    def save(self, name, *lines, library="Studio", **fields):
+        """Save one source with one finding for each line. Return the source and the finding IDs."""
+        text = "\n".join(lines) + "\n"
+        source = self.add(self.write(name + ".md", text), "--locator", name + ".md", library=library)
+        findings = [finding(line, number, kind="reported result", **fields) for number, line in enumerate(lines, 1)]
+        receipt = self.accept(packet(source, 1, len(lines), findings), library=library)["receipts"][0]
+        return source["source_id"], receipt["findings"]
+
+    def link(self, *links, author="reader-1", library="Studio", flags=(), code=0, **records):
+        path = self.write("links.json", {"author": author, "links": list(links), **records})
+        return self.synth("link", "--library", library, *flags, path, code=code)
+
+    def dossier(self, question="one-pass", *flags, library="Studio", **options):
+        return self.synth("dossier", "--library", library, "--question", question, *flags, **options)
+
+    def claim(self, name="one-pass-is-enough", **options):
+        return next(claim for claim in self.dossier(**options)["claims"] if claim["claim"] == name)
+
+    def trace(self, record, *flags, library="Studio", **options):
+        return self.synth("trace", "--library", library, record, *flags, **options)
+
+    def evidence(self, groups):
+        return [item["id"] for group in groups for item in group["evidence"]]
+
+
+class LinkTests(LinkFixture):
+    def setUp(self):
+        super().setUp()
+        self.source, (self.held, self.cost) = self.save("report", "The frame held.", "The kit cost $630.")
+
+    def records(self):
+        return {"questions": [QUESTION], "claims": [CLAIM], "studies": [FORTY]}
+
+    def test_a_file_is_stored_once_and_a_retry_changes_nothing(self):
+        links = (link(self.source, "reports", "forty"), link(self.held, "supports", "one-pass-is-enough"))
+        first = self.link(*links, flags=("--expect-revision", 2), **self.records())
+        self.assertEqual(first["revision"], 3)
+        again = self.link(*links, flags=("--expect-revision", 2), **self.records())
+        self.assertEqual(again["revision"], 3)
+        for part, size in (("questions", 1), ("claims", 1), ("studies", 1), ("links", 2)):
+            self.assertEqual([entry["status"] for entry in first[part]], ["added"] * size)
+            self.assertEqual([entry["status"] for entry in again[part]], ["unchanged"] * size)
+            self.assertEqual([entry["id"] for entry in again[part]], [entry["id"] for entry in first[part]])
+        self.assertEqual(self.link(link(first["claims"][0]["id"], "derives", "cheap"), claims=[
+            {**CLAIM, "name": "cheap", "text": "The kit is cheap."}])["revision"], 4)
+
+    def test_a_name_never_changes_its_meaning_or_names_two_records(self):
+        self.link(**self.records())
+        for records in ({"studies": [{**FORTY, "text": "Another trial."}]}, {"claims": [{**CLAIM, "scope": "any"}]},
+                        {"studies": [{"name": "one-pass", "text": "A study."}]}):
+            self.assertIn("already", self.link(code=5, **records)["error"])
+        self.assertEqual(self.revision(), 3)
+
+    def test_a_stale_revision_or_one_bad_link_stores_nothing(self):
+        good = link(self.held, "supports", "one-pass-is-enough")
+        self.link(good, flags=("--expect-revision", 1), code=5, **self.records())
+        self.link(good, link(self.cost, "supports", "no-such-claim"), code=3, **self.records())
+        self.assertEqual(self.revision(), 2)
+        self.assertEqual(self.link(good, **self.records())["revision"], 3)
+
+    def test_files_that_cannot_be_trusted_are_refused(self):
+        self.link(**self.records())
+        good = link(self.held, "supports", "one-pass-is-enough")
+        for name, body in {
+            "not an object": [],
+            "nothing to store": {"author": "reader-1"},
+            "no author": {"links": [good]},
+            "empty author": {"author": " ", "links": [good]},
+            "no reason": {"author": "reader-1", "links": [{**good, "reason": None}]},
+            "empty reason": {"author": "reader-1", "links": [{**good, "reason": " "}]},
+            "unknown kind": {"author": "reader-1", "links": [{**good, "kind": "proves"}]},
+            "unknown field": {"author": "reader-1", "links": [{**good, "weight": 3}]},
+            "a source as support": {"author": "reader-1", "links": [{**good, "from": self.source}]},
+            "a study as support": {"author": "reader-1", "links": [{**good, "from": "forty"}]},
+            "a claim that reports": {"author": "reader-1", "links": [link("one-pass-is-enough", "reports", "forty")]},
+            "a claim that replaces a study": {"author": "reader-1", "links": [
+                link("one-pass-is-enough", "supersedes", "forty")]},
+            "a link to itself": {"author": "reader-1", "links": [link(self.held, "supports", self.held)]},
+            "a claim without a scope": {"author": "reader-1", "claims": [{**CLAIM, "name": "new", "scope": None}]},
+            "a name like an ID": {"author": "reader-1", "studies": [{"name": "std-0123456789ab", "text": "A."}]},
+            "a name with spaces": {"author": "reader-1", "studies": [{"name": "Two words", "text": "A."}]},
+        }.items():
+            with self.subTest(name):
+                self.synth("link", "--library", "Studio", self.write("bad.json", body), code=4)
+        self.link(claims=[{**CLAIM, "name": "new", "question": "no-such-question"}], code=3)
+        self.assertEqual(self.revision(), 3)
+
+    def test_a_library_saved_before_links_existed_gains_them_and_keeps_its_records(self):
+        shown = self.synth("library", "show", "Studio")
+        with closing(sqlite3.connect(shown["path"])) as connection, connection:
+            for kind, name in connection.execute("""SELECT type, name FROM sqlite_master WHERE name IN (
+                    'named_records', 'links', 'exclusions', 'claims', 'questions', 'studies')
+                    ORDER BY type DESC, name = 'questions'""").fetchall():
+                connection.execute("DROP {} {}".format(kind, name))
+            connection.execute("DELETE FROM migrations WHERE name = '0003_links.sql'")
+        hits = self.synth("search", "--library", "Studio", "frame")["hits"]
+        self.assertIn(self.held, [hit["id"] for hit in hits])
+        self.link(link(self.held, "supports", "one-pass-is-enough"), **self.records())
+        self.assertEqual(self.synth("library", "show", "Studio")["counts"], shown["counts"])
+
+    def test_a_record_in_another_library_cannot_be_linked_or_traced(self):
+        self.synth("library", "create", "Studio B")
+        _, (foreign,) = self.save("wall", "The wall camera drifted.", library="Studio B")
+        refused = self.link(link(foreign, "challenges", "one-pass-is-enough"), code=3, **self.records())
+        self.assertIn(foreign, refused["error"])
+        self.assertNotIn("drifted", json.dumps(refused))
+        self.assertEqual(self.revision(), 2)
+        self.link(link(self.held, "supports", "one-pass-is-enough"), **self.records())
+        self.trace(foreign, code=3)
+        self.trace("one-pass-is-enough", library="Studio B", code=3)
+        self.dossier(library="Studio B", code=3)
+
+
+
+class DossierTests(LinkFixture):
+    def setUp(self):
+        super().setUp()
+        self.paper, (self.held,) = self.save("paper", "The frame held in all forty sessions.")
+        self.link(link(self.paper, "reports", "forty"), link(self.held, "supports", "one-pass-is-enough"),
+                  questions=[QUESTION], claims=[CLAIM], studies=[FORTY, HALLAM])
+
+    def oppose(self, kind="challenges", target="one-pass-is-enough"):
+        source, (contrary,) = self.save("hallam", CONTRARY, conditions="occlusion over ten seconds")
+        self.link(link(source, "reports", "hallam"), link(contrary, kind, target, "The view was blocked."))
+        return contrary
+
+    def test_a_paper_its_repost_and_its_translation_are_one_study(self):
+        repost, (recap,) = self.save("recap", "Frames held up in every session.")
+        translation, (german,) = self.save("bericht", "Das Bild blieb in allen vierzig Sitzungen gleich.")
+        self.link(link(repost, "reports", self.paper), link(translation, "derives", self.paper),
+                  link(recap, "supports", "one-pass-is-enough"), link(german, "supports", "one-pass-is-enough"))
+        claim = self.claim()
+        self.assertEqual((claim["independent_studies"], claim["unknown_dependence"]), (1, 0))
+        group, = claim["supports"]
+        self.assertEqual([study["study"] for study in group["studies"]], ["forty"])
+        self.assertEqual({item["id"] for item in group["evidence"]}, {self.held, recap, german})
+        other, (again,) = self.save("second", "Our frame held too.")
+        self.link(link(other, "reports", "hallam"), link(again, "supports", "one-pass-is-enough"))
+        self.assertEqual(self.claim()["independent_studies"], 2)
+
+    def test_unknown_dependence_is_named_and_never_counted(self):
+        _, (rumour,) = self.save("forum", "Somebody said it looked fine.")
+        thread, (retold,) = self.save("thread", "It worked for a team I know.")
+        self.link(link(rumour, "supports", "one-pass-is-enough"), link(retold, "supports", "one-pass-is-enough"),
+                  link(thread, "reports", "that-team"), studies=[
+                      {"name": "that-team", "text": "A team.", "unknown_dependence": "It may be the forty sessions."}])
+        claim = self.claim()
+        self.assertEqual((claim["independent_studies"], claim["unknown_dependence"]), (1, 2))
+        unknown = [group for group in claim["supports"] if group["dependence"] == "unknown"]
+        self.assertEqual(self.evidence(unknown), [rumour, retold])
+        self.assertEqual(unknown[1]["studies"][0]["unknown_dependence"], "It may be the forty sessions.")
+
+    def test_studies_that_share_data_count_once(self):
+        source, (pooled,) = self.save("pooled", "Pooled, the frame held.")
+        reused, (again,) = self.save("reused", "On the same recordings, the frame held.")
+        self.link(link(source, "reports", "forty"), link(source, "reports", "hallam"),
+                  link(reused, "reports", "reanalysis"), link("reanalysis", "derives", "forty"),
+                  link(pooled, "supports", "one-pass-is-enough"), link(again, "supports", "one-pass-is-enough"),
+                  studies=[{"name": "reanalysis", "text": "A second look at the forty recordings."}])
+        self.assertEqual(self.claim()["independent_studies"], 1)
+
+    def test_a_finding_that_names_its_own_study_does_not_take_the_study_of_its_source(self):
+        review, (cited,) = self.save("review", "Hallam also held the frame.")
+        self.link(link(review, "reports", "forty"), link(cited, "reports", "hallam"), link(cited, "supports", "one-pass-is-enough"))
+        self.assertEqual(self.claim()["independent_studies"], 2)
+
+    def test_a_study_whose_original_is_unknown_is_not_independent(self):
+        source, (copied,) = self.save("copied", "The frame held again.")
+        self.link(link(source, "reports", "second-look"), link("second-look", "derives", "that-team"),
+                  link(copied, "supports", "one-pass-is-enough"), studies=[
+                      {"name": "second-look", "text": "A second look at that team's recordings."},
+                      {"name": "that-team", "text": "A team.", "unknown_dependence": "Nobody named it."}])
+        claim = self.claim()
+        self.assertEqual((claim["independent_studies"], claim["unknown_dependence"]), (1, 1))
+
+    def test_the_contrary_trial_is_listed_with_its_conditions_and_reason(self):
+        self.assertEqual(self.claim()["opposition"]["note"], "no opposition recorded in this scope")
+        contrary = self.oppose()
+        claim = self.claim()
+        item, = claim["challenges"][0]["evidence"]
+        self.assertEqual((item["id"], item["text"], item["conditions"]),
+                         (contrary, CONTRARY, "occlusion over ten seconds"))
+        self.assertEqual([(entry["reason"], entry["author"]) for entry in item["links"]],
+                         [("The view was blocked.", "reader-1")])
+        self.assertEqual(item["locator"], "hallam.md (text, line 1-1)")
+        self.assertEqual(claim["opposition"], {"challenges": 1, "qualifies": 0})
+        self.assertEqual(claim["independent_studies"], 1)
+
+    def test_a_rare_counterexample_stays_when_support_is_cut(self):
+        contrary = self.oppose()
+        links, studies = [], []
+        for number in range(12):
+            name = "trial-{}".format(number)
+            source, (held,) = self.save(name, "One locked pass is enough, {}.".format(name))
+            studies.append({"name": name, "text": "Trial."})
+            links += [link(source, "reports", studies[-1]["name"]), link(held, "supports", "one-pass-is-enough")]
+        self.link(*links, studies=studies)
+        claim = next(iter(self.dossier("one-pass", "--limit", 3)["claims"]))
+        self.assertEqual((len(claim["supports"]), claim["supports_not_listed"]), (3, 10))
+        self.assertEqual(claim["independent_studies"], 13)
+        self.assertEqual(self.evidence(claim["challenges"]), [contrary])
+
+    def test_a_challenge_to_a_premise_or_to_the_evidence_reaches_the_conclusion(self):
+        for target in ("premise", self.held):
+            with self.subTest(target):
+                self.link(link("one-pass-is-enough", "derives", "premise"),
+                          claims=[{**CLAIM, "name": "premise", "text": "The part stays in view."}])
+                contrary = self.oppose("qualifies", target)
+                item, = self.claim()["qualifies"][0]["evidence"]
+                self.assertEqual(item["id"], contrary)
+                against = {entry["against"] for entry in item["links"]}
+                self.assertIn(self.trace(target)["record"]["id"], against)
+
+    def test_support_for_a_premise_is_not_support_for_the_conclusion(self):
+        self.link(link("cheap", "derives", "one-pass-is-enough"), link("one-pass-is-enough", "supports", "cheap"),
+                  claims=[{**CLAIM, "name": "cheap", "text": "The kit can be cheap."}])
+        claim = self.claim("cheap")
+        self.assertEqual((claim["independent_studies"], claim["unknown_dependence"]), (0, 0))
+        group, = claim["supports"]
+        self.assertEqual((group["dependence"], group["evidence"][0]["name"]), ("argument", "one-pass-is-enough"))
+
+    def test_replaced_evidence_stays_listed_and_stops_counting(self):
+        _, (corrected,) = self.save("erratum", "The frame held in thirty of forty sessions.")
+        self.link(link(corrected, "supersedes", self.held, "The first count was wrong."))
+        claim = self.claim()
+        self.assertEqual(claim["independent_studies"], 0)
+        self.assertEqual(claim["supports"][0]["evidence"][0]["superseded_by"], [corrected])
+
+    def test_replaced_evidence_does_not_lend_its_study_to_what_remains(self):
+        self.link(link(self.held, "reports", "forty"), link(self.held, "reports", "that-team"), studies=[
+            {"name": "that-team", "text": "A team.", "unknown_dependence": "Nobody named it."}])
+        source, (left, corrected) = self.save("team", "The team's frame held.", "The first report was wrong.")
+        self.link(link(source, "reports", "that-team"), link(left, "supports", "one-pass-is-enough"),
+                  link(corrected, "supersedes", self.held))
+        claim = self.claim()
+        self.assertEqual((claim["independent_studies"], claim["unknown_dependence"]), (0, 1))
+
+    def test_earlier_exclusions_and_unread_ranges_are_reported(self):
+        advert, _ = self.save("advert", "Buy our lamp.")
+        half = self.add(self.write("half.md", "First.\n\nSecond.\n"), "--locator", "half.md", "--title", "Half")
+        self.accept(packet(half, 1, 1, [finding("First.", 1)]))
+        self.add(self.write("new.md", "Nobody read this."), "--locator", "new.md")
+        first = self.synth("open", "--library", "Studio", half["source_revision_id"])
+        cited = self.synth("open", "--library", "Studio", first["receipts"][0])["findings"][0]
+        self.link(link(cited, "qualifies", "one-pass-is-enough"),
+                  exclusions=[{"question": "one-pass", "record": advert, "reason": "It only sells a lamp."}])
+        found = self.dossier()
+        self.assertEqual([(entry["record"], entry["reason"], entry["author"], entry["locator"])
+                          for entry in found["exclusions"]],
+                         [(advert, "It only sells a lamp.", "reader-1", "advert.md")])
+        self.assertEqual([(entry["locator"], entry["cited"], entry["unread"]) for entry in found["unread"]["sources"]],
+                         [("half.md", True, [{"channel": "text", "first": 2, "last": 3}]),
+                          ("new.md", False, [{"channel": "text", "first": 1, "last": 1}])])
+
+    def test_the_questions_are_listed_and_a_wrong_name_shows_them(self):
+        listed = self.synth("dossier", "--library", "Studio")["questions"]
+        self.assertEqual([(entry["question"], entry["text"], entry["claims"]) for entry in listed],
+                         [("one-pass", QUESTION["text"], 1)])
+        self.assertEqual(self.dossier("two-pass", code=3)["questions"], ["one-pass"])
+        self.assertEqual(self.dossier(listed[0]["question_id"])["claims"], self.dossier()["claims"])
+
+
+class TraceTests(LinkFixture):
+    def setUp(self):
+        super().setUp()
+        self.source, (self.held,) = self.save("paper", "The frame held.")
+        self.other, (self.contrary,) = self.save("hallam", CONTRARY)
+        self.link(link(self.source, "reports", "forty", "Its methods section names the trial."),
+                  link(self.held, "supports", "one-pass-is-enough", "No cut jumped."),
+                  link("cheap", "derives", "one-pass-is-enough", "One pass needs one camera."),
+                  questions=[QUESTION], studies=[FORTY, HALLAM],
+                  claims=[CLAIM, {**CLAIM, "name": "cheap", "text": "The kit can be cheap."}])
+
+    def steps(self, found, direction):
+        names = {record["id"]: record.get("name", record["id"]) for record in found["records"]}
+        return [(names[step["from"]], step["kind"], names[step["to"]], step["reason"]) for step in found[direction]]
+
+    def test_a_claim_is_followed_to_its_study_and_to_what_rests_on_it(self):
+        found = self.trace("one-pass-is-enough")
+        self.assertEqual(self.steps(found, "basis"), [
+            (self.held, "supports", "one-pass-is-enough", "No cut jumped."),
+            (self.held, "read in", self.source, "The finding was read in this source."),
+            (self.source, "reports", "forty", "Its methods section names the trial.")])
+        self.assertIn(("cheap", "derives", "one-pass-is-enough", "One pass needs one camera."),
+                      self.steps(found, "effects"))
+        self.assertEqual({step["author"] for step in found["basis"] if step["link_id"]}, {"reader-1"})
+        self.assertEqual(found["opposition"]["note"], "no opposition recorded in this scope")
+
+    def test_a_study_is_followed_to_every_claim_that_rests_on_it(self):
+        found = self.trace("forty")
+        self.assertEqual([step[:3] for step in self.steps(found, "effects")], [
+            (self.source, "reports", "forty"), (self.held, "read in", self.source),
+            (self.held, "supports", "one-pass-is-enough"), ("cheap", "derives", "one-pass-is-enough"),
+            ("one-pass-is-enough", "answers", "one-pass"), ("cheap", "answers", "one-pass")])
+        self.assertEqual(found["basis"], [])
+
+    def test_a_challenge_is_shown_from_either_end_of_the_chain(self):
+        self.link(link(self.contrary, "challenges", "one-pass-is-enough", "The view was blocked."))
+        for start in ("cheap", "forty", self.held, self.contrary):
+            opposition = self.trace(start)["opposition"]
+            self.assertEqual((opposition["challenges"], [step["reason"] for step in opposition["links"]]),
+                             (1, ["The view was blocked."]), start)
+
+    def test_a_cycle_ends_and_each_link_is_shown_once(self):
+        self.link(link("one-pass-is-enough", "derives", "cheap", "Circular."))
+        self.link(link(self.contrary, "challenges", "cheap"))
+        for start in ("cheap", "one-pass-is-enough"):
+            found = self.trace(start)
+            for direction in ("basis", "effects"):
+                links = [step["link_id"] for step in found[direction] if step["link_id"]]
+                self.assertEqual(len(links), len(set(links)))
+                self.assertEqual(sum(step["reason"] == "Circular." for step in found[direction]), 1)
+            self.assertEqual(self.evidence(self.claim(start)["challenges"]), [self.contrary])
+
+    def test_studies_that_derive_from_each_other_name_no_original(self):
+        self.link(link("forty", "derives", "hallam"), link("hallam", "derives", "forty"))
+        claim = self.claim()
+        self.assertEqual((claim["independent_studies"], claim["unknown_dependence"]), (0, 1))
+
+    def test_a_long_trace_says_what_it_left_out(self):
+        found = self.trace("one-pass-is-enough", "--limit", 1)
+        self.assertEqual((len(found["basis"]), found["not_listed"]["basis"]), (1, 2))
+
+
+class LinkedSearchTests(LinkFixture):
+    def search(self, query, *flags):
+        return self.synth("search", "--library", "Studio", *flags, query)
+
+    def setUp(self):
+        super().setUp()
+        self.paper, self.held = self.save("paper", *["The locked pass kept the shot, take {}.".format(number)
+                                                     for number in range(6)])
+        self.other, (self.contrary,) = self.save("hallam", CONTRARY, conditions="occlusion over ten seconds")
+        self.link(link(self.paper, "reports", "forty"), link(self.held[0], "supports", "one-pass-is-enough"),
+                  questions=[QUESTION], claims=[CLAIM], studies=[FORTY, HALLAM])
+
+    def challenge(self):
+        self.link(link(self.other, "reports", "hallam"), link(self.contrary, "challenges", "one-pass-is-enough"))
+
+    def test_a_challenge_that_shares_no_words_is_among_the_hits(self):
+        before = self.search("locked pass shot", "--limit", 4)
+        self.assertEqual(before["opposition"]["note"], "no opposition recorded in this scope")
+        self.challenge()
+        found = self.search("locked pass shot", "--limit", 4)
+        self.assertEqual([hit["id"] for hit in found["hits"][:3]], [hit["id"] for hit in before["hits"][:3]])
+        last = found["hits"][3]
+        self.assertEqual((last["id"], last["label"], last["conditions"], last["study"]),
+                         (self.contrary, "linked", "occlusion over ten seconds", "hallam"))
+        self.assertEqual([(entry["kind"], entry["to"]) for entry in last["relations"]],
+                         [("challenges", "one-pass-is-enough")])
+        self.assertEqual(found["counts"], before["counts"])
+        self.assertEqual(found["opposition"], {"questions": ["one-pass"], "challenges": 1, "qualifies": 0})
+
+    def test_a_segment_leads_to_the_challenge_of_the_finding_inside_it(self):
+        self.challenge()
+        segment = next(hit for hit in self.search("take", "--limit", 20)["hits"] if hit["type"] == "segment")
+        self.assertEqual([hit["id"] for hit in self.search(segment["id"])["hits"]], [segment["id"], self.contrary])
+
+    def test_a_challenge_that_matched_is_not_added_again(self):
+        self.challenge()
+        found = self.search("locked viewers", "--limit", 20)
+        self.assertEqual([hit["label"] for hit in found["hits"] if hit["id"] == self.contrary], ["ranked"])
+
+    def test_a_replaced_challenge_does_not_stand_in_for_a_current_one(self):
+        _, (old,) = self.save("draft", "In a locked draft, viewers were lost.")
+        self.challenge()
+        self.link(link(old, "challenges", "one-pass-is-enough"), link(self.contrary, "supersedes", old))
+        found = self.search("locked", "--limit", 20)
+        self.assertIn(old, [hit["id"] for hit in found["hits"]])
+        self.assertEqual((found["hits"][-1]["id"], found["hits"][-1]["label"]), (self.contrary, "linked"))
+
+    def test_one_hit_or_one_source_stays_as_asked_and_still_counts_the_challenge(self):
+        self.challenge()
+        for flags in (("--limit", 1), ("--source", self.paper)):
+            found = self.search("locked", *flags)
+            self.assertNotIn(self.contrary, [hit["id"] for hit in found["hits"]])
+            self.assertEqual(found["opposition"]["challenges"], 1)
+
+    def test_hits_are_grouped_by_study_without_changing_their_order(self):
+        repost, (recap,) = self.save("recap", "A recap says the locked pass kept the shot.")
+        _, (rumour,) = self.save("forum", "A stranger likes the locked pass.")
+        self.link(link(repost, "reports", self.paper))
+        found = self.search("locked pass", "--limit", 30)
+        by_id = {hit["id"]: hit for hit in found["hits"]}
+        self.assertEqual((by_id[recap]["study"], by_id[recap]["dependence"]), ("forty", "known"))
+        self.assertEqual((by_id[rumour]["study"], by_id[rumour]["dependence"]), (None, "unknown"))
+        self.assertEqual([group["study"] for group in found["studies"]], ["forty", None])
+        self.assertLessEqual({recap, *self.held}, set(found["studies"][0]["hits"]))
+        self.assertIn(rumour, found["studies"][1]["hits"])
+        self.assertEqual([hit["label"] for hit in found["hits"]], ["ranked"] * len(found["hits"]))
+
+    def test_an_earlier_answer_is_not_evidence_from_any_study(self):
+        self.add(self.write("answer.md", "The locked pass is our answer."), "--role", "synthesis")
+        hit = next(hit for hit in self.search("answer")["hits"] if hit["role"] == "synthesis")
+        self.assertEqual((hit["study"], hit["dependence"]), (None, None))
+
+
+if __name__ == "__main__":
+    unittest.main()

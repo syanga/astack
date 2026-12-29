@@ -6,7 +6,7 @@ import re
 import sqlite3
 import unicodedata
 
-from . import Refusal, root, store
+from . import Refusal, links, root, store
 
 TEXT_LIMIT, GAP_LIMIT = 1500, 10
 STATES = ("unread", "partial", "unknown extent", "read", "synthesis")
@@ -253,9 +253,10 @@ def run_search(arguments):
                       for number, label in ([(number, "exact") for number in first] +
                                             [(number, "ranked") for number in rest])[:arguments.limit]]
         hits = [describe_hit(connection, library, revision, passage_id, label) for passage_id, label in chosen]
+        connected = links.connect_hits(connection, library, revision, hits, arguments.limit, arguments.source)
         unfinished = describe_unfinished(connection, library, arguments.source)
     return {**library.describe(revision), "query": arguments.query, "method": method,
-            "counts": {"exact": exact, "ranked": ranked}, "hits": hits, "unfinished": unfinished}
+            "counts": {"exact": exact, "ranked": ranked}, **connected, "unfinished": unfinished}
 
 
 def extents_of(connection, source_revision_id):
@@ -362,7 +363,8 @@ def run_open(arguments):
     library = root.find(arguments.library)
     prefix = arguments.id.partition("-")[0]
     if prefix not in RECORDS:
-        raise Refusal(2, "open takes a record ID that starts with one of: " + ", ".join(RECORDS))
+        raise Refusal(2, "open takes a record ID that starts with one of: {}. For a study, a question, or a claim, "
+                         "use trace".format(", ".join(RECORDS)))
     table, column, opener = RECORDS[prefix]
     with store.reading(library) as (connection, revision):
         row = require(connection, library, table, column, arguments.id)
@@ -372,7 +374,8 @@ def run_open(arguments):
 def register(commands):
     searching = commands.add_parser("search", help="find passages by ID, quoted phrase, or words", description=(
         "Passages that hold a quoted phrase, or a query of one word or ID, come first and are labeled exact. Passages "
-        "that share some of the words follow and are labeled ranked. The counts cover every match in the library. "
+        "that share some of the words follow and are labeled ranked. A challenge to what the hits support takes the "
+        "last place when it did not match, and is labeled linked. The counts cover every match in the library. "
         "The unfinished part names what nobody has read yet."))
     searching.add_argument("query")
     root.library_option(searching)

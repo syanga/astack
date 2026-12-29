@@ -1,0 +1,531 @@
+"""Say which study a finding comes from, which claims it bears on, and why. Answer questions from those links."""
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+
+from . import Refusal, intake, root, search, store
+
+RECORDS = {
+    "fnd": ("finding", "findings", "finding_id"),
+    "src": ("source", "sources", "source_id"),
+    "std": ("study", "studies", "study_id"),
+    "clm": ("claim", "claims", "claim_id"),
+    "qst": ("question", "questions", "question_id"),
+}
+BEARS_ON, DEPENDS_ON = ("supports", "challenges", "qualifies"), ("reports", "derives", "supersedes")
+OPPOSES = ("challenges", "qualifies")
+SAME_TYPE = {(prefix, prefix) for prefix in ("fnd", "src", "std", "clm")}
+ENDS = {
+    **dict.fromkeys(BEARS_ON, {(origin, target) for origin in ("fnd", "clm") for target in ("clm", "fnd")}),
+    "reports": {(origin, target) for origin in ("src", "fnd") for target in ("std", "src", "fnd")},
+    "derives": SAME_TYPE,
+    "supersedes": SAME_TYPE,
+}
+PARTS = {
+    "studies": ("std", ("name", "text"), ("unknown_dependence",)),
+    "questions": ("qst", ("name", "text"), ()),
+    "claims": ("clm", ("name", "question", "text", "scope"), ()),
+    "links": ("lnk", ("from", "kind", "to", "reason"), ()),
+    "exclusions": ("exc", ("question", "record", "reason"), ()),
+}
+RECORD_ID = re.compile(r"[a-z]{3}-[0-9a-f]{12}")
+NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+NO_OPPOSITION = "no opposition recorded in this scope"
+EVIDENCE_LIMIT, UNREAD_LIMIT, ID_BATCH = 5, 20, 500
+
+
+def read_file(path):
+    shape = intake.Shape(intake.load_json(path), path.name)
+    author, parts = shape.text("author", True), {}
+    for part, (_, required, optional) in PARTS.items():
+        parts[part] = [(item.where, intake.closed(item, {
+            **{name: item.text(name, True) for name in required}, **{name: item.text(name) for name in optional}}))
+            for item in shape.many(part)]
+    shape.done()
+    if not any(parts.values()):
+        raise Refusal(4, "{} holds nothing to store".format(path.name))
+    for part in ("studies", "questions", "claims"):
+        for where, item in parts[part]:
+            if not NAME.fullmatch(item["name"]) or RECORD_ID.fullmatch(item["name"]):
+                raise Refusal(4, "{}: a name takes 1 to 64 lower-case letters, digits, and hyphens, and cannot look "
+                                 "like an ID: {!r}".format(where, item["name"]))
+    for where, item in parts["links"]:
+        if item["kind"] not in ENDS:
+            raise Refusal(4, "{}: 'kind' must be one of: {}".format(where, ", ".join(ENDS)))
+    return author, parts
+
+
+def resolve(connection, library, reference, wanted=tuple(RECORDS), where=""):
+    """Return the ID of the record that an ID or a name stands for."""
+    prefix = reference[:3] if RECORD_ID.fullmatch(reference) else None
+    if prefix is None:
+        row = connection.execute("SELECT record_id FROM named_records WHERE name = ?", (reference.lower(),)).fetchone()
+    elif prefix in RECORDS:
+        row = connection.execute("SELECT {1} AS record_id FROM {0} WHERE {1} = ?".format(*RECORDS[prefix][1:]),
+                                 (reference,)).fetchone()
+    else:
+        row = {"record_id": reference}
+    if row is None:
+        raise Refusal(3, "{}{} has no record {!r}".format(where and where + ": ", library.name, reference))
+    if row["record_id"][:3] not in wanted:
+        raise Refusal(4, "{}{!r} is not a {}".format(where and where + ": ", reference, " or a ".join(
+            "{} ({}-)".format(RECORDS[prefix][0], prefix) for prefix in wanted)))
+    return row["record_id"]
+
+
+def run_link(arguments):
+    author, parts = read_file(arguments.file)
+    library = root.find(arguments.library)
+    with store.writing(library, arguments.expect_revision) as change:
+        saved = {part: [save(change, part, where, author, item) for where, item in items]
+                 for part, items in parts.items()}
+    return {**library.describe(change.revision), **saved}
+
+
+def save(change, part, where, author, item):
+    connection, library = change.connection, change.library
+    if part == "links":
+        origin, target = (resolve(connection, library, item[end], where=where) for end in ("from", "to"))
+        if (origin[:3], target[:3]) not in ENDS[item["kind"]] or origin == target:
+            raise Refusal(4, "{}: {!r} cannot go from {} to {}. It takes: {}".format(
+                where, item["kind"], origin, target, ", ".join(sorted(
+                    "{} to {}".format(RECORDS[one][0], RECORDS[other][0]) for one, other in ENDS[item["kind"]]))))
+        return save_once(change, part, {"from_id": origin, "kind": item["kind"], "to_id": target, "author": author,
+                                        "reason": item["reason"]})
+    if part != "exclusions":
+        return save_named(change, part, where, author, item)
+    return save_once(change, part, {
+        "question_id": resolve(connection, library, item["question"], ("qst",), where),
+        "record_id": resolve(connection, library, item["record"], ("src", "fnd"), where),
+        "author": author, "reason": item["reason"]})
+
+
+def save_once(change, part, values):
+    column = "link_id" if part == "links" else "exclusion_id"
+    known = change.connection.execute("SELECT {} AS id FROM {} WHERE {}".format(
+        column, part, " AND ".join(name + " = ?" for name in values)), tuple(values.values())).fetchone()
+    return {"id": known["id"], "status": "unchanged"} if known else add(change, part, column, values)
+
+
+def save_named(change, part, where, author, item):
+    connection = change.connection
+    values = {name: value for name, value in item.items() if name != "question"}
+    if part == "claims":
+        values["question_id"] = resolve(connection, change.library, item["question"], ("qst",), where)
+    prefix = PARTS[part][0]
+    column = RECORDS[prefix][2]
+    known = connection.execute("SELECT record_id FROM named_records WHERE name = ?", (item["name"],)).fetchone()
+    if known is None:
+        return {"name": item["name"], **add(change, part, column, {**values, "author": author})}
+    record_id = known["record_id"]
+    row = record_id.startswith(prefix) and connection.execute(
+        "SELECT * FROM {} WHERE {} = ?".format(part, column), (record_id,)).fetchone()
+    if not row or any(row[name] != value for name, value in values.items()):
+        raise Refusal(5, "{}: the name {!r} is already used by {} with other content. Choose another name".format(
+            where, item["name"], record_id), record_id=record_id)
+    return {"name": item["name"], "id": record_id, "status": "unchanged"}
+
+
+def add(change, part, column, values):
+    change.begin("link")
+    record_id = store.new_id(PARTS[part][0])
+    change.insert(part, **{column: record_id}, **values, revision=change.revision)
+    return {"id": record_id, "status": "added"}
+
+
+def select(connection, sql, ids):
+    """Run a query that holds a list of IDs, in batches that every SQLite build accepts."""
+    ids = sorted(ids)
+    for start in range(0, len(ids), ID_BATCH):
+        batch = ids[start:start + ID_BATCH]
+        yield from connection.execute(sql.format(", ".join("?" * len(batch))), batch)
+
+
+def links_at(connection, end, ids, kinds):
+    """Return the links of these kinds whose `end` is one of the records, oldest first."""
+    found = select(connection, "SELECT rowid AS position, * FROM links WHERE {} IN ({{}}) AND kind IN ({})".format(
+        end, ", ".join("'{}'".format(kind) for kind in kinds)), ids)
+    return sorted(found, key=lambda row: row["position"])
+
+
+def sources_of(connection, passages):
+    return {row["passage_id"]: row["source_id"] for row in select(
+        connection, """SELECT passage_id, source_id FROM passages JOIN source_revisions USING (source_revision_id)
+            WHERE passage_id IN ({})""", passages)}
+
+
+def inherited_sources(connection, passages):
+    """Return the source of each passage that names no origin of its own."""
+    named = {row["from_id"] for row in links_at(connection, "from_id", passages, ("reports", "derives"))}
+    return sources_of(connection, set(passages) - named)
+
+
+def studies_of(connection, passages):
+    """Map each passage to every study that its content goes back to."""
+    origins, frontier = {}, set(passages)
+    while frontier:
+        found = {record: set() for record in frontier}
+        for row in links_at(connection, "from_id", frontier, ("reports", "derives")):
+            found[row["from_id"]].add(row["to_id"])
+        for passage, source in inherited_sources(connection, of_type(frontier, "fnd", "seg")).items():
+            found[passage].add(source)
+        studies = of_type(frontier, "std")
+        for row in links_at(connection, "from_id", studies, ("supersedes",)):
+            found[row["from_id"]].add(row["to_id"])
+        for row in links_at(connection, "to_id", studies, ("supersedes",)):
+            found[row["to_id"]].add(row["from_id"])
+        origins.update(found)
+        frontier = set().union(*found.values()) - set(origins)
+    return {passage: of_type(reach(origins, passage), "std") for passage in passages}
+
+
+def of_type(records, *prefixes):
+    return {record for record in records if record[:3] in prefixes}
+
+
+def reach(edges, start):
+    reached, left = {start}, [start]
+    while left:
+        new = edges[left.pop()] - reached
+        reached |= new
+        left += new
+    return reached
+
+
+@dataclass
+class Group:
+    """Findings that share a study. One group is at most one independent observation."""
+
+    members: list
+    studies: set
+    known: bool = False
+
+
+def group_by_study(connection, passages):
+    groups, by_study = {}, {}
+    for passage, studies in studies_of(connection, passages).items():
+        group = Group([passage], studies)
+        for other in {id(other): other for other in map(by_study.get, studies) if other}.values():
+            group.members += other.members
+            group.studies = group.studies | other.studies
+            del groups[id(other)]
+        by_study.update(dict.fromkeys(group.studies, group))
+        groups[id(group)] = group
+    order = {passage: place for place, passage in enumerate(passages)}
+    named = set(by_study)
+    unknown = {row["study_id"] for row in select(
+        connection, "SELECT study_id FROM studies WHERE unknown_dependence IS NOT NULL AND study_id IN ({})", named)}
+    copies = {row["from_id"] for row in links_at(connection, "from_id", of_type(named, "std"), ("derives",))}
+    originals = named - unknown - copies - set(replacements(connection, named))
+    for group in groups.values():
+        group.members.sort(key=order.get)
+        group.known = bool(group.studies & originals)
+    return sorted(groups.values(), key=lambda group: order[group.members[0]])
+
+
+def replacements(connection, records):
+    """Map each superseded record to the ones that supersede it. A finding also goes with its source."""
+    records = set(records)
+    sources = sources_of(connection, of_type(records, "fnd"))
+    newer = {}
+    for row in links_at(connection, "to_id", records | set(sources.values()), ("supersedes",)):
+        newer.setdefault(row["to_id"], []).append(row["from_id"])
+    found = {record: newer.get(record, []) + newer.get(sources.get(record), []) for record in records}
+    return {record: later for record, later in found.items() if later}
+
+
+RELIED_ON = """WITH RECURSIVE relied_on (record) AS (
+      SELECT * FROM (VALUES {}) UNION
+      SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM relied_on CROSS JOIN links
+      ON from_id = record AND kind IN ('derives', 'reports') AND substr(to_id, 1, 3) IN ('clm', 'fnd')
+        OR to_id = record AND kind = 'supports')
+    SELECT links.rowid AS position, links.* FROM relied_on CROSS JOIN links ON to_id = record
+    WHERE kind IN ('challenges', 'qualifies')"""
+
+
+def opposition_to(connection, records):
+    """Return each challenge and qualification of these records or of anything that they rely on."""
+    records, found = list(records), {}
+    for start in range(0, len(records), ID_BATCH):
+        batch = records[start:start + ID_BATCH]
+        for row in connection.execute(RELIED_ON.format(", ".join(["(?)"] * len(batch))), batch):
+            found[row["position"]] = row
+    return [found[position] for position in sorted(found)]
+
+
+def count_opposition(rows):
+    counts = {kind: len({row["from_id"] for row in rows if row["kind"] == kind}) for kind in OPPOSES}
+    return counts if any(counts.values()) else {**counts, "note": NO_OPPOSITION}
+
+
+def describe_studies(connection, studies):
+    rows = select(connection, "SELECT rowid, * FROM studies WHERE study_id IN ({})", studies)
+    return [{"study_id": row["study_id"], "study": row["name"], "text": row["text"],
+             **({"unknown_dependence": row["unknown_dependence"]} if row["unknown_dependence"] else {})}
+            for row in sorted(rows, key=lambda row: row["rowid"])]
+
+
+def dependence_of(group):
+    return "known" if group.known else "unknown"
+
+
+def describe(connection, library, revision, record):
+    """Return what a reader needs to know about one record of any type."""
+    kind, table, column = RECORDS[record[:3]]
+    if kind == "finding":
+        hit = search.describe_hit(connection, library, revision, record, None)
+        shown = {name: hit[name] for name in (
+            "kind", "text", "conditions", "limits", "quote_check", "locator", "title", "source_id",
+            "source_revision_id", "source_revision", "later_revision", "truncated") if name in hit}
+    elif kind == "source":
+        latest = connection.execute(
+            "SELECT source_revision_id FROM source_revisions WHERE source_id = ? ORDER BY revision DESC LIMIT 1",
+            (record,)).fetchone()
+        source = search.describe_source(connection, library, latest["source_revision_id"])
+        shown = {name: source[name] for name in ("title", "locator", "source_revision_id")}
+    else:
+        row = connection.execute("SELECT * FROM {} WHERE {} = ?".format(table, column), (record,)).fetchone()
+        shown = {name: row[name] for name in row.keys() if name not in (column, "revision")}
+    later = replacements(connection, [record])
+    return {"id": record, "type": kind, **shown, **({"superseded_by": later[record]} if later else {})}
+
+
+def weigh(connection, library, revision, claim, limit):
+    """Set out one claim with its evidence by study. Only the support can be cut short."""
+    supports = links_at(connection, "to_id", [claim["claim_id"]], ("supports",))
+    opposing = opposition_to(connection, [claim["claim_id"]])
+    replaced = replacements(connection, [row["from_id"] for row in supports])
+
+    def gather(rows):
+        origins = list(dict.fromkeys(row["from_id"] for row in rows))
+        groups = group_by_study(connection, [origin for origin in origins if origin.startswith("fnd")])
+        groups.sort(key=lambda group: not group.known)
+        return groups, [origin for origin in origins if origin.startswith("clm")]
+
+    def show(rows, groups, arguments):
+        reasons = {}
+        for row in rows:
+            against = {} if row["kind"] == "supports" else {"against": row["to_id"]}
+            reasons.setdefault(row["from_id"], []).append({
+                "link_id": row["link_id"], "reason": row["reason"], "author": row["author"], **against})
+        shown = [(describe_studies(connection, group.studies), dependence_of(group), group.members)
+                 for group in groups] + [([], "argument", [argument]) for argument in arguments]
+        return [{"studies": studies, "dependence": dependence, "evidence": [
+            {**describe(connection, library, revision, member), "links": reasons[member]}
+            for member in members[:EVIDENCE_LIMIT]], "evidence_not_listed": max(0, len(members) - EVIDENCE_LIMIT)}
+            for studies, dependence, members in shown]
+
+    groups, arguments = gather(supports)
+    counted, _ = gather([row for row in supports if row["from_id"] not in replaced])
+    later = replacements(connection, [claim["claim_id"]])
+    return {"claim_id": claim["claim_id"], "claim": claim["name"], "text": claim["text"], "scope": claim["scope"],
+            "superseded_by": later.get(claim["claim_id"], []),
+            "independent_studies": sum(group.known for group in counted),
+            "unknown_dependence": sum(not group.known for group in counted),
+            "supports": show(supports, groups[:limit], arguments[:max(0, limit - len(groups))]),
+            "supports_not_listed": max(0, len(groups) + len(arguments) - limit),
+            **{kind: show(rows, *gather(rows)) for kind in OPPOSES
+               for rows in [[row for row in opposing if row["kind"] == kind]]},
+            "opposition": count_opposition(opposing)}, {row["from_id"] for row in [*supports, *opposing]}
+
+
+def describe_unread(connection, library, cited):
+    """List the ranges that nobody has read, first those of the sources that the answer rests on."""
+    revisions = {row["source_revision_id"] for row in select(
+        connection, """SELECT source_revision_id FROM source_revisions WHERE source_id IN (
+            SELECT source_id FROM passages JOIN source_revisions USING (source_revision_id)
+            WHERE passage_id IN ({}))""", of_type(cited, "fnd"))}
+    entries = [entry for entry in search.survey(connection, search.LATEST)
+               if entry["unread"] or entry["state"] == "unknown extent"]
+    entries.sort(key=lambda entry: entry["source_revision_id"] not in revisions)
+    listed = []
+    for entry in entries[:UNREAD_LIMIT]:
+        source = search.describe_source(connection, library, entry["source_revision_id"])
+        listed.append({**{name: source[name] for name in ("source_id", "title", "locator")},
+                       "cited": entry["source_revision_id"] in revisions,
+                       **{name: entry[name] for name in ("source_revision_id", "state", "unread", "gaps")}})
+    return {"sources": listed, "not_listed": len(entries) - len(listed)}
+
+
+def run_dossier(arguments):
+    library = root.find(arguments.library)
+    with store.reading(library) as (connection, revision):
+        questions = connection.execute("""SELECT question_id, name AS question, text, (
+            SELECT count(*) FROM claims WHERE claims.question_id = questions.question_id) AS claims
+            FROM questions ORDER BY rowid""").fetchall()
+        if arguments.question is None:
+            return {**library.describe(revision), "questions": [dict(row) for row in questions]}
+        chosen = next((row for row in questions if arguments.question.lower() in (
+            row["question_id"], row["question"])), None)
+        if chosen is None:
+            raise Refusal(3, "{} has no question {!r}".format(library.name, arguments.question),
+                          questions=[row["question"] for row in questions])
+        rows = connection.execute("SELECT * FROM claims WHERE question_id = ? ORDER BY rowid",
+                                  (chosen["question_id"],)).fetchall()
+        weighed = [weigh(connection, library, revision, row, arguments.limit) for row in rows]
+        excluded = connection.execute("SELECT * FROM exclusions WHERE question_id = ? ORDER BY rowid",
+                                      (chosen["question_id"],)).fetchall()
+        return {**library.describe(revision),
+                **{name: chosen[name] for name in ("question_id", "question", "text")},
+                "claims": [claim for claim, _ in weighed],
+                "exclusions": [{"record": row["record_id"], "reason": row["reason"], "author": row["author"], **{
+                    name: value for name, value in describe(connection, library, revision, row["record_id"]).items()
+                    if name in ("title", "locator", "text")}} for row in excluded],
+                "unread": describe_unread(connection, library, set().union(*(cited for _, cited in weighed)))}
+
+
+def walk(connection, start, toward_basis):
+    """Follow every link from the record in one direction. Each link is one step, so a cycle ends."""
+    ends = (("from_id", DEPENDS_ON, "to_id"), ("to_id", BEARS_ON, "from_id")) if toward_basis else         (("from_id", BEARS_ON, "to_id"), ("to_id", DEPENDS_ON, "from_id"))
+    steps, reached, frontier, depth = {}, {start}, {start}, 0
+    while frontier:
+        depth, found = depth + 1, set()
+        for here, kinds, there in ends:
+            for row in links_at(connection, here, frontier, kinds):
+                found.add(row[there])
+                steps.setdefault(row["link_id"], {
+                    "depth": depth, "from": row["from_id"], "kind": row["kind"], "to": row["to_id"],
+                    "reason": row["reason"], "author": row["author"], "link_id": row["link_id"],
+                    "added_in_revision": row["revision"]})
+        for origin, kind, target, reason in belongings(connection, frontier, toward_basis):
+            found.add(target if origin in frontier else origin)
+            steps.setdefault((origin, target), {"depth": depth, "from": origin, "kind": kind, "to": target,
+                                                "reason": reason, "author": None, "link_id": None,
+                                                "added_in_revision": None})
+        frontier = found - reached
+        reached |= found
+    return list(steps.values()), reached
+
+
+def belongings(connection, records, toward_basis):
+    """Yield the steps that follow from how records are stored and not from a link."""
+    if toward_basis:
+        read_in = inherited_sources(connection, of_type(records, "fnd"))
+        answers = select(connection, "SELECT claim_id, question_id FROM claims WHERE question_id IN ({})",
+                         of_type(records, "qst"))
+    else:
+        linked = [row["finding_id"] for row in select(
+            connection, """SELECT finding_id FROM source_revisions JOIN packets USING (source_revision_id)
+                JOIN findings USING (packet_id) WHERE source_id IN ({}) AND (
+                  EXISTS (SELECT 1 FROM links WHERE from_id = finding_id) OR
+                  EXISTS (SELECT 1 FROM links WHERE to_id = finding_id))""", of_type(records, "src"))]
+        read_in = inherited_sources(connection, linked)
+        answers = select(connection, "SELECT claim_id, question_id FROM claims WHERE claim_id IN ({})",
+                         of_type(records, "clm"))
+    for finding, source in read_in.items():
+        yield finding, "read in", source, "The finding was read in this source."
+    for row in answers:
+        yield row["claim_id"], "answers", row["question_id"], "The claim is an answer to this question."
+
+
+def run_trace(arguments):
+    library = root.find(arguments.library)
+    with store.reading(library) as (connection, revision):
+        start = resolve(connection, library, arguments.record)
+        (basis, below), (effects, above) = (walk(connection, start, toward) for toward in (True, False))
+        opposing = sorted(links_at(connection, "to_id", below | above, OPPOSES),
+                          key=lambda row: OPPOSES.index(row["kind"]))
+        listed = {"basis": basis[:arguments.limit], "effects": effects[:arguments.limit]}
+        shown = [{"from": row["from_id"], "kind": row["kind"], "to": row["to_id"], "reason": row["reason"],
+                  "author": row["author"], "link_id": row["link_id"]} for row in opposing[:arguments.limit]]
+        mentioned = dict.fromkeys(step[end] for step in [*listed["basis"], *listed["effects"], *shown]
+                                  for end in ("from", "to"))
+        return {**library.describe(revision), "record": describe(connection, library, revision, start), **listed,
+                "opposition": {**count_opposition(opposing), "links": shown},
+                "not_listed": {"basis": len(basis) - len(listed["basis"]),
+                               "effects": len(effects) - len(listed["effects"]),
+                               "opposition": len(opposing) - len(shown)},
+                "records": [describe(connection, library, revision, record) for record in mentioned]}
+
+
+def connect_hits(connection, library, revision, hits, limit, source_id):
+    """Say what each hit bears on and which study it is from. Make room for a challenge that did not match."""
+    findings = [hit["id"] for hit in hits if hit["type"] == "finding"]
+    segments = [hit["id"] for hit in hits if hit["type"] == "segment"]
+    inside = [row["finding_id"] for row in select(connection, """SELECT finding_id FROM passages AS segments
+        JOIN passages AS other ON other.source_revision_id = segments.source_revision_id
+          AND other.channel = segments.channel AND other.first <= segments.last AND other.last >= segments.first
+        JOIN findings ON finding_id = other.passage_id WHERE segments.passage_id IN ({})""", segments)]
+    touched = dict.fromkeys(findings + inside)
+    touched.update(dict.fromkeys(
+        row["to_id"] for row in links_at(connection, "from_id", touched, BEARS_ON) if row["to_id"].startswith("clm")))
+    opposing = opposition_to(connection, touched)
+    missed = missed_opposition(connection, opposing, list(touched), {hit["id"] for hit in hits}, source_id)
+    if missed and limit > 1:
+        hits = hits[:limit - 1] + [search.describe_hit(connection, library, revision, missed, "linked")]
+
+    evidence = [hit["id"] for hit in hits if hit["role"] != "synthesis"]
+    groups = group_by_study(connection, evidence)
+    studies, own = [], {}
+    for group in groups:
+        name = ", ".join(study["study"] for study in describe_studies(connection, group.studies)) or None
+        own.update(dict.fromkeys(group.members, {"study": name, "dependence": dependence_of(group)}))
+        if name:
+            studies.append({"study": name, "dependence": dependence_of(group), "hits": group.members})
+    without = [hit for hit in evidence if own[hit]["study"] is None]
+    if without:
+        studies.append({"study": None, "dependence": "unknown", "hits": without})
+    relations, later = {}, replacements(connection, evidence)
+    names = {row["record_id"]: row["name"] for row in select(
+        connection, "SELECT record_id, name FROM named_records WHERE record_id IN ({})", of_type(touched, "clm"))}
+    for row in links_at(connection, "from_id", evidence, BEARS_ON):
+        relations.setdefault(row["from_id"], []).append({
+            "kind": row["kind"], "to": names.get(row["to_id"], row["to_id"]), "reason": row["reason"]})
+    questions = select(connection, """SELECT DISTINCT questions.rowid, questions.name FROM claims
+        JOIN questions USING (question_id) WHERE claim_id IN ({})""", of_type(touched, "clm"))
+    return {"hits": [{**hit, **own.get(hit["id"], {"study": None, "dependence": None}),
+                      "relations": relations.get(hit["id"], []), "superseded_by": later.get(hit["id"], [])}
+                     for hit in hits],
+            "studies": studies,
+            "opposition": {"questions": list(dict.fromkeys(row["name"] for row in sorted(questions, key=tuple))),
+                           **count_opposition(opposing)}}
+
+
+def missed_opposition(connection, opposing, touched, hits, source_id):
+    """Pick the finding that should join the hits, or None when they already show the strongest kind there is."""
+    sources = sources_of(connection, of_type({row["from_id"] for row in opposing}, "fnd"))
+    findings = [row for row in opposing if row["from_id"] in sources and source_id in (None, sources[row["from_id"]])]
+    replaced = replacements(connection, [row["from_id"] for row in findings])
+    current = [row for row in findings if row["from_id"] not in replaced] or findings
+    strongest = [row for row in current if row["kind"] == "challenges"] or current
+    if not strongest or any(row["from_id"] in hits for row in strongest):
+        return None
+    place = {record: number for number, record in enumerate(touched)}
+    return min(strongest, key=lambda row: (place.get(row["to_id"], len(place)), row["position"]))["from_id"]
+
+
+def register(commands):
+    linking = commands.add_parser("link", help="save studies, questions, claims, and the links between records",
+                                  description=(
+        "The file holds one JSON object: {author, studies: [{name, text, unknown_dependence}], questions: [{name, "
+        "text}], claims: [{name, question, text, scope}], links: [{from, kind, to, reason}], exclusions: [{question, "
+        "record, reason}]}. Every part but the author is optional. A link and an exclusion name a record by its ID or "
+        "its name. Findings and claims support, challenge, or qualify a claim or a finding. A source or a finding "
+        "reports a study, a source, or a finding. A record derives from or supersedes another of its own type. Give "
+        "a study unknown_dependence, with the reason, when nobody can tell whether it repeats another study. "
+        "Everything in the file is saved together, or nothing."))
+    linking.add_argument("file", type=Path)
+    root.library_option(linking)
+    root.revision_option(linking)
+    linking.set_defaults(run=run_link)
+
+    weighing = commands.add_parser("dossier", help="set out the evidence for and against the answers to a question",
+                                   description=(
+        "Without --question, list the questions. With it, show each claim that answers the question: how many "
+        "independent studies support it, the evidence by study, every study that challenges or qualifies it or what "
+        "it relies on, what was excluded earlier, and what nobody has read yet. A finding with no known study is "
+        "listed and never counted."))
+    root.library_option(weighing)
+    weighing.add_argument("--question", metavar="NAME", help="name or ID of a question")
+    weighing.add_argument("--limit", type=root.count, default=20, help="how many supporting studies to list per claim")
+    weighing.set_defaults(run=run_dossier)
+
+    tracing = commands.add_parser("trace", help="follow the links from one record both ways, with the reasons",
+                                  description=(
+        "The basis is what the record rests on, back to the studies. The effects are what rests on the record. The "
+        "opposition lists each challenge and qualification of any record on the way."))
+    tracing.add_argument("record", help="name of a study, claim, or question, or the ID of any linked record")
+    root.library_option(tracing)
+    tracing.add_argument("--limit", type=root.count, default=100, help="how many steps to list in each direction")
+    tracing.set_defaults(run=run_trace)
