@@ -66,7 +66,7 @@ Open a second library only when the user asks you to compare or combine them.
    Compare the file arguments you used with the input list before you rely on coverage. The output shows the locator, so it cannot reveal that you passed a copy. If a supplied path is missing, add that file and read that one.
 
    Then add the sources you find and each one you cannot open. Follow the links that a source depends on. If the output lists `candidates`, check whether two sources are the same work before you count them twice.
-3. **Read each source to the end of its extent, then save one packet.** Write the JSON to a file and run `synth.py accept packet.json --library "<name>"`.
+3. **Read each source to the end of its extent, then save one packet.** Write the JSON to a file and run `synth.py accept packet.json --library "<name>"`. If the user asks for several agents to read, [share the reading](#share-the-reading) says who reads and who saves.
 
    ```json
    {
@@ -96,6 +96,16 @@ Open a second library only when the user asks you to compare or combine them.
    synth.py add answer.md --library "<name>" --role synthesis --locator "answer: <question>" --title "<question>"
    ```
 7. **Reply with the workflow itself,** then the open gaps and the library's name, ID, and revision.
+
+## Share the reading
+
+Use this section only when the user asks for several agents to read. The agent that answers the user is the lead, and each agent that it starts is a reader. Readers return draft packets. Only the lead saves to the library, or to the folder that replaces it when the helper cannot run.
+
+1. **Give each reader its own files or ranges.** Keep the number of readers within the user's limits. After you add the sources, `synth.py assign --library "<name>"` can divide the unread ranges. It prints an ID and the start of a packet for each one. `--readers` limits the open assignments, so raise it when one reader takes several.
+2. **Tell each reader what to return.** It reads only its own part, to the end, and starts no agents. It returns one draft packet for each source or assignment, in its reply or in a draft folder. Name a folder that is separate from the library and its replacement. State that saving is your job, so the reader does not run `accept` or write to the replacement folder.
+3. **Check each draft, then save it yourself.** Compare the findings with the source lines they cite, and check that the draft accounts for the whole part. `accept` checks the words of a quotation, but not whether a finding is right. Correct the draft or send it back before you save it. When the user wants work saved as you go, save each checked draft without waiting for the other readers.
+
+If you cannot save, [work without saving](#work-without-saving). Do not ask a reader to save for you.
 
 ## Answer from a library
 
