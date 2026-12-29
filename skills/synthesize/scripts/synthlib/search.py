@@ -15,12 +15,14 @@ LATEST = """NOT EXISTS (SELECT 1 FROM source_revisions AS later WHERE later.sour
 
 
 def index_new_passages(connection):
-    """A Python without FTS5 leaves the index behind. The next writer that has FTS5 catches it up."""
+    """A Python without FTS5 leaves the index behind. The next writer that has FTS5 catches it up. An index that this
+    call creates takes every passage, because the counter can outlast a lost index."""
     try:
+        created = not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'passage_index'").fetchone()
         connection.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS passage_index
             USING fts5(heading, body, content='searchable', content_rowid='passage_no')""")
         connection.execute("""INSERT INTO passage_index (rowid, heading, body) SELECT passage_no, heading, body
-            FROM searchable WHERE passage_no > (SELECT indexed_through FROM text_index)""")
+            FROM searchable WHERE ? OR passage_no > (SELECT indexed_through FROM text_index)""", (created,))
     except sqlite3.OperationalError as error:
         if "no such module" not in str(error):
             raise

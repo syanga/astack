@@ -605,6 +605,41 @@ class ReindexTests(UpkeepFixture):
             self.assertEqual((found["method"], found["counts"]["exact"]), ("fts5", 1), word)
 
 
+class LostIndexTests(UpkeepFixture):
+    """A library that lost its text index and kept the counter, with no audit, restore, or reindex before the add."""
+
+    def lose_the_index(self):
+        self.add(self.write("prior.md", "priorquarry\n"))
+        path = self.library_file()
+        edit(path, "DROP TABLE passage_index")
+        with closing(sqlite3.connect(path)) as connection:
+            self.assertEqual(connection.execute("SELECT indexed_through FROM text_index").fetchone(), (1,))
+
+    def assert_found(self, method, *found_words, env=None):
+        for word in found_words:
+            found = self.search(word, env=env)
+            self.assertEqual((found["method"], found["counts"]["exact"]), (method, 1), word)
+
+    def test_the_next_add_puts_the_earlier_passages_back_in_the_index(self):
+        self.lose_the_index()
+        self.assert_found("scan", "priorquarry")
+        self.add(self.write("new.md", "newquarry\n"))
+        self.assert_found("fts5", "newquarry", "priorquarry")
+        self.assertEqual(self.synth("audit", "--library", "Studio")["text_index"], "current")
+        self.add(self.write("later.md", "laterquarry\n"))
+        self.assert_found("fts5", "laterquarry", "newquarry", "priorquarry")
+        self.assertEqual(self.synth("audit", "--library", "Studio")["text_index"], "current")
+
+    def test_an_add_by_a_python_without_fts5_reads_every_passage_and_a_later_add_indexes_all_of_them(self):
+        self.lose_the_index()
+        self.add(self.write("new.md", "newquarry\n"), env=self.without_fts5())
+        for env in (self.without_fts5(), None):
+            self.assert_found("scan", "newquarry", "priorquarry", env=env)
+        self.add(self.write("later.md", "laterquarry\n"))
+        self.assert_found("fts5", "laterquarry", "newquarry", "priorquarry")
+        self.assertEqual(self.synth("audit", "--library", "Studio")["text_index"], "current")
+
+
 class PreservationTests(UpkeepFixture):
     def test_what_people_and_readers_wrote_survives_a_lost_index_a_rebuild_and_a_restore(self):
         first, corrected = self.fill()
