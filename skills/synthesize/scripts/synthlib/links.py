@@ -568,12 +568,9 @@ def find_stronger(connection, best, source_id, nearby_nos, search_rest):
         standings = [row["standing"] for row in recorded if row["standing"] < bound]
         if not standings:
             return None
-        nearby_cache = None
+        nearby_cache = {}
 
         def nearby_rows(chunk):
-            nonlocal nearby_cache
-            if nearby_cache is None:
-                nearby_cache = {}
             missing = [number for number in chunk if number not in nearby_cache]
             if missing:
                 for row in select(
