@@ -29,10 +29,10 @@ and thread state unchanged.
    acknowledge delivery.
 4. Build the snapshot JSON from the supplied data. Keep each gate as its own
    node, separate from the tasks it blocks. Omit groups by default, so the
-   chart shows every task and dependency at once. Add short group names from
-   the plan's phases or workstreams only when the full graph is too large to
-   follow, such as a plan with several dozen tasks, or when the user asks for
-   a summary. Each group then collapses into one box. Use this shape.
+   chart shows every task at once. Add short group names from the plan's
+   phases or workstreams only when the full graph is too large to follow,
+   such as a plan with several dozen tasks, or when the user asks for a
+   summary. Each group then collapses into one box. Use this shape.
    Optional fields are `group`, `owner`, `thread`, `gate`, and `note`.
    Supply `thread` only for a verified owner. Use "Unassigned" for known
    vacancies.
