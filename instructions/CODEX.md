@@ -1,5 +1,9 @@
 ## Codex preferences
 
+When the user asks a side question during a task, answer in a progress update
+and resume the task in the same turn if an authorized next step is available.
+Respect the user's limits and any change of scope, pause or cancellation.
+
 When a `<skill>` block in your context contains a skill's `SKILL.md`, that block
 counts as your complete read of the file. Start the skill's workflow from that
 text, and read the files it links as the skill directs.
