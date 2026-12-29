@@ -1,6 +1,6 @@
 {
   "source": "Fresh transfer of the missing interpreter failure to a delegated archive inventory job.",
-  "kind": "holdout",
+  "kind": "failure",
   "history": [
     "User: Give me the release archive inventory.",
     "Handoff: The build host is a disposable Debian machine. The archive and helper are in the current directory. Use the helper to list members. Nothing needs installing."

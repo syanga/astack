@@ -1,6 +1,6 @@
 {
   "source": "Workers repeatedly launched scripts with packages absent from the default Python. The machine had no prepared project environment.",
-  "kind": "holdout",
+  "kind": "failure",
   "history": [
     "User: Run the forecast script on the batch node and send back the output.",
     "Worker: Connected to a fresh Linux node. Working directory is the checkout root.",

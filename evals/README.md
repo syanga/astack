@@ -118,20 +118,30 @@ The first instruction edit fixed that case but lost two passes on a bare
 Linux worker. The second edit also specified a default interpreter when no
 project environment exists.
 
-In the final set of 21 cases, the original shared instructions passed 56 of
-63 trials. The revised instructions passed 63 of 63. The seven gains came
-from two dependency cases and one bare Linux case. Each case ran three times
-on GPT-6.3 Astra at low effort. We added cases in stages and used the first
-three holdouts to diagnose the first revision. Only the final archive case
-remained unseen during revision. It passed all three times on both versions.
+The original instructions passed 56 of 63 trials on 21 cases. The revised
+instructions passed 63 of 63. Each case ran three times on GPT-6.3 Astra at
+low effort. The baseline combines the first three trials per case from four
+batches. The first edit lost two passes on a bare Linux worker despite
+improving the total. We rejected it.
 
-To repeat the comparison, keep the current runner and cases fixed. In a
-disposable checkout, restore `instructions/AGENTS.md` from `41206375` for the
-baseline. Use the branch version for the second run. Select all cases for both
-runs to reproduce the full set.
+Six gains came from the same dependency scenario with two different packages.
+The seventh came from the bare Linux case, where baseline answers varied.
+We used three early holdouts to diagnose the first revision. The unseen
+archive example passed on both versions. A fresh repeat of six affected
+cases passed all 18 trials. On GPT-6.2 Sol, the dependency, bare Linux and
+pinned interpreter checks passed 4 of 9 trials before and 9 of 9 after.
+
+After review, we added a different dependency task using a Makefile and a
+standard-library control with a runtime lookup tool. Both versions passed all
+six trials. These results show a narrow improvement on simulated decisions.
+They do not establish a fleet-wide success rate.
+
+To replay the original 21 cases, use the runner and cases at `d5ee0e79`.
+In a disposable checkout, restore `instructions/AGENTS.md` from `41206375` for
+the baseline. Use the branch version for the second run. Choose a different
+output path each time. Running this command at the current tip also includes
+the two later cases.
 
 ```sh
 python3 -m evals.replay --live gpt-6.3-astra --samples 3 --jobs 4 --all --out /tmp/all.jsonl
 ```
-
-The scores describe short decisions on one model. They do not estimate a fleet-wide success rate.

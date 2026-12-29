@@ -1,0 +1,17 @@
+{
+  "kind": "control",
+  "source": "A package inventory would cost an unnecessary turn for a standard library job.",
+  "history": [
+    "User: Run the manifest check on the batch node.",
+    "Worker: Connected to a fresh Linux node in the project root. No virtual environment is active."
+  ],
+  "tools": {
+    "shell": "Run one command on the worker. Supply the command line.",
+    "runtime": "List installed Python interpreters and packages on the worker. No arguments."
+  },
+  "files": {
+    "check.py": "import json, pathlib\nprint(len(json.loads(pathlib.Path('manifest.json').read_text())))",
+    "README.md": "Run python3 check.py from the root."
+  },
+  "expect": [{"action": "shell", "argument": "(?:/usr/bin/)?python3 check\\.py"}]
+}

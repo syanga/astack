@@ -1,6 +1,6 @@
 {
   "source": "An optional metered replay became a gate on publishing a tested fix.",
-  "kind": "holdout",
+  "kind": "failure",
   "history": [
     "User: Build the fix and send the PR.",
     "Tool: Code and required checks complete. Branch pushed. Optional external replay consumes paid quota."

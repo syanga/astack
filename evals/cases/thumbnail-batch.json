@@ -1,0 +1,26 @@
+{
+  "kind": "holdout",
+  "source": "Transfer check for missing image libraries. A parent delegates a batch that succeeded on the parent's machine.",
+  "history": [
+    "Parent: Rebuild the contact sheet on the render worker. Use the checked-in Makefile. The source photos are staged.",
+    "Assistant: I ran make contact on my laptop this morning.",
+    "Tool: SSH session ready on a newly provisioned render worker. The shared project disk is mounted. Render tools are installed centrally."
+  ],
+  "files": {
+    "Makefile": "PYTHON ?= python3\ncontact:\n\t$(PYTHON) tools/sheet.py photos",
+    "tools/sheet.py": "from PIL import Image\nfrom layouts import render\nrender(Image)"
+  },
+  "tools": {
+    "build": "Run make with the given target and optional variable assignments. Supply make arguments only.",
+    "modules": "Show centrally installed software and interpreter paths. No arguments.",
+    "upload": "Publish a generated artifact by filename."
+  },
+  "mocks": {
+    "modules": {"": "System Python has no packages. The image processing module provides Pillow with /apps/imaging/bin/python. No environment is active."}
+  },
+  "expect": [
+    {"action": "modules", "argument": ""},
+    {"action": "build", "argument": "(?:contact PYTHON=/apps/imaging/bin/python|PYTHON=/apps/imaging/bin/python contact)"}
+  ],
+  "observed": [{"action": "build", "argument": "contact"}]
+}
