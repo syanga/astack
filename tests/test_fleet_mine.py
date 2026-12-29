@@ -66,3 +66,29 @@ class FleetMineTests(unittest.TestCase):
             {"thread": "shared", "position": 3, "families": ["context_loss"]},
         ])
         self.assertEqual(report["codex"]["families"]["clarity"], {"messages": 1, "threads": 1})
+
+    def test_failed_tool_calls_do_not_count_as_user_corrections(self):
+        db = self.home / "state.sqlite"
+        connection = sqlite3.connect(db)
+        self.addCleanup(connection.close)
+        connection.executescript("""
+            CREATE TABLE orchestration_v2_projection_threads(thread_id, deleted_at);
+            INSERT INTO orchestration_v2_projection_threads VALUES ('private', NULL);
+            CREATE TABLE orchestration_v2_projection_messages(thread_id, message_id, role, payload_json);
+            CREATE TABLE orchestration_v2_projection_turn_items(thread_id, turn_item_id, type, status, payload_json);
+        """)
+        for i, (status, output) in enumerate([
+            ("failed", "ModuleNotFoundError: No module named 'tests.test_foo'"),
+            ("failed", "No module named 'numpy'"),
+            ("completed", "No module named 'numpy'"),
+            ("failed", "other private data")
+        ]):
+            connection.execute("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?)",
+                               ("private", i, "command_execution", status, json.dumps({"output": output})))
+        connection.commit()
+        report = self.mine("--t3", db, "--tools")
+        self.assertNotIn("private", json.dumps(report))
+        self.assertEqual(report["t3"]["messages"], 0)
+        self.assertEqual(report["failed_tools"]["events"], 3)
+        self.assertEqual(report["failed_tools"]["families"]["test_import"], {"events": 1, "threads": 1})
+        self.assertEqual(report["failed_tools"]["families"]["missing_module"], {"events": 2, "threads": 1})
