@@ -196,12 +196,18 @@ def attach(path, pid):
                     data = stream.read()
             except FileNotFoundError:
                 data = b""
+            if data and stall and kind == "stdout":
+                newline = data.find(b"\n")
+                if newline == -1:
+                    continue
+                first_line = data[:newline + 1]
+                offsets[kind] += len(first_line)
+                emit({"data": first_line.decode("utf-8", "replace"), "nextOffset": offsets[kind], "type": kind})
+                time.sleep(600)
             for start in range(0, len(data), frame_bytes or len(data) or 1):
                 piece = data[start:start + (frame_bytes or len(data))]
                 offsets[kind] += len(piece)
                 emit({"data": piece.decode("utf-8", "replace"), "nextOffset": offsets[kind], "type": kind})
-            if data and stall and kind == "stdout":
-                time.sleep(600)
         if finished and drop_after_output:
             fail("unavailable", 503, "the connection dropped")
         if finished:

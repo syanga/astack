@@ -27,14 +27,13 @@ spec.loader.exec_module(module)
 module.POLL_SECONDS = 0.05
 module.SAMPLE_SECONDS = 0.05
 module.BOAT_PAUSE_SECONDS = 0.05
-module.BOAT_SAVE_POLL_SECONDS = 0.05
 sys.exit(module.main(sys.argv[2:]))
 '''
 
 
-def jobgate_command(*arguments, env=None, script=SCRIPT):
+def jobgate_command(*arguments, env=None):
     flags = [] if env and "PYTHONPATH" in env else ["-S"]
-    return [sys.executable, *flags, "-c", FAST_JOBGATE, str(script), *arguments]
+    return [sys.executable, *flags, "-c", FAST_JOBGATE, str(SCRIPT), *arguments]
 GIB = 2**30
 CALM = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
 THRASHING = "some avg10=92.10 avg60=80.00 avg300=40.00 total=1\nfull avg10=35.40 avg60=30.00 avg300=12.00 total=1\n"

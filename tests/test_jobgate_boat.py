@@ -39,9 +39,18 @@ class BoatTest(JobgateTest):
         cls._template_tmp = tempfile.TemporaryDirectory(prefix="jobgate-boat-template-")
         cls._template_repo = Path(cls._template_tmp.name) / "repo"
         cls._template_repo.mkdir()
+        template_home = Path(cls._template_tmp.name) / "home"
+        template_home.mkdir()
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith(("JOBGATE_", "XDG_", "DBUS_"))}
-        env.update(GIT_CEILING_DIRECTORIES=cls._template_tmp.name, GIT_CONFIG_NOSYSTEM="1", **IDENTITY)
+               if not key.startswith(("JOBGATE_", "XDG_", "DBUS_", "GIT_"))}
+        env.update(
+            HOME=str(template_home),
+            XDG_CONFIG_HOME=str(template_home / ".config"),
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CEILING_DIRECTORIES=cls._template_tmp.name,
+            GIT_CONFIG_NOSYSTEM="1",
+            **IDENTITY,
+        )
 
         def git(*arguments):
             subprocess.run(["git", "-C", str(cls._template_repo), *arguments], check=True,
@@ -1058,7 +1067,7 @@ class FallbackTests(BoatTest):
     def test_a_box_that_stops_sending_output_is_checked_and_its_output_printed_once(self):
         self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_silent_seconds=1)
         self.plan(stall=["run"])
-        result = self.run_here("import time; print('first', flush=True); time.sleep(1.2); print('second')")
+        result = self.run_here("import sys, time; sys.stdout.write('first\\nsecond\\n'); sys.stdout.flush(); time.sleep(1.3)")
         self.assertEqual((result.returncode, result.stdout), (0, "first\nsecond\n"), result.stderr)
         self.assertEqual(result.stderr.count("test starts with"), 1, result.stderr)
         self.assertEqual(self.result_fields(result.stderr)["where"], "boat")
@@ -1075,8 +1084,8 @@ class FallbackTests(BoatTest):
     def test_replayed_output_that_is_not_utf8_is_never_cut(self):
         self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_silent_seconds=0.6)
         self.plan(stall=["run"])
-        result = self.run_here("import sys, time; sys.stdout.buffer.write(b'\\xfffirst\\n'); sys.stdout.flush(); "
-                               "time.sleep(0.75); print('second')")
+        result = self.run_here("import sys, time; sys.stdout.buffer.write(b'\\xfffirst\\nsecond\\n'); sys.stdout.flush(); "
+                               "time.sleep(0.9)")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
         self.assertEqual(lines[-2:], ["\ufffdfirst", "second"], result.stdout)
