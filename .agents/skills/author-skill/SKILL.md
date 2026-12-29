@@ -13,10 +13,13 @@ description: Create, import, or modify skills in the astack repository. Use for 
    skill-mechanics guidance.
 3. For a behavior change, take the before runs that writing-for-agents'
    [Test a behavior change](../../../skills/writing-for-agents/SKILL.md#test-a-behavior-change)
-   describes, with [run_case.py](scripts/run_case.py). Edit only after one of
-   them shows the behavior the request wants changed. If none does, or the runs
-   cannot start, report the runs to the user and stop. To compare the quality of
-   two skill versions, follow [the eval procedure](../../../skills/no-prose/EVAL.md).
+   describes. Follow its agent selection rule. For Codex or Claude Code, use
+   [run_case.py](scripts/run_case.py) with `--agent codex` or `--agent claude`.
+   For another coding agent, save equivalent prompts and transcripts.
+   Edit only after a run shows the behavior the request wants changed.
+   If none does, or no eligible agent can run the cases, report the results
+   and stop. To compare two skill versions, follow
+   [the eval procedure](../../../skills/no-prose/EVAL.md).
 4. Edit the source, reusing existing guidance through pointers. When moving
    guidance, update its callers and preserve the decisions it controls.
    Apply [technical-writing](../../../skills/technical-writing/SKILL.md) and
@@ -35,7 +38,7 @@ description: Create, import, or modify skills in the astack repository. Use for 
      scoring matches the transcripts, and the runs loaded the final text.
    - that the before and after runs cover the changed branches.
 
-   The reviewer may run cases with run_case.py, and edits no files. A finding is
+   The reviewer may repeat cases with the same agent and edits no files. A finding is
    **demonstrated** when a run shows it, or, for a wrong fact, a broken link, or
    invalid frontmatter, when the file shows it. Fix demonstrated findings and
    rerun the cases each fix affects. Leave the text unchanged for a predicted

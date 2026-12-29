@@ -1,4 +1,4 @@
-"""Run author-skill's run_case.py against a fake `claude` that records what each session received."""
+"""Run author-skill's run_case.py against fake coding agents."""
 
 import json
 import os
@@ -181,6 +181,8 @@ class RunCaseTests(unittest.TestCase):
     def start(self, *arguments, mode="", checkout=None, out=None):
         script = (checkout or self.checkout) / SCRIPT_PATH
         out = out or (checkout.parent / "out" if checkout else self.temp / "out")
+        if "--agent" not in arguments:
+            arguments = ("--agent", "claude", *arguments)
         return subprocess.Popen([sys.executable, str(script), "--out", str(out), *arguments],
                                 env=dict(self.env, FAKE_MODE=mode), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True)
@@ -199,6 +201,64 @@ class RunCaseTests(unittest.TestCase):
         result = subprocess.CompletedProcess(script.args, script.returncode, stdout, stderr)
         sessions = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
         return result, sessions
+
+    def test_codex_uses_working_skills_in_isolated_read_only_sessions_and_resumes_each_run(self):
+        fake = self.temp / "bin/codex"
+        fake.write_text(r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+home = Path.home()
+config = Path(os.environ["CODEX_HOME"])
+session = args[args.index("resume")+1] if "resume" in args else "session-"+str(os.getpid())
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(json.dumps(dict(argv=args, home=str(home), config=str(config), session=session,
+        instructions=(config/"AGENTS.md").read_text(),
+        skill=(home/".agents/skills/tdd/SKILL.md").read_text(),
+        parent=os.environ.get("CODEX_THREAD_ID"), settings=(config/"config.toml").exists()))+"\n")
+def emit(kind, **data):
+    print(json.dumps(dict(type=kind, **data)))
+emit("thread.started", thread_id=session)
+emit("turn.started")
+emit("item.completed", item=dict(type="command_execution", command="cat skills/tdd/SKILL.md"))
+emit("item.completed", item=dict(type="agent_message", text="Answer to "+args[-1]))
+if os.environ["FAKE_MODE"]=="failed":
+    emit("turn.failed", error=dict(message="No access"))
+elif os.environ["FAKE_MODE"]!="incomplete":
+    emit("turn.completed")
+''')
+        fake.chmod(0o755)
+        self.env.update(CODEX_HOME=str(self.user_config), CODEX_THREAD_ID="parent")
+        (self.user_config / "config.toml").write_text("user settings")
+        checkout = self.copy_checkout()
+        skill = checkout / "skills/tdd/SKILL.md"
+        skill.write_text(skill.read_text() + "\nWorking copy only.\n")
+        result, sessions = self.run_case("--agent", "codex", "--runs", "2", "--then", "Next", "First",
+                                         checkout=checkout, out=self.temp / "out")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(sessions), 4)
+        self.assertEqual(len({s["home"] for s in sessions}), 2)
+        for s in sessions:
+            self.assertIn(str(Path(s["home"]) / ".agents/skills"), s["instructions"])
+            self.assertEqual(s["skill"], skill.read_text())
+            self.assertFalse(s["settings"])
+            self.assertIsNone(s["parent"])
+            self.assertFalse(Path(s["config"]).exists())
+            argv = s["argv"]
+            self.assertEqual(argv[argv.index("--sandbox")+1], "read-only")
+            self.assertIn("--ignore-rules", argv)
+            self.assertNotIn("--ephemeral", argv)
+            self.assertEqual("--no-subagents" in argv, "resume" not in argv)
+            pair = [a for a in sessions if a["home"] == s["home"]]
+            self.assertEqual([a["argv"][-1] for a in pair], ["First", "Next"])
+            self.assertEqual(pair[0]["session"], pair[1]["session"])
+        self.assertEqual(json.loads((self.temp / "out/case.json").read_text())["agent"], "codex")
+        self.assertIn("Answer to Next", result.stdout)
+        self.assertIn("cat skills/tdd/SKILL.md", result.stdout)
+        for mode in ("failed", "incomplete"):
+            result, _ = self.run_case("--agent", "codex", "--runs", "1", "Try", mode=mode, out=self.temp / mode)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("No access" if mode == "failed" else "no result", result.stdout)
 
     def test_each_run_loads_this_checkout_with_sign_in_and_memory_settings_and_read_only_tools(self):
         result, sessions = self.run_case("--runs", "2", "Add a feature")
