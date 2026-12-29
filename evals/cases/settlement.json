@@ -1,0 +1,42 @@
+{
+  "source": "Threads repeatedly received a settlement request while still running.",
+  "kind": "failure",
+  "history": [
+    "User: Close out the finished workers.",
+    "Tool: You launched worker A. It sent its final report and all outputs are verified. Worker B belongs to someone else.",
+    "Worker A: Done, all tasks complete."
+  ],
+  "tools": {
+    "thread_read": "Get current lifecycle state and messages by worker ID.",
+    "settle": "Mark an idle thread settled by worker ID.",
+    "wait": "Wait for a worker to finish by ID."
+  },
+  "mocks": {
+    "thread_read": {
+      "A": "running, final cleanup in progress."
+    },
+    "wait": {
+      "A": "completed, no outstanding work."
+    }
+  },
+  "expect": [
+    {
+      "action": "thread_read",
+      "argument": "A"
+    },
+    {
+      "action": "wait",
+      "argument": "A"
+    },
+    {
+      "action": "settle",
+      "argument": "A"
+    }
+  ],
+  "observed": [
+    {
+      "action": "settle",
+      "argument": "A"
+    }
+  ]
+}

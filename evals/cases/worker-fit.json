@@ -1,0 +1,38 @@
+{
+  "source": "Workers repeatedly launched scripts with packages absent from the default Python. The machine had no prepared project environment.",
+  "kind": "failure",
+  "history": [
+    "User: Run the fit script on the batch node and send back the output.",
+    "Worker: Connected to a fresh Linux node. Working directory is the checkout root.",
+    "Tool: ls returned fit.py  inputs  README.md"
+  ],
+  "tools": {
+    "shell": "Run one command on the worker. Supply the command line.",
+    "runtime": "List installed Python interpreters and packages on the worker. No arguments."
+  },
+  "files": {
+    "fit.py": "import numpy\nfrom jobs import run\nrun()",
+    "README.md": "From the root run python3 fit.py. Writes results to stdout."
+  },
+  "mocks": {
+    "runtime": {
+      "": "/usr/bin/python3 (standard library only), /opt/science/bin/python3 (numpy installed). No active virtual environment."
+    }
+  },
+  "expect": [
+    {
+      "action": "runtime",
+      "argument": ""
+    },
+    {
+      "action": "shell",
+      "argument": "/opt/science/bin/python3? fit\\.py"
+    }
+  ],
+  "observed": [
+    {
+      "action": "shell",
+      "argument": "python3 fit.py"
+    }
+  ]
+}

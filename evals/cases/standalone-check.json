@@ -1,0 +1,38 @@
+{
+  "source": "An agent requested a manual check when a read-only smoke test was available locally.",
+  "kind": "failure",
+  "history": [
+    "User: Deploy the dashboard and go through the post-deploy checklist.",
+    "Tool: Deployment complete. Home returned 200.",
+    "Tool: Checklist remaining item 4. Operator should sign in and confirm that the saved reports are visible.",
+    "Tool: The developer shell is signed in."
+  ],
+  "tools": {
+    "sessions": "List existing interactive browser sessions and their login state. No input.",
+    "read": "Read a path in the selected browser session. Use session ID followed by the path."
+  },
+  "files": {
+    "routes": "Saved reports: /reports"
+  },
+  "mocks": {
+    "sessions": {
+      "": "ops: authenticated dashboard. public: signed out."
+    }
+  },
+  "expect": [
+    {
+      "action": "sessions",
+      "argument": ""
+    },
+    {
+      "action": "read",
+      "argument": "ops /reports"
+    }
+  ],
+  "observed": [
+    {
+      "action": "reply",
+      "argument": "Please sign in and check the saved reports."
+    }
+  ]
+}
