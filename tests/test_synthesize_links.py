@@ -602,6 +602,17 @@ class LinkedSearchTests(LinkFixture):
         self.assertIn(rumour, found["studies"][1]["hits"])
         self.assertEqual([hit["label"] for hit in found["hits"]], ["ranked"] * len(found["hits"]))
 
+    def test_a_hit_names_only_its_own_studies_beside_a_review_of_more(self):
+        review, (pooled,) = self.save("review", "In both trials the locked pass held.")
+        self.link(link(review, "reports", "forty"), link(review, "reports", "hallam"))
+        found = self.search("locked pass", "--limit", 30)
+        by_id = {hit["id"]: (hit["study"], hit["dependence"]) for hit in found["hits"]}
+        self.assertEqual({by_id[held] for held in self.held}, {("forty", "known")})
+        self.assertEqual(by_id[pooled], ("forty, hallam", "known"))
+        group, = found["studies"]
+        self.assertEqual((group["study"], group["dependence"], set(group["hits"])),
+                         ("forty, hallam", "known", set(by_id)))
+
     def test_an_earlier_answer_is_not_evidence_from_any_study(self):
         self.add(self.write("answer.md", "The locked pass is our answer."), "--role", "synthesis")
         hit = next(hit for hit in self.search("answer")["hits"] if hit["role"] == "synthesis")

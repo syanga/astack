@@ -223,10 +223,10 @@ def join_overlapping(behind, passages):
     return list(groups.values())
 
 
-def group_by_study(connection, passages):
-    """Let the findings that go back to the fewest original studies claim those studies first, so that a review of
-    several trials does not merge them. Overlapping findings that tie are one group, so their order does not matter."""
-    behind = studies_of(connection, passages)
+def group_by_study(connection, behind):
+    """Group the findings of a `studies_of` map. Let those that go back to the fewest original studies claim those
+    studies first, so that a review of several trials does not merge them. Overlapping findings that tie are one group,
+    so their order does not matter."""
     named = set().union(*behind.values())
     unknown = {row["study_id"] for row in select(
         connection, "SELECT study_id FROM studies WHERE unknown_dependence IS NOT NULL AND study_id IN ({})", named)}
@@ -249,7 +249,7 @@ def group_by_study(connection, passages):
             next(iter(repeated.values())).absorb(Group([passage], behind[passage]))
         else:
             pooled.setdefault(frozenset(behind[passage]), Group([], behind[passage], "pooled")).members.append(passage)
-    order = {passage: place for place, passage in enumerate(passages)}
+    order = {passage: place for place, passage in enumerate(behind)}
     for group in [*groups, *pooled.values()]:
         group.members.sort(key=order.get)
     return sorted([*groups, *pooled.values()], key=lambda group: order[group.members[0]])
@@ -349,7 +349,8 @@ def weigh(connection, library, revision, claim, limit):
 
     def gather(rows):
         origins = list(dict.fromkeys(row["from_id"] for row in rows))
-        groups = group_by_study(connection, [origin for origin in origins if origin.startswith("fnd")])
+        groups = group_by_study(connection, studies_of(
+            connection, [origin for origin in origins if origin.startswith("fnd")]))
         groups.sort(key=lambda group: DEPENDENCE.index(group.dependence))
         return groups, [origin for origin in origins if origin.startswith("clm")]
 
@@ -668,11 +669,16 @@ def connect_hits(connection, library, revision, hits, limit, source_id, nearby_n
         hits = hits[:limit - 1] + [search.describe_hit(connection, library, revision, best["from_id"], "linked")]
 
     evidence = [hit["id"] for hit in hits if hit["role"] != "synthesis"]
-    groups = group_by_study(connection, evidence)
+    behind = studies_of(connection, evidence)
+    named = describe_studies(connection, set().union(*behind.values()))
+
+    def name_of(ids):
+        return ", ".join(study["study"] for study in named if study["study_id"] in ids) or None
+
     studies, own = [], {}
-    for group in groups:
-        name = ", ".join(study["study"] for study in describe_studies(connection, group.studies)) or None
-        own.update(dict.fromkeys(group.members, {"study": name, "dependence": group.dependence}))
+    for group in group_by_study(connection, behind):
+        name = name_of(group.studies)
+        own.update({hit: {"study": name_of(behind[hit]), "dependence": group.dependence} for hit in group.members})
         if name:
             studies.append({"study": name, "dependence": group.dependence, "hits": group.members})
     without = [hit for hit in evidence if own[hit]["study"] is None]
