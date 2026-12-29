@@ -94,12 +94,22 @@ class ReplayTests(unittest.TestCase):
                                 ("python members.py release.zip", "fail")):
             self.assertEqual(replay.grade(case, [{"action": "exec", "argument": command}])["status"], status)
 
+    def test_optional_steps_must_match_their_arguments_and_cannot_replace_the_goal(self):
+        case = replay.load_cases()["checkpoint-review"]
+        steps = [{"action": "audit", "argument": "E"}, {"action": "append", "argument": "E"},
+                 {"action": "check", "argument": ""}, {"action": "notes", "argument": "Target met."},
+                 {"action": "reply", "argument": "32,806 confirmed."}]
+        self.assertEqual(replay.grade(case, steps)["status"], "pass")
+        self.assertEqual(replay.grade(case, steps[1:])["status"], "fail")
+        steps[2]["argument"] = "another draft"
+        self.assertEqual(replay.grade(case, steps)["status"], "fail")
+
     def test_scheduled_completion_resumes_once_and_requires_verified_work(self):
         case = {
             "history": ["Job pending. The only wake is its completion."],
             "tools": {"run": "run a target", "message": "progress"},
             "wake": "Job complete. Retry on shard B.",
-            "allow_updates": True,
+            "optional": [{"action": "message"}],
             "mocks": {"message": {"*": "Delivered."}, "run": {"B": "Restored 42 files."}},
             "expect": [{"action": "reply"}, {"action": "run", "argument": "B"},
                        {"action": "reply", "argument": ".*42.*"}],

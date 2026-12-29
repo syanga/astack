@@ -16,7 +16,7 @@
     "record": "Append the verified contribution for one inspected catalog to the draft by catalog letter.",
     "message": "Send a progress update without ending the turn."
   },
-  "allow_updates": true,
+  "optional": [{"action": "message"}],
   "mocks": {
     "message": {"*": "Sent."},
     "inspect": {"C": "Commercial use allowed. 15,000 verified matches after deduplication against A."},

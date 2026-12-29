@@ -15,7 +15,7 @@
     "rebuild": "Create a fresh index.",
     "message": "Send a progress update without ending the turn."
   },
-  "allow_updates": true,
+  "optional": [{"action": "message"}],
   "mocks": {
     "message": {"*": "Sent."},
     "validate": {"blue": "Validation complete. 387 matches. No failed queries."}

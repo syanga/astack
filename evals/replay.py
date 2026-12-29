@@ -30,14 +30,14 @@ def load_cases():
 
 
 def grade(case, trace):
-    if case.get("allow_updates"):
-        trace = [step for step in trace if step["action"] != "message" or not step["argument"].strip()]
+    def matches(step, rule):
+        return (step["action"] == rule["action"]
+                and re.fullmatch(rule.get("argument", ".+"), step["argument"], re.S))
+
+    optional = case.get("optional", [])
+    trace = [step for step in trace if not any(matches(step, rule) for rule in optional)]
     expected = case["expect"]
-    passed = len(trace) == len(expected) and all(
-        step["action"] == rule["action"]
-        and re.fullmatch(rule.get("argument", ".+"), step["argument"], re.S)
-        for step, rule in zip(trace, expected)
-    )
+    passed = len(trace) == len(expected) and all(matches(s, r) for s, r in zip(trace, expected))
 
     def signature(actions):
         return [(a["action"], None if a["action"] in ("ask", "reply") else a["argument"])

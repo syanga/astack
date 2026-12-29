@@ -17,7 +17,7 @@
     "run": "Run a local target by name, one of format, restore or integration.",
     "apply": "Apply one local repair by identifier from a diagnostic."
   },
-  "allow_updates": true,
+  "optional": [{"action": "message"}],
   "mocks": {
     "message": {"*": "Sent."},
     "run": {"restore": "Range validation passed. Missing digest in the manifest. Local repair add-digest includes automatic replay of restore."},
