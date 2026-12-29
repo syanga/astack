@@ -39,6 +39,13 @@ DENIED_THEN_UPGRADED = "import subprocess\n" + CONNECTION.format(
     "            subprocess.run([sys.executable, '-B', sys.argv[0], 'assign', '--library', 'Studio', '--size', '25'],\n"
     "                           check=True, capture_output=True)\n"
     "        return super().execute(sql, *values)")
+NO_WAIT = CONNECTION.format(
+    "    def execute(self, sql, *values):\n"
+    "        if sql.startswith('BEGIN IMMEDIATE'):\n"
+    "            wait = super().execute('PRAGMA busy_timeout').fetchone()[0]\n"
+    "            if wait:\n"
+    "                raise RuntimeError('read waited {} ms for the write lock'.format(wait))\n"
+    "        return super().execute(sql, *values)")
 WRITER = "import sqlite3, sys\nconnection = sqlite3.connect(sys.argv[1], isolation_level=None)\n" \
          "connection.execute('BEGIN IMMEDIATE')\n" \
          "connection.execute(\"INSERT INTO revisions VALUES (999, 'not committed', 'now')\")\n" \
@@ -707,9 +714,9 @@ class StatusTests(ReaderFixture):
         revision = self.revision()
         path = self.make_older()
         with self.another_writer(path):
-            status = self.status()
+            status = self.faulty(NO_WAIT, "status", "--library", "Studio")
             self.assertEqual((status["revision"], spans(status["unread"])), (revision, [("text", 9, 11)]))
-            self.assertEqual(self.synth("search", "--library", "Studio", "kit")["revision"], revision)
+            self.assertEqual(self.faulty(NO_WAIT, "search", "--library", "Studio", "kit")["revision"], revision)
             self.assertEqual(self.copies(path), [])
         self.assertEqual(spans(self.assign()["assigned"]), [("text", 9, 11)])
         self.assertEqual(len(self.copies(path)), 1)
@@ -739,6 +746,12 @@ class StatusTests(ReaderFixture):
                 refused = self.faulty(COPY_FAILS.format(fault), "status", "--library", "Studio", code=6)
                 self.assertIn(str(path), refused["error"])
                 self.assertEqual((self.copies(path), path.read_bytes()), ([], before))
+        with closing(sqlite3.connect(path)) as library, library:
+            library.execute("CREATE TABLE assignments (x)")
+        colliding = path.read_bytes()
+        refused = self.synth("status", "--library", "Studio", code=6)
+        self.assertIn(str(path), refused["error"])
+        self.assertEqual((self.copies(path), path.read_bytes()), ([], colliding))
 
     def test_a_read_that_cannot_upgrade_shows_what_another_process_upgraded_and_wrote_just_before(self):
         self.add_report()
