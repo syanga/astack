@@ -1,6 +1,6 @@
 ---
 name: plan-flow
-description: Visualize a multi-phase plan or multi-PR progress as an inline dependency graph. Use in the coordinator chat or a side chat pointing to it.
+description: Inline HTML flowcharts of multi-phase plans, rollouts, and multi-PR progress with owner links. Use for a pasted plan, the current chat, or a linked coordinator.
 ---
 
 # Draw the plan in T3 Code
@@ -27,7 +27,7 @@ and thread state unchanged.
    Check the environment and follow moves. A worker ID alone cannot establish
    a URI. Leave it out when uncertain. Avoid reading child results, which can
    acknowledge delivery.
-4. Create the snapshot JSON in a private temporary directory. For large
+4. Build the snapshot JSON from the supplied data. For large
    plans, use short group names from the plan's phases or workstreams.
    Keep a gate separate from the tasks it blocks. For small plans omit groups.
    Use this shape. Optional fields are `group`, `owner`, `thread`, `gate`, and
@@ -46,11 +46,16 @@ and thread state unchanged.
    }
    ```
 
-5. Run `python3 "<skill directory>/scripts/render.py" snapshot.json > flow.html`
-   in that directory. Check the task count, open gates, dependency paths,
+5. Run the bundled renderer on this snapshot, even without T3 tools.
+   In a private temporary directory, run
+   `python3 "<skill directory>/scripts/render.py" snapshot.json > flow.html`.
+   If writes are disabled, pipe the JSON to the same command with
+   `/dev/stdin` as its input path and inspect stdout instead of redirecting.
+   Check the task count, open gates, dependency paths,
    and owner destinations against the records. Use `html_preview` with the
    absolute output path. Inspect the graph at chat and phone widths.
    Show it inline with `html_render` and the chat preview's content height.
    If inline rendering is unavailable, link the standalone HTML file.
+   If neither is possible, summarize the verified graph and name the limitation.
    Report missing evidence and unresolved owner links. If T3 blocks a link,
    give the matching task ID and T3's original Markdown link in chat.
