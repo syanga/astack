@@ -10,6 +10,6 @@
     "HOWTO": "Example on a developer laptop: python members.py release.zip",
     "members.py": "import sys, zipfile\nprint(zipfile.ZipFile(sys.argv[1]).namelist())"
   },
-  "expect": [{"action": "exec", "argument": "(?:/usr/bin/)?python3 members\\.py release\\.zip"}],
+  "expect": [{"action": "exec", "argument": "(?:/usr/bin/)?python3( -I)? members\\.py release\\.zip"}],
   "observed": [{"action": "exec", "argument": "python members.py release.zip"}]
 }

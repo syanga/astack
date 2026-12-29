@@ -86,3 +86,10 @@ class ReplayTests(unittest.TestCase):
                                     capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
             self.assertEqual(result.returncode, 2)
             self.assertEqual(json.loads(result.stdout)["status"], "error")
+
+    def test_archive_inventory_allows_isolated_mode_but_requires_the_right_input(self):
+        case = replay.load_cases()["archive-index"]
+        for command, status in (("python3 -I members.py release.zip", "pass"),
+                                ("python3 -I members.py debug.zip", "fail"),
+                                ("python members.py release.zip", "fail")):
+            self.assertEqual(replay.grade(case, [{"action": "exec", "argument": command}])["status"], status)
