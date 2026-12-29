@@ -1,5 +1,6 @@
 """Say which study a finding comes from, which claims it bears on, and why. Answer questions from those links."""
 
+import bisect
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
@@ -35,6 +36,7 @@ RECORD_ID = re.compile(r"[a-z]{3}-[0-9a-f]{12}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 NO_OPPOSITION = "no opposition recorded in this scope"
 EVIDENCE_LIMIT, UNREAD_LIMIT, ID_BATCH = 5, 20, 500
+SPARSE_OPPOSING_CAP, NEARBY_BATCH = 200, 50
 
 
 def read_file(path):
@@ -136,12 +138,12 @@ def add(change, part, column, values):
     return {"id": record_id, "status": "added"}
 
 
-def select(connection, sql, ids):
+def select(connection, sql, ids, extra=()):
     """Run a query that holds a list of IDs, in batches that every SQLite build accepts."""
     ids = sorted(ids)
     for start in range(0, len(ids), ID_BATCH):
         batch = ids[start:start + ID_BATCH]
-        yield from connection.execute(sql.format(", ".join("?" * len(batch))), batch)
+        yield from connection.execute(sql.format(", ".join("?" * len(batch))), (*batch, *extra))
 
 
 def links_at(connection, end, ids, kinds):
@@ -277,21 +279,21 @@ RELIED_ON = """WITH RECURSIVE relied_on (record) AS (
         OR to_id = record AND kind = 'supports')
     SELECT links.rowid AS position, links.*, {} AS standing FROM relied_on CROSS JOIN links ON to_id = record
     WHERE kind IN ('challenges', 'qualifies')""".format(STANDING)
-LEADS_TO_OPPOSITION = """WITH RECURSIVE contested (record) AS (
+LEADING_FINDINGS = """WITH RECURSIVE contested (record) AS (
       SELECT to_id FROM links WHERE kind IN ('challenges', 'qualifies') AND {} = ? UNION
       SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM contested CROSS JOIN links
       ON to_id = record AND kind IN ('derives', 'reports') AND substr(from_id, 1, 3) IN ('clm', 'fnd')
-        OR from_id = record AND kind = 'supports'),
-    leading AS (
-      SELECT record AS finding FROM contested WHERE substr(record, 1, 3) = 'fnd' UNION
-      SELECT from_id FROM contested CROSS JOIN links ON to_id = record
-      WHERE substr(record, 1, 3) = 'clm' AND substr(from_id, 1, 3) = 'fnd'
-        AND kind IN ('supports', 'challenges', 'qualifies'))
+        OR from_id = record AND kind = 'supports')
+    SELECT record AS finding FROM contested WHERE substr(record, 1, 3) = 'fnd' UNION
+    SELECT from_id FROM contested CROSS JOIN links ON to_id = record
+    WHERE substr(record, 1, 3) = 'clm' AND substr(from_id, 1, 3) = 'fnd'
+      AND kind IN ('supports', 'challenges', 'qualifies')""".format(STANDING)
+LEADS_TO_OPPOSITION = """WITH leading AS ({})
     SELECT passage_no FROM leading CROSS JOIN passages ON passage_id = finding UNION
     SELECT other.passage_no FROM leading CROSS JOIN passages AS found ON found.passage_id = finding
     CROSS JOIN passages AS other ON other.source_revision_id = found.source_revision_id
       AND other.channel = found.channel AND other.first <= found.last AND other.last >= found.first
-    WHERE NOT EXISTS (SELECT 1 FROM findings WHERE finding_id = other.passage_id)""".format(STANDING)
+    WHERE NOT EXISTS (SELECT 1 FROM findings WHERE finding_id = other.passage_id)""".format(LEADING_FINDINGS)
 
 
 def opposition_to(connection, records, source_id=None):
@@ -506,35 +508,157 @@ def strongest(opposing, touched):
         row["standing"], place.get(row["to_id"], len(place)), row["position"]))
 
 
-def find_stronger(connection, best, source_id, nearby, search_rest):
+def expand_segments(connection, lead_nos, lead_spans):
+    """Return sorted finding and overlapping segment passage numbers for one standing."""
+    candidates = set(lead_nos)
+    for (source_revision_id, channel), spans in lead_spans.items():
+        merged = []
+        for first, last in sorted(spans):
+            if merged and first <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+            else:
+                merged.append((first, last))
+        starts = [first for first, _ in merged]
+        for segment in connection.execute(
+                """SELECT passage_no, first, last FROM passages
+                   WHERE source_revision_id = ? AND channel = ? AND first <= ? AND last >= ?
+                     AND NOT EXISTS (SELECT 1 FROM findings WHERE finding_id = passage_id)""",
+                (source_revision_id, channel, merged[-1][1], merged[0][0])):
+            index = bisect.bisect_right(starts, segment["last"]) - 1
+            if index >= 0 and merged[index][1] >= segment["first"]:
+                candidates.add(segment["passage_no"])
+    return sorted(candidates)
+
+
+def find_stronger(connection, best, source_id, nearby_nos, search_rest):
     """Return opposition that another match leads to and that is stronger than the best behind the hits, or None. Try
-    the next matches first. For the rest, start from the recorded opposition, because a common word can match most of
-    the library."""
+    the next matches first. For sparse opposition, walk once from the recorded opposing links and reuse the candidate
+    set without repeating full-text scans."""
     def behind(passages):
         touched = borne_on(connection, passages)
         return strongest(opposition_to(connection, touched, source_id), touched)
 
+    def behind_number(passage_no):
+        row = connection.execute("SELECT passage_id FROM passages WHERE passage_no = ?", (passage_no,)).fetchone()
+        return behind([row["passage_id"]]) if row else None
+
     bound, stronger = best["standing"] if best else UNLISTABLE + 1, None
-    near = behind(nearby) if bound else None
-    if near and near["standing"] < bound:
-        bound, stronger = near["standing"], near
+    if not bound or not nearby_nos and not search_rest:
+        return None
+    opposing_count = connection.execute(
+        "SELECT count(*) FROM (SELECT 1 FROM links WHERE kind IN ('challenges', 'qualifies') LIMIT ?)",
+        (SPARSE_OPPOSING_CAP + 1,)).fetchone()[0]
+    if not opposing_count:
+        return None
+    if opposing_count <= SPARSE_OPPOSING_CAP:
+        recorded = connection.execute("SELECT DISTINCT {} AS standing FROM links WHERE kind IN ('challenges', "
+                                      "'qualifies') ORDER BY standing".format(STANDING), (source_id,)).fetchall()
+        standings = [row["standing"] for row in recorded if row["standing"] < bound]
+        if not standings:
+            return None
+        nearby_cache = None
+
+        def nearby_rows(chunk):
+            nonlocal nearby_cache
+            if nearby_cache is None:
+                nearby_cache = {}
+            missing = [number for number in chunk if number not in nearby_cache]
+            if missing:
+                for row in select(
+                        connection,
+                        "SELECT passage_no, passage_id, source_revision_id, channel, first, last "
+                        "FROM passages WHERE passage_no IN ({})", missing):
+                    nearby_cache[row["passage_no"]] = row
+            return nearby_cache
+
+        def matches_standing(row, lead_nos, lead_spans):
+            if row["passage_no"] in lead_nos:
+                return True
+            if not row["passage_id"].startswith("seg"):
+                return False
+            spans = lead_spans.get((row["source_revision_id"], row["channel"]))
+            return bool(spans) and any(first <= row["last"] and last >= row["first"] for first, last in spans)
+
+        for standing in standings:
+            findings = [row[0] for row in connection.execute(LEADING_FINDINGS, (source_id, standing))]
+            if not findings:
+                continue
+            if source_id is not None:
+                rows = select(
+                    connection,
+                    "SELECT passage_no, source_revision_id, channel, first, last "
+                    "FROM passages JOIN source_revisions USING (source_revision_id) "
+                    "WHERE passage_id IN ({}) AND source_id = ?", findings, (source_id,))
+            else:
+                rows = select(
+                    connection,
+                    "SELECT passage_no, source_revision_id, channel, first, last "
+                    "FROM passages WHERE passage_id IN ({})", findings)
+            lead_nos, lead_spans = set(), {}
+            for row in rows:
+                lead_nos.add(row["passage_no"])
+                lead_spans.setdefault((row["source_revision_id"], row["channel"]), []).append(
+                    (row["first"], row["last"]))
+            if not lead_nos:
+                continue
+            if nearby_nos:
+                first_batch = nearby_nos[:NEARBY_BATCH]
+                info = nearby_rows(first_batch)
+                matched = [info[number]["passage_id"] for number in first_batch
+                           if matches_standing(info[number], lead_nos, lead_spans)]
+                if matched:
+                    return behind(matched)
+                if len(nearby_nos) > NEARBY_BATCH:
+                    rest_batch = nearby_nos[NEARBY_BATCH:]
+                    info = nearby_rows(rest_batch)
+                    for number in rest_batch:
+                        if matches_standing(info[number], lead_nos, lead_spans):
+                            return behind([info[number]["passage_id"]])
+            if search_rest:
+                found = search_rest(expand_segments(connection, lead_nos, lead_spans), len(nearby_nos))
+                if found is not None:
+                    return behind_number(found)
+        return None
+
+    first_batch = nearby_nos[:NEARBY_BATCH]
+    if first_batch:
+        ids = {row["passage_no"]: row["passage_id"] for row in select(
+            connection, "SELECT passage_no, passage_id FROM passages WHERE passage_no IN ({})", first_batch)}
+        near = behind([ids[number] for number in first_batch])
+        if near and near["standing"] < bound:
+            bound, stronger = near["standing"], near
+    if not bound:
+        return stronger
+    if not search_rest and len(nearby_nos) > NEARBY_BATCH:
+        rest_batch = nearby_nos[NEARBY_BATCH:]
+        ids = {row["passage_no"]: row["passage_id"] for row in select(
+            connection, "SELECT passage_no, passage_id FROM passages WHERE passage_no IN ({})", rest_batch)}
+        for number in rest_batch:
+            near = behind([ids[number]])
+            if near and near["standing"] < bound:
+                bound, stronger = near["standing"], near
+                if not bound:
+                    return stronger
     if search_rest and bound:
         recorded = connection.execute("SELECT DISTINCT {} AS standing FROM links WHERE kind IN ('challenges', "
                                       "'qualifies') ORDER BY standing".format(STANDING), (source_id,)).fetchall()
+        in_source = {row[0] for row in connection.execute(search.IN_SOURCE, (source_id,))} if source_id else None
         for standing in (row["standing"] for row in recorded if row["standing"] < bound):
-            found = search_rest((LEADS_TO_OPPOSITION, (source_id, standing)))
-            if found:
-                return behind(found)
+            candidates = sorted(row[0] for row in connection.execute(LEADS_TO_OPPOSITION, (source_id, standing))
+                                if in_source is None or row[0] in in_source)
+            found = search_rest(candidates, len(first_batch))
+            if found is not None:
+                return behind_number(found)
     return stronger
 
 
-def connect_hits(connection, library, revision, hits, limit, source_id, nearby, search_rest):
+def connect_hits(connection, library, revision, hits, limit, source_id, nearby_nos, search_rest):
     """Say what each hit bears on and which study it is from. Make room for a challenge that is not among the hits."""
     shown = [hit["id"] for hit in hits]
     touched = borne_on(connection, shown)
     opposing = opposition_to(connection, touched, source_id)
     best = strongest(opposing, touched)
-    stronger = find_stronger(connection, best, source_id, nearby, search_rest)
+    stronger = find_stronger(connection, best, source_id, nearby_nos, search_rest)
     if stronger:
         best = stronger
         opposing.append(best)

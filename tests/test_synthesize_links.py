@@ -523,6 +523,48 @@ class LinkedSearchTests(LinkFixture):
         self.assertEqual([hit["label"] for hit in found["hits"]], ["exact", "exact"])
         self.assertEqual(found["opposition"]["note"], "no opposition recorded in this scope")
 
+    def test_buried_opposition_keeps_standing_order_for_phrase_and_single_word_queries(self):
+        self.save("kits", *["A kit. Kit {}.".format(number) for number in range(180)])
+        _, (low_old,) = self.save("remark-old", "Long remark about tripods, lenses, benches, cables, lamps, and tape "
+                                                "saying the first crew had a kit on the bench that week.")
+        _, (low_qual,) = self.save("remark-qual", "Long remark about tripods, lenses, benches, cables, lamps, and tape "
+                                                  "saying the second crew had a kit on the bench that week.")
+        _, (low_cur,) = self.save("remark-cur", "Long remark about tripods, lenses, benches, cables, lamps, and tape "
+                                                "saying the third crew had a kit on the bench that week.")
+        _, (old_chall, newer, caveat) = self.save(
+            "responses", "An old objection.", "A replacement note.", "Holds only with a fixed stand.")
+        self.link(
+            link(low_old, "supports", "claim-old"), link(old_chall, "challenges", "claim-old"),
+            link(newer, "supersedes", old_chall),
+            claims=[{**CLAIM, "name": name, "text": name} for name in ("claim-old", "claim-qual", "claim-cur")])
+        first = self.search("kit", "--limit", 2)
+        self.assertEqual((first["counts"]["ranked"], first["hits"][1]["id"], first["hits"][1]["label"]),
+                         (0, old_chall, "linked"))
+        self.link(link(low_qual, "supports", "claim-qual"), link(caveat, "qualifies", "claim-qual"))
+        second = self.search("kit", "--limit", 2)
+        self.assertEqual((second["hits"][1]["id"], second["hits"][1]["label"]), (caveat, "linked"))
+        self.link(link(low_cur, "supports", "claim-cur"), link(self.contrary, "challenges", "claim-cur"))
+        third = self.search("kit", "--limit", 2)
+        self.assertEqual((third["hits"][1]["id"], third["hits"][1]["label"]), (self.contrary, "linked"))
+        quoted = self.search('"kit 0" kit', "--limit", 2)
+        self.assertGreater(quoted["counts"]["exact"], 0)
+        self.assertGreater(quoted["counts"]["ranked"], 180)
+        self.assertEqual((quoted["hits"][0]["label"], quoted["hits"][1]["id"], quoted["hits"][1]["label"]),
+                         ("exact", self.contrary, "linked"))
+        self.assertEqual(quoted["opposition"], {"questions": ["one-pass"], "challenges": 1, "qualifies": 0})
+
+    def test_search_with_no_opposing_links_preserves_counts_hits_and_note(self):
+        self.save("kits", *["A kit. Kit {}.".format(number) for number in range(180)])
+        every = self.search("kit", "--limit", 500)
+        found = self.search("kit", "--limit", 3)
+        self.assertGreater(found["counts"]["exact"], 180)
+        self.assertEqual(found["counts"], every["counts"])
+        self.assertEqual(found["counts"]["ranked"], 0)
+        self.assertEqual([hit["id"] for hit in found["hits"]], [hit["id"] for hit in every["hits"][:3]])
+        self.assertEqual([hit["label"] for hit in found["hits"]], ["exact", "exact", "exact"])
+        self.assertEqual(found["opposition"], {"questions": [], "challenges": 0, "qualifies": 0,
+                                               "note": "no opposition recorded in this scope"})
+
     def test_hits_are_grouped_by_study_without_changing_their_order(self):
         repost, (recap,) = self.save("recap", "A recap says the locked pass kept the shot.")
         _, (rumour,) = self.save("forum", "A stranger likes the locked pass.")
