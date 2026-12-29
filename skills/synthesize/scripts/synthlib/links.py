@@ -264,21 +264,44 @@ def replacements(connection, records):
     return {record: later for record, later in found.items() if later}
 
 
+UNLISTABLE = 4
+STANDING = """coalesce((SELECT CASE WHEN source_id != coalesce(?, source_id) THEN {0}
+      ELSE (links.kind = 'qualifies') + 2 * EXISTS (SELECT 1 FROM links AS newer
+        WHERE newer.kind = 'supersedes' AND newer.to_id IN (links.from_id, source_id)) END
+    FROM passages JOIN source_revisions USING (source_revision_id) WHERE passage_id = links.from_id), {0})""".format(
+    UNLISTABLE)
 RELIED_ON = """WITH RECURSIVE relied_on (record) AS (
-      SELECT * FROM (VALUES {}) UNION
+      SELECT * FROM (VALUES {{}}) UNION
       SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM relied_on CROSS JOIN links
       ON from_id = record AND kind IN ('derives', 'reports') AND substr(to_id, 1, 3) IN ('clm', 'fnd')
         OR to_id = record AND kind = 'supports')
-    SELECT links.rowid AS position, links.* FROM relied_on CROSS JOIN links ON to_id = record
-    WHERE kind IN ('challenges', 'qualifies')"""
+    SELECT links.rowid AS position, links.*, {} AS standing FROM relied_on CROSS JOIN links ON to_id = record
+    WHERE kind IN ('challenges', 'qualifies')""".format(STANDING)
+LEADS_TO_OPPOSITION = """WITH RECURSIVE contested (record) AS (
+      SELECT to_id FROM links WHERE kind IN ('challenges', 'qualifies') AND {} = ? UNION
+      SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM contested CROSS JOIN links
+      ON to_id = record AND kind IN ('derives', 'reports') AND substr(from_id, 1, 3) IN ('clm', 'fnd')
+        OR from_id = record AND kind = 'supports'),
+    leading AS (
+      SELECT record AS finding FROM contested WHERE substr(record, 1, 3) = 'fnd' UNION
+      SELECT from_id FROM contested CROSS JOIN links ON to_id = record
+      WHERE substr(record, 1, 3) = 'clm' AND substr(from_id, 1, 3) = 'fnd'
+        AND kind IN ('supports', 'challenges', 'qualifies'))
+    SELECT passage_no FROM leading CROSS JOIN passages ON passage_id = finding UNION
+    SELECT other.passage_no FROM leading CROSS JOIN passages AS found ON found.passage_id = finding
+    CROSS JOIN passages AS other ON other.source_revision_id = found.source_revision_id
+      AND other.channel = found.channel AND other.first <= found.last AND other.last >= found.first
+    WHERE NOT EXISTS (SELECT 1 FROM findings WHERE finding_id = other.passage_id)""".format(STANDING)
 
 
-def opposition_to(connection, records):
-    """Return each challenge and qualification of these records or of anything that they rely on."""
+def opposition_to(connection, records, source_id=None):
+    """Return each challenge and qualification of these records or of anything that they rely on. The standing says how
+    much a row should be a hit. A challenge comes before a qualification, and a current one before a replaced one. A row
+    that no hit can show, because it comes from a claim or from outside the source, comes last."""
     records, found = list(records), {}
     for start in range(0, len(records), ID_BATCH):
         batch = records[start:start + ID_BATCH]
-        for row in connection.execute(RELIED_ON.format(", ".join(["(?)"] * len(batch))), batch):
+        for row in connection.execute(RELIED_ON.format(", ".join(["(?)"] * len(batch))), (*batch, source_id)):
             found[row["position"]] = row
     return [found[position] for position in sorted(found)]
 
@@ -464,21 +487,61 @@ def run_trace(arguments):
                 "records": [describe(connection, library, revision, record) for record in mentioned]}
 
 
-def connect_hits(connection, library, revision, hits, limit, source_id):
-    """Say what each hit bears on and which study it is from. Make room for a challenge that did not match."""
-    findings = [hit["id"] for hit in hits if hit["type"] == "finding"]
-    segments = [hit["id"] for hit in hits if hit["type"] == "segment"]
+def borne_on(connection, passages):
+    """Return the findings among and inside these passages, then the claims that those findings bear on."""
     inside = [row["finding_id"] for row in select(connection, """SELECT finding_id FROM passages AS segments
         JOIN passages AS other ON other.source_revision_id = segments.source_revision_id
           AND other.channel = segments.channel AND other.first <= segments.last AND other.last >= segments.first
-        JOIN findings ON finding_id = other.passage_id WHERE segments.passage_id IN ({})""", segments)]
-    touched = dict.fromkeys(findings + inside)
+        JOIN findings ON finding_id = other.passage_id WHERE segments.passage_id IN ({})""", of_type(passages, "seg"))]
+    touched = dict.fromkeys([passage for passage in passages if passage.startswith("fnd")] + inside)
     touched.update(dict.fromkeys(
         row["to_id"] for row in links_at(connection, "from_id", touched, BEARS_ON) if row["to_id"].startswith("clm")))
-    opposing = opposition_to(connection, touched)
-    missed = missed_opposition(connection, opposing, list(touched), {hit["id"] for hit in hits}, source_id)
-    if missed and limit > 1:
-        hits = hits[:limit - 1] + [search.describe_hit(connection, library, revision, missed, "linked")]
+    return touched
+
+
+def strongest(opposing, touched):
+    """Return the row that should be a hit before the others, or None."""
+    place = {record: number for number, record in enumerate(touched)}
+    return min(opposing, default=None, key=lambda row: (
+        row["standing"], place.get(row["to_id"], len(place)), row["position"]))
+
+
+def find_stronger(connection, best, source_id, nearby, search_rest):
+    """Return opposition that another match leads to and that is stronger than the best behind the hits, or None. Try
+    the next matches first. For the rest, start from the recorded opposition, because a common word can match most of
+    the library."""
+    def behind(passages):
+        touched = borne_on(connection, passages)
+        return strongest(opposition_to(connection, touched, source_id), touched)
+
+    bound, stronger = best["standing"] if best else UNLISTABLE + 1, None
+    near = behind(nearby) if bound else None
+    if near and near["standing"] < bound:
+        bound, stronger = near["standing"], near
+    if search_rest and bound:
+        recorded = connection.execute("SELECT DISTINCT {} AS standing FROM links WHERE kind IN ('challenges', "
+                                      "'qualifies') ORDER BY standing".format(STANDING), (source_id,)).fetchall()
+        for standing in (row["standing"] for row in recorded if row["standing"] < bound):
+            found = search_rest((LEADS_TO_OPPOSITION, (source_id, standing)))
+            if found:
+                return behind(found)
+    return stronger
+
+
+def connect_hits(connection, library, revision, hits, limit, source_id, nearby, search_rest):
+    """Say what each hit bears on and which study it is from. Make room for a challenge that is not among the hits."""
+    shown = [hit["id"] for hit in hits]
+    touched = borne_on(connection, shown)
+    opposing = opposition_to(connection, touched, source_id)
+    best = strongest(opposing, touched)
+    stronger = find_stronger(connection, best, source_id, nearby, search_rest)
+    if stronger:
+        best = stronger
+        opposing.append(best)
+        touched.setdefault(best["to_id"])
+    if limit > 1 and best and best["standing"] < UNLISTABLE and not any(
+            row["from_id"] in shown for row in opposing if row["standing"] == best["standing"]):
+        hits = hits[:limit - 1] + [search.describe_hit(connection, library, revision, best["from_id"], "linked")]
 
     evidence = [hit["id"] for hit in hits if hit["role"] != "synthesis"]
     groups = group_by_study(connection, evidence)
@@ -505,19 +568,6 @@ def connect_hits(connection, library, revision, hits, limit, source_id):
             "studies": studies,
             "opposition": {"questions": list(dict.fromkeys(row["name"] for row in sorted(questions, key=tuple))),
                            **count_opposition(opposing)}}
-
-
-def missed_opposition(connection, opposing, touched, hits, source_id):
-    """Pick the finding that should join the hits, or None when they already show the strongest kind there is."""
-    sources = sources_of(connection, of_type({row["from_id"] for row in opposing}, "fnd"))
-    findings = [row for row in opposing if row["from_id"] in sources and source_id in (None, sources[row["from_id"]])]
-    replaced = replacements(connection, [row["from_id"] for row in findings])
-    current = [row for row in findings if row["from_id"] not in replaced] or findings
-    strongest = [row for row in current if row["kind"] == "challenges"] or current
-    if not strongest or any(row["from_id"] in hits for row in strongest):
-        return None
-    place = {record: number for number, record in enumerate(touched)}
-    return min(strongest, key=lambda row: (place.get(row["to_id"], len(place)), row["position"]))["from_id"]
 
 
 def register(commands):

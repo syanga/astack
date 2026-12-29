@@ -8,7 +8,7 @@ import unicodedata
 
 from . import Refusal, links, root, store
 
-TEXT_LIMIT, GAP_LIMIT = 1500, 10
+TEXT_LIMIT, GAP_LIMIT, NEARBY = 1500, 10, 50
 STATES = ("unread", "partial", "unknown extent", "read", "synthesis")
 LATEST = """NOT EXISTS (SELECT 1 FROM source_revisions AS later WHERE later.source_id = source_revisions.source_id
     AND later.revision > source_revisions.revision)"""
@@ -159,19 +159,25 @@ def read_query(text):
     return [phrase for phrase in map(words, quoted) if phrase], every
 
 
-SCOPE = """AND {} IN (SELECT passage_no FROM passages JOIN source_revisions USING (source_revision_id)
-    WHERE source_id = ?)"""
+IN_SOURCE = "SELECT passage_no FROM passages JOIN source_revisions USING (source_revision_id) WHERE source_id = ?"
 
 
-def search_index(connection, phrases, every, source_id, limit):
+def narrow(column, scopes):
+    """Return the condition that keeps the passages that every scope selects, and its values."""
+    return ("".join(" AND {} IN ({})".format(column, sql) for sql, _ in scopes),
+            [value for _, values in scopes for value in values])
+
+
+def search_index(connection, phrases, every, scopes, limit):
     """Return the count and the best passages for the exact matches, then for the other matches."""
     exact = " AND ".join('"{}"'.format(" ".join(phrase)) for phrase in phrases)
     ranked = " OR ".join('"{}"'.format(word) for word in every)
     tiers = [exact, "({}) NOT ({})".format(ranked, exact)] if exact else [None, ranked]
-    where = "FROM passage_index WHERE passage_index MATCH ? " + (SCOPE.format("rowid") if source_id else "")
+    condition, scoped = narrow("+rowid", scopes)
+    where = "FROM passage_index WHERE passage_index MATCH ?" + condition
     results = []
     for expression in tiers:
-        values = (expression, source_id) if source_id else (expression,)
+        values = (expression, *scoped)
         results.append((0, []) if expression is None else (
             connection.execute("SELECT count(*) " + where, values).fetchone()[0],
             [row["rowid"] for row in connection.execute(
@@ -180,12 +186,11 @@ def search_index(connection, phrases, every, source_id, limit):
     return results
 
 
-def scan(connection, phrases, every, source_id, limit):
+def scan(connection, phrases, every, scopes, limit):
     """Find the same matches as the index by reading every passage. Its order is a simpler ranking."""
     sought, tiers, found_in = set(every), ([], []), dict.fromkeys(every, 0)
-    rows = connection.execute("SELECT * FROM searchable " + (
-        "WHERE true " + SCOPE.format("passage_no") if source_id else ""), (source_id,) if source_id else ())
-    for row in rows:
+    condition, scoped = narrow("passage_no", scopes)
+    for row in connection.execute("SELECT * FROM searchable WHERE true" + condition, scoped):
         fields = [words(row["heading"] or ""), words(row["body"])]
         present = sought.intersection(fields[0] + fields[1])
         if not present:
@@ -204,17 +209,17 @@ def scan(connection, phrases, every, source_id, limit):
             for tier in tiers]
 
 
-def find_passages(connection, phrases, every, source_id, limit):
+def find_passages(connection, phrases, every, scopes, limit):
     indexed = connection.execute("""SELECT 1 FROM text_index WHERE indexed_through =
         (SELECT coalesce(max(passage_no), 0) FROM passages) AND EXISTS (
           SELECT 1 FROM sqlite_master WHERE name = 'passage_index')""").fetchone()
     if indexed:
         try:
-            return "fts5", search_index(connection, phrases, every, source_id, limit)
+            return "fts5", search_index(connection, phrases, every, scopes, limit)
         except sqlite3.OperationalError as error:
             if "no such module" not in str(error):
                 raise
-    return "scan", scan(connection, phrases, every, source_id, limit)
+    return "scan", scan(connection, phrases, every, scopes, limit)
 
 
 def describe_hit(connection, library, revision, passage_id, label):
@@ -244,16 +249,25 @@ def run_search(arguments):
             "WHERE passage_id = ? AND text IS NOT NULL AND source_id = coalesce(?, source_id)",
             (arguments.query.strip().lower(), arguments.source)).fetchall()
         if named:
-            method, exact, ranked, chosen = "id", 1, 0, [(named[0]["passage_id"], "exact")]
+            method, exact, ranked, best = "id", 1, 0, [(named[0]["passage_id"], "exact")]
         else:
-            method, ((exact, first), (ranked, rest)) = find_passages(connection, phrases, every, arguments.source,
-                                                                     arguments.limit)
-            chosen = [(connection.execute("SELECT passage_id FROM passages WHERE passage_no = ?",
-                                          (number,)).fetchone()["passage_id"], label)
-                      for number, label in ([(number, "exact") for number in first] +
-                                            [(number, "ranked") for number in rest])[:arguments.limit]]
-        hits = [describe_hit(connection, library, revision, passage_id, label) for passage_id, label in chosen]
-        connected = links.connect_hits(connection, library, revision, hits, arguments.limit, arguments.source)
+            scopes = [(IN_SOURCE, (arguments.source,))] if arguments.source else []
+
+            def find(limit, *more):
+                method, ((exact, first), (ranked, rest)) = find_passages(connection, phrases, every, scopes + [*more],
+                                                                         limit)
+                labeled = [(number, "exact") for number in first] + [(number, "ranked") for number in rest]
+                return method, exact, ranked, [(connection.execute(
+                    "SELECT passage_id FROM passages WHERE passage_no = ?", (number,)).fetchone()["passage_id"], label)
+                    for number, label in labeled[:limit]]
+
+            method, exact, ranked, best = find(arguments.limit + NEARBY)
+        hits = [describe_hit(connection, library, revision, passage_id, label)
+                for passage_id, label in best[:arguments.limit]]
+        connected = links.connect_hits(
+            connection, library, revision, hits, arguments.limit, arguments.source,
+            [passage_id for passage_id, _ in best[arguments.limit:]],
+            (lambda scope: [passage_id for passage_id, _ in find(1, scope)[3]]) if exact + ranked > len(best) else None)
         unfinished = describe_unfinished(connection, library, arguments.source)
     return {**library.describe(revision), "query": arguments.query, "method": method,
             "counts": {"exact": exact, "ranked": ranked}, **connected, "unfinished": unfinished}
@@ -374,8 +388,10 @@ def run_open(arguments):
 def register(commands):
     searching = commands.add_parser("search", help="find passages by ID, quoted phrase, or words", description=(
         "Passages that hold a quoted phrase, or a query of one word or ID, come first and are labeled exact. Passages "
-        "that share some of the words follow and are labeled ranked. A challenge to what the hits support takes the "
-        "last place when it did not match, and is labeled linked. The counts cover every match in the library. "
+        "that share some of the words follow and are labeled ranked. A challenge to what the matches support takes "
+        "the last place when it is not among the hits, and is labeled linked. The counts cover every match in the "
+        "library. The opposition counts cover the hits. When a match further down leads to a stronger challenge, they "
+        "include that one too. "
         "The unfinished part names what nobody has read yet."))
     searching.add_argument("query")
     root.library_option(searching)

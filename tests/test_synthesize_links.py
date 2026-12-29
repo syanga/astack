@@ -5,6 +5,7 @@ import json
 import sqlite3
 import unittest
 
+from synthesize_scale import python_path_without_fts5
 from test_synthesize_library import IntakeFixture, finding, packet
 
 QUESTION = {"name": "one-pass", "text": "Is one locked pass enough?"}
@@ -416,8 +417,8 @@ class TraceTests(LinkFixture):
 
 
 class LinkedSearchTests(LinkFixture):
-    def search(self, query, *flags):
-        return self.synth("search", "--library", "Studio", *flags, query)
+    def search(self, query, *flags, **options):
+        return self.synth("search", "--library", "Studio", *flags, query, **options)
 
     def setUp(self):
         super().setUp()
@@ -468,6 +469,59 @@ class LinkedSearchTests(LinkFixture):
             found = self.search("locked", *flags)
             self.assertNotIn(self.contrary, [hit["id"] for hit in found["hits"]])
             self.assertEqual(found["opposition"]["challenges"], 1)
+
+    def bury(self, matches=6):
+        """Challenge a claim that only the last of the matches for 'kit' supports."""
+        self.save("kits", *["A kit. Kit {}.".format(number) for number in range(matches)])
+        _, (low,) = self.save("remark", "This long remark about tripods, lenses, benches, cables, lamps, and tape says "
+                                        "in passing that the crew had a kit on the bench for all of that week.")
+        self.link(link(low, "supports", "cheap"), link(self.contrary, "challenges", "cheap"),
+                  claims=[{**CLAIM, "name": "cheap", "text": "The gear can be cheap."}])
+        return low
+
+    def test_a_challenge_behind_a_match_that_is_not_listed_takes_the_last_place(self):
+        for matches in (6, 90):
+            low = self.bury(matches)
+            for env in (None, self.environment(PYTHONPATH=python_path_without_fts5(self.folder))):
+                with self.subTest(matches=matches, method=env and "scan"):
+                    every = self.search("kit spanner", "--limit", 500, env=env)
+                    self.assertIn(low, [hit["id"] for hit in every["hits"][matches // 2:]])
+                    found = self.search("kit spanner", "--limit", 2, env=env)
+                    self.assertEqual([(hit["id"], hit["label"]) for hit in found["hits"]],
+                                     [(every["hits"][0]["id"], "ranked"), (self.contrary, "linked")])
+                    self.assertEqual([(entry["kind"], entry["to"]) for entry in found["hits"][1]["relations"]],
+                                     [("challenges", "cheap")])
+                    self.assertEqual(found["counts"], every["counts"])
+                    self.assertEqual(found["opposition"], {"questions": ["one-pass"], "challenges": 1, "qualifies": 0})
+
+    def test_a_buried_challenge_is_counted_where_it_cannot_be_listed(self):
+        low = self.bury()
+        opened = self.synth("open", "--library", "Studio", low)["source"]
+        self.accept(packet(opened, 1, 1, [finding("Kit.", 1, kind="inference")]))
+        source = opened["source_id"]
+        for flags in (("--limit", 1), ("--source", source, "--limit", 1), ("--source", source, "--limit", 2)):
+            with self.subTest(flags):
+                found = self.search("kit", *flags)
+                self.assertEqual(len(found["hits"]), flags[-1])
+                self.assertNotIn(self.contrary, [hit["id"] for hit in found["hits"]])
+                self.assertEqual((found["opposition"]["challenges"], found["opposition"].get("note")), (1, None))
+
+    def test_a_buried_challenge_comes_before_a_qualification_of_a_listed_match(self):
+        _, (caveat,) = self.save("caveat", "It holds only while the camera stays fixed.")
+        self.bury()
+        before = self.search("kit", "--limit", 3)["hits"]
+        listed = next(hit["id"] for hit in before if hit["type"] == "finding")
+        self.link(link(listed, "supports", "one-pass-is-enough"), link(caveat, "qualifies", "one-pass-is-enough"))
+        found = self.search("kit", "--limit", 3)
+        self.assertEqual([hit["id"] for hit in found["hits"]], [before[0]["id"], before[1]["id"], self.contrary])
+        self.assertEqual((found["opposition"]["challenges"], found["opposition"]["qualifies"]), (1, 1))
+
+    def test_a_challenge_that_no_match_leads_to_is_not_shown(self):
+        self.bury()
+        found = self.search("shot", "--limit", 2)
+        self.assertGreater(found["counts"]["exact"], 2)
+        self.assertEqual([hit["label"] for hit in found["hits"]], ["exact", "exact"])
+        self.assertEqual(found["opposition"]["note"], "no opposition recorded in this scope")
 
     def test_hits_are_grouped_by_study_without_changing_their_order(self):
         repost, (recap,) = self.save("recap", "A recap says the locked pass kept the shot.")
