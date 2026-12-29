@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import html
 import json
 import os
@@ -246,9 +247,29 @@ def cleanup_page(folder, name):
         (folder / "{} {}.png".format(name, placement)).unlink(missing_ok=True)
 
 
+def publish_file(source, target):
+    try:
+        source.replace(target)
+        return
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+    handle, name = tempfile.mkstemp(prefix=".partial.", suffix=".png", dir=target.parent)
+    os.close(handle)
+    partial = Path(name)
+    try:
+        shutil.copyfile(source, partial)
+        partial.chmod(0o666 & ~UMASK)
+        partial.replace(target)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    finally:
+        source.unlink(missing_ok=True)
+
+
 def render_pages(pages, folder, binary, scratch):
     entries = []
-    valid_count = 0
     for page in pages:
         name = page.stem
         if len(name) > MAX_NAME:
@@ -260,34 +281,27 @@ def render_pages(pages, folder, binary, scratch):
             entries.append(("resolve_error", name, error))
             continue
         entries.append(("render", name, uri))
-        valid_count += 1
-    if not valid_count:
-        for entry in entries:
-            if entry[0] == "long_name":
-                name = entry[1]
-                print("{}: FAILED (the name is {} characters, over {})".format(name, len(name), MAX_NAME))
-            else:
-                _, name, error = entry
-                print("{} {}: FAILED ({})".format(name, PLACEMENTS[0][0], error))
-                cleanup_page(folder, name)
-        return [False] * len(entries)
-    workers = min(valid_count * (len(PLACEMENTS) + 1), MAX_WORKERS)
-    pool = ThreadPoolExecutor(max_workers=workers)
+    staging_dir = scratch / "staged"
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
     results = []
     try:
         submitted = []
-        for entry in entries:
+        for index, entry in enumerate(entries):
             if entry[0] != "render":
                 submitted.append(entry)
                 continue
             _, name, uri = entry
+            staged = {
+                placement: staging_dir / "{}-{}.png".format(index, placement)
+                for placement, _, _ in PLACEMENTS
+            }
             captures = {
-                placement: pool.submit(capture, binary, scratch, width, height, uri,
-                                       folder / "{} {}.png".format(name, placement))
+                placement: pool.submit(capture, binary, scratch, width, height, uri, staged[placement])
                 for placement, width, height in PLACEMENTS
             }
             dom_future = pool.submit(check_page, uri, binary, scratch)
-            submitted.append(("render", name, captures, dom_future))
+            submitted.append(("render", name, staged, captures, dom_future))
         for item in submitted:
             if item[0] == "long_name":
                 name = item[1]
@@ -300,7 +314,7 @@ def render_pages(pages, folder, binary, scratch):
                 cleanup_page(folder, name)
                 results.append(False)
                 continue
-            _, name, captures, dom_future = item
+            _, name, staged, captures, dom_future = item
             capture_results = {placement: future_result(fut) for placement, fut in captures.items()}
             checked, dom_error = future_result(dom_future)
             failed = None
@@ -325,6 +339,14 @@ def render_pages(pages, folder, binary, scratch):
             if failed is not None:
                 placement, error = failed
                 print("{} {}: FAILED ({})".format(name, placement, error))
+                cleanup_page(folder, name)
+                results.append(False)
+                continue
+            try:
+                for placement, _, _ in PLACEMENTS:
+                    publish_file(staged[placement], folder / "{} {}.png".format(name, placement))
+            except OSError as error:
+                print("{} {}: FAILED ({})".format(name, PLACEMENTS[0][0], error))
                 cleanup_page(folder, name)
                 results.append(False)
                 continue

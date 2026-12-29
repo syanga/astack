@@ -556,16 +556,19 @@ class RenderTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return "http://localhost:{}".format(server.server_address[1]), requests
 
-    def render_with_page_wait(self, page_wait_ms, *arguments):
+    def render_with_scaled_timeouts(self, divisor, *arguments):
         env = {**os.environ, "HOME": str(self.home)}
         for name in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"]:
             env.pop(name, None)
         runner = ("import importlib.util, sys; "
                   "spec = importlib.util.spec_from_file_location('render', sys.argv[1]); "
                   "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
-                  "module.PAGE_WAIT_MS = int(sys.argv[2]); sys.argv = [sys.argv[1], *sys.argv[3:]]; "
+                  "divisor = float(sys.argv[2]); "
+                  "module.PAGE_WAIT_MS = max(1, round(module.PAGE_WAIT_MS / divisor)); "
+                  "module.TIMEOUT_SECONDS = module.TIMEOUT_SECONDS / divisor; "
+                  "sys.argv = [sys.argv[1], *sys.argv[3:]]; "
                   "sys.exit(module.main())")
-        return subprocess.run([sys.executable, "-c", runner, str(RENDER_SCRIPT), str(page_wait_ms),
+        return subprocess.run([sys.executable, "-c", runner, str(RENDER_SCRIPT), str(divisor),
                                str(self.run_folder), "--chrome", str(self.chrome), *arguments],
                               capture_output=True, text=True, env=env, timeout=300)
 
@@ -574,7 +577,7 @@ class RenderTests(unittest.TestCase):
                                            "<script>fetch('/hang')</script>"))
         shutil.rmtree(self.run_folder)
 
-        result = self.render_with_page_wait(1000, "--page", url + "/")
+        result = self.render_with_scaled_timeouts(15, "--page", url + "/")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.size("site-screenshot.png"), (1440, 1800))
@@ -723,27 +726,75 @@ class RenderTests(unittest.TestCase):
         self.assertIn("Proof Story: FAILED", result.stdout)
         self.assertEqual(sorted(path.name for path in self.run_folder.glob("Proof *.png")), [])
 
-    def test_sigterm_stops_running_chrome_process_groups(self):
-        self.write_page("Proof", SAFE)
-        self.write_page("Pain", SAFE)
+    def test_sigterm_stops_running_chrome_process_groups_and_leaves_no_failed_page_pngs(self):
+        self.write_page("Alpha", SAFE)
+        self.write_page("Beta", SAFE)
         pids_file = self.run_folder / "pids.txt"
+        beta_file = self.run_folder / "beta.txt"
         self.chrome.write_text(
-            "#!{py}\nimport os, subprocess, sys, time\n"
+            "#!{py}\nimport os, pathlib, subprocess, sys, time, urllib.parse\n"
+            "args = sys.argv[1:]\n"
+            "url = args[-1]\n"
+            "is_beta = 'Beta' in url\n"
+            "if not is_beta and url.startswith('file://') and url.endswith('check.html'):\n"
+            "    content = pathlib.Path(urllib.parse.unquote(urllib.parse.urlsplit(url).path)).read_text(encoding='utf-8')\n"
+            "    is_beta = 'Beta' in content\n"
+            "if is_beta:\n"
+            "    size = (1440, 1800)\n"
+            "    for arg in args:\n"
+            "        if arg.startswith('--window-size='):\n"
+            "            w, h = arg.split('=', 1)[1].split(',')\n"
+            "            size = (int(w), int(h))\n"
+            "    for arg in args:\n"
+            "        if arg.startswith('--screenshot='):\n"
+            "            data = {feed!r} if size == (1440, 1800) else {story!r}\n"
+            "            open(arg.split('=', 1)[1], 'wb').write(data)\n"
+            "            with open({beta!r}, 'a', encoding='utf-8') as handle:\n"
+            "                handle.write('capture\\n')\n"
+            "            sys.exit(0)\n"
+            "    with open({beta!r}, 'a', encoding='utf-8') as handle:\n"
+            "        handle.write('dom-fail\\n')\n"
+            "    sys.exit(1)\n"
             "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
             "with open({pids!r}, 'a', encoding='utf-8') as handle:\n"
             "    handle.write(f'{{os.getpid()}} {{child.pid}}\\n')\n"
             "time.sleep(60)\n"
-            .format(py=sys.executable, pids=str(pids_file)),
+            .format(
+                py=sys.executable,
+                pids=str(pids_file),
+                beta=str(beta_file),
+                feed=png_header(1440, 1800),
+                story=png_header(1440, 2560),
+            ),
             encoding="utf-8",
         )
         env = {**os.environ, "HOME": str(self.home)}
         for name in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"]:
             env.pop(name, None)
+        runner = ("import importlib.util, sys; "
+                  "spec = importlib.util.spec_from_file_location('render', sys.argv[1]); "
+                  "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); "
+                  "module.MAX_WORKERS = 4; sys.argv = [sys.argv[1], *sys.argv[2:]]; "
+                  "sys.exit(module.main())")
         process = subprocess.Popen(
-            [sys.executable, str(RENDER_SCRIPT), str(self.run_folder), "--chrome", str(self.chrome)],
+            [sys.executable, "-c", runner, str(RENDER_SCRIPT), str(self.run_folder), "--chrome", str(self.chrome)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
         )
+
+        def kill_recorded_groups():
+            if not pids_file.is_file():
+                return
+            for line in pids_file.read_text(encoding="utf-8").splitlines():
+                parts = line.split()
+                if not parts:
+                    continue
+                try:
+                    os.killpg(int(parts[0]), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, ValueError):
+                    pass
+
         def cleanup_process():
+            kill_recorded_groups()
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)
@@ -753,17 +804,25 @@ class RenderTests(unittest.TestCase):
         self.addCleanup(cleanup_process)
         deadline = time.monotonic() + 10
         recorded = []
+        beta_done = False
         while time.monotonic() < deadline:
             if pids_file.is_file():
                 lines = [line.strip() for line in pids_file.read_text(encoding="utf-8").splitlines() if line.strip()]
                 if len(lines) >= 2:
                     recorded = [int(pid) for line in lines for pid in line.split()]
-                    break
+            if beta_file.is_file():
+                beta_lines = [line.strip() for line in beta_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+                if len(beta_lines) >= 3:
+                    beta_done = True
+            if recorded and beta_done:
+                break
             time.sleep(0.02)
-        self.assertGreaterEqual(len(recorded), 4, "expected at least two fake chrome processes and their children")
+        self.assertGreaterEqual(len(recorded), 4, "expected at least two stalled fake chrome process groups")
+        self.assertTrue(beta_done, "expected Beta captures and failing DOM check to finish behind stalled Alpha")
         process.send_signal(signal.SIGTERM)
         process.communicate(timeout=10)
         self.assertEqual(process.returncode, 128 + signal.SIGTERM)
+        self.assertEqual(sorted(path.name for path in self.run_folder.glob("*.png")), [])
         reap_deadline = time.monotonic() + 5
         alive = recorded
         while alive and time.monotonic() < reap_deadline:
