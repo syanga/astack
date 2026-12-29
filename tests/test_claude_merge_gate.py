@@ -1,10 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -34,17 +36,27 @@ def load(name, path):
     return module
 
 
-FAKE_GH = '''#!{python}
-import json, os, sys, time
-state = os.environ["FAKE_GH_DIR"]
-with open(os.path.join(state, "calls.jsonl"), "a") as log:
-    log.write(json.dumps({{"args": sys.argv[1:], "cwd": os.getcwd()}}) + "\\n")
-with open(os.path.join(state, "response.json")) as handle:
-    response = json.load(handle)[sys.argv[1]]
-time.sleep(response["sleep"])
-sys.stdout.write(response["stdout"])
-sys.stderr.write(response["stderr"])
-sys.exit(response["code"])
+HOOK = load('merge_gate_hook', REPO / 'hooks/merge-gate/hook.py')
+RUN_STATE = load('merge_gate_run_state', REPO / 'hooks/long-run-guard/run_state.py')
+
+FAKE_GH = '''#!/bin/sh
+cmd=$1
+state=$FAKE_GH_DIR
+rec=$PWD
+for arg in "$@"; do
+  rec="$rec\x1f$arg"
+done
+printf '%s\x1e' "$rec" >> "$state/calls.bin"
+IFS= read -r sleep_s < "$state/$cmd.sleep"
+[ "$sleep_s" != "0" ] && sleep "$sleep_s" >/dev/null 2>&1
+while IFS= read -r line || [ -n "$line" ]; do
+  printf '%s\n' "$line"
+done < "$state/$cmd.stdout"
+while IFS= read -r line || [ -n "$line" ]; do
+  printf '%s\n' "$line" >&2
+done < "$state/$cmd.stderr"
+IFS= read -r code < "$state/$cmd.code"
+exit "$code"
 '''
 
 
@@ -71,61 +83,141 @@ def review(state, login='pat', kind='User'):
 
 
 class MergeGateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        shared = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(shared.cleanup)
+        cls._shared = Path(shared.name)
+        cls.home = cls._shared / 'home'
+        for hooks in ('.claude/hooks', '.gemini/config/hooks'):
+            shutil.copytree(REPO / 'hooks/merge-gate', cls.home / hooks / 'merge-gate',
+                            ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copytree(REPO / 'hooks/long-run-guard', cls.home / hooks / 'long-run-guard',
+                            ignore=shutil.ignore_patterns('__pycache__'))
+        cls.bin = cls._shared / 'bin'
+        cls.bin.mkdir()
+        if system_python_before_3_10():
+            resolved = subprocess.run(
+                [SYSTEM_PYTHON, '-c', 'import sys; print(sys.executable)'],
+                capture_output=True, text=True, check=True, timeout=30,
+            ).stdout.strip()
+            (cls.bin / 'python3').symlink_to(resolved or SYSTEM_PYTHON)
+        gh = cls.bin / 'gh'
+        gh.write_text(FAKE_GH)
+        gh.chmod(0o755)
+        cls._base_env = {key: value for key, value in os.environ.items() if key not in ('CLAUDE_CONFIG_DIR', 'PWD')}
+        cls._base_env.update(HOME=str(cls.home), PATH='{}{}{}'.format(cls.bin, os.pathsep, os.environ['PATH']))
+        cls._pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4))
+        cls.addClassCleanup(cls._pool.shutdown, wait=True)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.home = self.root / 'home'
-        shutil.copytree(REPO / 'hooks/merge-gate', self.home / '.claude/hooks/merge-gate',
-                        ignore=shutil.ignore_patterns('__pycache__'))
-        for hooks in ('.claude/hooks', '.gemini/config/hooks'):
-            shutil.copytree(REPO / 'hooks/long-run-guard', self.home / hooks / 'long-run-guard',
-                            ignore=shutil.ignore_patterns('__pycache__'))
-        self.bin = self.root / 'bin'
-        self.bin.mkdir()
-        if system_python_before_3_10():
-            (self.bin / 'python3').symlink_to(SYSTEM_PYTHON)
-        gh = self.bin / 'gh'
-        gh.write_text(FAKE_GH.format(python=sys.executable))
-        gh.chmod(0o755)
         self.state = self.root / 'state'
         self.state.mkdir()
-        self.env = {key: value for key, value in os.environ.items() if key != 'CLAUDE_CONFIG_DIR'}
         self.cache = self.root / 'run cache'
-        self.env.update(HOME=str(self.home), FAKE_GH_DIR=str(self.state), ASTACK_CACHE_DIR=str(self.cache),
-                        PATH='{}{}{}'.format(self.bin, os.pathsep, os.environ['PATH']))
+        self.env = self._case_env(self.state)
         self.respond(checks=[])
 
-    def respond(self, checks=None, reviews=(), code=0, stderr='', head=HEAD, sleep=0, reviews_code=0,
-                paths=('server/app.py',), body='', omit=None, **fields):
+    def _case_env(self, state, cache=None):
+        return dict(self._base_env, FAKE_GH_DIR=str(state), ASTACK_CACHE_DIR=str(cache or self.cache))
+
+    def _build_responses(self, checks=None, reviews=(), code=0, stderr='', head=HEAD, sleep=0, reviews_code=0,
+                         paths=('server/app.py',), body='', omit=None, **fields):
         files = [{'path': path, 'additions': 1, 'deletions': 0, 'changeType': 'MODIFIED'} for path in paths]
         pr = {'url': URL, 'headRefOid': head, 'statusCheckRollup': checks, 'files': files,
               'changedFiles': len(files), 'body': body, **fields}
         pr.pop(omit, None)
         view = json.dumps(pr) if code == 0 else ''
         listed = ''.join(json.dumps(entry) + '\n' for entry in reviews)
-        (self.state / 'response.json').write_text(json.dumps({
+        return {
             'pr': {'code': code, 'stdout': view, 'stderr': stderr, 'sleep': sleep},
             'api': {'code': reviews_code, 'stdout': '' if reviews_code else listed,
                     'stderr': 'HTTP 502' if reviews_code else '', 'sleep': 0},
-        }))
+        }
+
+    def respond(self, **kwargs):
+        self._responses = self._build_responses(**kwargs)
+        self._responses_dirty = True
+
+    def _write_responses(self, state, responses):
+        for key, response in responses.items():
+            (state / '{}.stdout'.format(key)).write_text(response['stdout'])
+            (state / '{}.stderr'.format(key)).write_text(response['stderr'])
+            (state / '{}.code'.format(key)).write_text('{}\n'.format(response['code']))
+            (state / '{}.sleep'.format(key)).write_text('{}\n'.format(response['sleep']))
+
+    def _make_state(self, **kwargs):
+        state = Path(tempfile.mkdtemp(dir=self.root))
+        self._write_responses(state, self._build_responses(**kwargs))
+        return state
+
+    def _sync_responses(self):
+        if not self._responses_dirty:
+            return
+        self._write_responses(self.state, self._responses)
+        self._responses_dirty = False
+
+    def clear_calls(self):
+        (self.state / 'calls.bin').unlink(missing_ok=True)
+
+    def _read_calls(self, state):
+        log = state / 'calls.bin'
+        if not log.exists():
+            return []
+        result = []
+        for record in log.read_text().split('\x1e'):
+            if record:
+                cwd, *args = record.split('\x1f')
+                result.append({'args': args, 'cwd': cwd})
+        return result
 
     def calls(self):
-        log = self.state / 'calls.jsonl'
-        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return self._read_calls(self.state)
 
-    def run_hook(self, event, launcher=LAUNCHER):
-        (self.state / 'calls.jsonl').unlink(missing_ok=True)
+    def _run_claude(self, event, launcher=LAUNCHER, env=None):
         completed = subprocess.run(['sh', '-c', launcher], input=json.dumps(event), capture_output=True,
-                                   text=True, env=self.env, timeout=60)
+                                   text=True, env=env or self.env, timeout=60)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         if not completed.stdout:
-            return 'allow', '', self.calls()
+            return 'allow', ''
         output = json.loads(completed.stdout)['hookSpecificOutput']
-        return output['permissionDecision'], output['permissionDecisionReason'], self.calls()
+        return output['permissionDecision'], output['permissionDecisionReason']
+
+    def run_hook(self, event, launcher=LAUNCHER):
+        self._sync_responses()
+        self.clear_calls()
+        decision, reason = self._run_claude(event, launcher=launcher)
+        return decision, reason, self.calls()
+
+    def decide_in_process(self, event):
+        calls = []
+
+        def fake_gh(args, cwd, deadline):
+            calls.append({'args': list(args), 'cwd': cwd})
+            response = self._responses[args[0]]
+            if response['code'] != 0:
+                raise RuntimeError(response['stderr'].strip() or 'gh exited with code {}'.format(response['code']))
+            return response['stdout']
+
+        with patch.dict(os.environ, {'ASTACK_CACHE_DIR': str(self.cache), 'HOME': str(self.home)}), \
+                patch.object(HOOK, 'gh', side_effect=fake_gh):
+            reason = HOOK.decide(event)
+        return ('allow' if reason is None else 'deny'), reason or '', calls
+
+    def assert_decides_deny(self, *texts):
+        merge = 'gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)
+        decision, reason, _ = self.decide_in_process(dict(bash(merge), session_id='c1'))
+        self.assertEqual(decision, 'deny')
+        for text in texts:
+            self.assertIn(text, reason)
+
+    def assert_decides_allow(self):
+        merge = 'gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)
+        self.assertEqual(self.decide_in_process(dict(bash(merge), session_id='c1'))[:2], ('allow', ''))
 
     def test_allows_a_lone_merge_when_the_pinned_head_is_verified(self):
-        self.respond(checks=[run(), status()], reviews=[review('COMMENTED')])
         work = self.root / 'work'
         work.mkdir()
         cases = {
@@ -135,9 +227,15 @@ class MergeGateTests(unittest.TestCase):
             '/opt/homebrew/bin/gh pr merge {} --admin --match-head-commit {}'.format(URL, HEAD): [URL],
             '  gh pr merge --squash --match-head-commit {}  '.format(HEAD): [],
         }
-        for command, view_args in cases.items():
+
+        def check(item):
+            command, view_args = item
+            state = self._make_state(checks=[run(), status()], reviews=[review('COMMENTED')])
+            decision, _ = self._run_claude(bash(command, cwd=str(work)), env=self._case_env(state))
+            return command, view_args, decision, self._read_calls(state)
+
+        for command, view_args, decision, calls in self._pool.map(check, cases.items()):
             with self.subTest(command):
-                decision, _, calls = self.run_hook(bash(command, cwd=str(work)))
                 self.assertEqual(decision, 'allow')
                 self.assertEqual([(call['args'], os.path.realpath(call['cwd'])) for call in calls],
                                  [(['pr', 'view', *view_args, *VIEW_FIELDS], os.path.realpath(work)),
@@ -153,10 +251,17 @@ class MergeGateTests(unittest.TestCase):
             'dismissed change request': [review('DISMISSED')],
             'change request from a bot': [review('CHANGES_REQUESTED', login='coderabbitai', kind='Bot')],
         }
-        for name, reviews in cases.items():
+
+        def check(item):
+            name, reviews = item
+            state = self._make_state(checks=[status()], reviews=reviews)
+            decision, _ = self._run_claude(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)),
+                                           env=self._case_env(state))
+            return name, decision
+
+        for name, decision in self._pool.map(check, cases.items()):
             with self.subTest(name):
-                self.respond(checks=[status()], reviews=reviews)
-                self.assertEqual(self.run_hook(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))[0], 'allow')
+                self.assertEqual(decision, 'allow')
 
     def test_denies_a_merge_whose_head_is_not_verified(self):
         cases = {
@@ -170,10 +275,16 @@ class MergeGateTests(unittest.TestCase):
             'open change request': ([status()], [review('CHANGES_REQUESTED'), review('COMMENTED')],
                                     'changes requested by pat'),
         }
-        for name, (checks, reviews, problem) in cases.items():
+
+        def check(item):
+            name, (checks, reviews, problem) = item
+            state = self._make_state(checks=checks, reviews=reviews)
+            decision, reason = self._run_claude(bash('gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)),
+                                                env=self._case_env(state))
+            return name, problem, decision, reason
+
+        for name, problem, decision, reason in self._pool.map(check, cases.items()):
             with self.subTest(name):
-                self.respond(checks=checks, reviews=reviews)
-                decision, reason, _ = self.run_hook(bash('gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)))
                 self.assertEqual(decision, 'deny')
                 self.assertIn('{} at head {} is not verified: '.format(URL, HEAD), reason)
                 self.assertIn(problem, reason)
@@ -182,26 +293,36 @@ class MergeGateTests(unittest.TestCase):
 
     def test_denies_a_merge_that_does_not_pin_the_head(self):
         self.respond(checks=[status()])
-        for command in ('gh pr merge 5 --squash', 'gh pr merge 5 --squash --match-head-commit {}'.format(OLD)):
+        self._sync_responses()
+        commands = ('gh pr merge 5 --squash', 'gh pr merge 5 --squash --match-head-commit {}'.format(OLD))
+        for command, result in zip(commands, self._pool.map(lambda c: self._run_claude(bash(c)), commands)):
             with self.subTest(command):
-                self.assertEqual(self.run_hook(bash(command))[:2], (
+                self.assertEqual(result, (
                     'deny', 'Pass --match-head-commit {} so the merge lands the verified head of {}.'.format(HEAD, URL)))
 
     def test_denies_when_gh_cannot_show_the_pr(self):
         merge = bash('gh pr merge 5 --match-head-commit {}'.format(HEAD))
-        self.respond(code=1, stderr='HTTP 401: Bad credentials')
-        self.assertEqual(self.run_hook(merge)[:2], ('deny', 'Could not check PR 5: HTTP 401: Bad credentials'))
-        self.respond(checks=[], head=None)
-        self.assertEqual(self.run_hook(merge)[:2], ('deny', 'Could not check PR 5: gh returned no head commit'))
-        self.respond(checks=[status()], reviews_code=1)
-        self.assertEqual(self.run_hook(merge)[:2], ('deny', 'Could not check PR 5: HTTP 502'))
+        cases = (
+            ({'code': 1, 'stderr': 'HTTP 401: Bad credentials'}, ('deny', 'Could not check PR 5: HTTP 401: Bad credentials')),
+            ({'checks': [], 'head': None}, ('deny', 'Could not check PR 5: gh returned no head commit')),
+            ({'checks': [status()], 'reviews_code': 1}, ('deny', 'Could not check PR 5: HTTP 502')),
+        )
+
+        def check(item):
+            kwargs, expected = item
+            state = self._make_state(**kwargs)
+            return self._run_claude(merge, env=self._case_env(state)), expected
+
+        for actual, expected in self._pool.map(check, cases):
+            self.assertEqual(actual, expected)
 
     def test_denies_when_gh_hangs(self):
-        hook = load('merge_gate_hook', REPO / 'hooks/merge-gate/hook.py')
-        self.respond(checks=[status()], sleep=5)
-        with patch.dict(os.environ, {'PATH': self.env['PATH'], 'FAKE_GH_DIR': str(self.state)}), \
-                patch.object(hook, 'GH_TIMEOUT_SECONDS', 0.5):
-            reason = hook.decide(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))
+        self.respond(checks=[status()], sleep=2)
+        self._sync_responses()
+        with patch.dict(os.environ, {'PATH': self.env['PATH'], 'FAKE_GH_DIR': str(self.state),
+                                     'ASTACK_CACHE_DIR': str(self.cache), 'HOME': str(self.home)}), \
+                patch.object(HOOK, 'GH_TIMEOUT_SECONDS', 0.2):
+            reason = HOOK.decide(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))
         self.assertRegex(reason, r'^Could not check PR 5: .*timed out after')
 
     def test_codex_gets_the_denial_as_exit_code_2_on_stderr(self):
@@ -213,53 +334,77 @@ class MergeGateTests(unittest.TestCase):
             'argv with a spaced value': (dict(bash(''), tool_input={
                 'command': ['gh', 'pr', 'merge', '5', '--subject', 'fix --help']}), CODEX_LAUNCHER),
         }
-        for name, (event, launcher) in events.items():
+
+        def check(item):
+            name, (event, launcher) = item
+            completed = subprocess.run(['sh', '-c', launcher], input=json.dumps(event),
+                                       capture_output=True, text=True, env=self.env, timeout=60)
+            return name, completed
+
+        for name, completed in self._pool.map(check, events.items()):
             with self.subTest(name):
-                completed = subprocess.run(['sh', '-c', launcher], input=json.dumps(event),
-                                           capture_output=True, text=True, env=self.env, timeout=60)
                 self.assertEqual((completed.returncode, completed.stdout), (2, ''))
                 self.assertIn('gh pr merge <number> [--repo <owner>/<repo>] --match-head-commit <sha>', completed.stderr)
 
-    def run_antigravity(self, event):
-        shutil.copytree(REPO / 'hooks/merge-gate', self.home / '.gemini/config/hooks/merge-gate', dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns('__pycache__'))
-        (self.state / 'calls.jsonl').unlink(missing_ok=True)
+    def _run_antigravity_output(self, event, env=None):
         completed = subprocess.run(['sh', '-c', ANTIGRAVITY_ENTRY['hooks'][0]['command']], input=json.dumps(event),
-                                   capture_output=True, text=True, env=self.env, timeout=60)
+                                   capture_output=True, text=True, env=env or self.env, timeout=60)
         self.assertEqual((completed.returncode, completed.stderr), (0, ''))
-        return json.loads(completed.stdout), self.calls()
+        return json.loads(completed.stdout)
+
+    def run_antigravity(self, event):
+        self._sync_responses()
+        self.clear_calls()
+        return self._run_antigravity_output(event), self.calls()
 
     def test_antigravity_gets_a_deny_decision_or_an_empty_object(self):
         self.assertEqual(ANTIGRAVITY_ENTRY['matcher'], 'run_command')
         merge = 'gh pr merge 5 --match-head-commit {}'
         self.respond(checks=[status()])
-        for event in (antigravity('git status'), antigravity(merge.format(HEAD)),
-                      antigravity('gh pr merge 5', tool='write_to_file'),
-                      {'toolCall': {'name': 'view_file', 'args': {'AbsolutePath': '/tmp/x'}}}):
+        self._sync_responses()
+        allowed = (antigravity('git status'), antigravity(merge.format(HEAD)),
+                   antigravity('gh pr merge 5', tool='write_to_file'),
+                   {'toolCall': {'name': 'view_file', 'args': {'AbsolutePath': '/tmp/x'}}})
+        denied = (('gh pr merge 5 && true', 'Run the merge alone'), (merge.format(OLD), HEAD))
+        outputs = list(self._pool.map(self._run_antigravity_output,
+                                      [*allowed, *(antigravity(command) for command, _ in denied)]))
+        for event, output in zip(allowed, outputs[:len(allowed)]):
             with self.subTest(event):
-                self.assertEqual(self.run_antigravity(event)[0], {})
-        for command, reason in (('gh pr merge 5 && true', 'Run the merge alone'), (merge.format(OLD), HEAD)):
+                self.assertEqual(output, {})
+        for (command, reason), output in zip(denied, outputs[len(allowed):]):
             with self.subTest(command):
-                output, _ = self.run_antigravity(antigravity(command))
                 self.assertEqual((set(output), output['decision']), ({'decision', 'reason'}, 'deny'))
                 self.assertIn(reason, output['reason'])
 
     def run_state(self, *args):
-        script = self.home / '.claude/hooks/long-run-guard/run_state.py'
-        result = subprocess.run([sys.executable, str(script), *args], cwd=self.root, capture_output=True,
-                                text=True, env=self.env, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        previous = os.getcwd()
+        out, err = io.StringIO(), io.StringIO()
+        os.chdir(self.root)
+        try:
+            with patch.dict(os.environ, {'ASTACK_CACHE_DIR': str(self.cache), 'HOME': str(self.home)}), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = RUN_STATE.main(list(args))
+        finally:
+            os.chdir(previous)
+        self.assertEqual(code, 0, err.getvalue())
 
-    def merge_outcomes(self):
-        merge = 'gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)
+    def _run_codex(self, event, env=None):
+        return subprocess.run(['sh', '-c', CODEX_LAUNCHER], input=json.dumps(event), capture_output=True,
+                              text=True, env=env or self.env, timeout=60)
+
+    def merge_outcomes(self, command=None, env=None):
+        merge = command or 'gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)
         event = dict(bash(merge), session_id='c1')
-        claude = self.run_hook(event)[:2]
-        codex = subprocess.run(['sh', '-c', CODEX_LAUNCHER], input=json.dumps(event), capture_output=True,
-                               text=True, env=self.env, timeout=60)
-        return claude, codex, self.run_antigravity(antigravity(merge))[0]
+        if env is None:
+            self._sync_responses()
+            self.clear_calls()
+        claude = self._pool.submit(self._run_claude, event, LAUNCHER, env)
+        codex = self._pool.submit(self._run_codex, event, env)
+        antigravity_output = self._pool.submit(self._run_antigravity_output, antigravity(merge), env)
+        return claude.result(), codex.result(), antigravity_output.result()
 
-    def assert_every_agent_denies(self, *texts):
-        (decision, claude_reason), codex, antigravity_output = self.merge_outcomes()
+    def assert_every_agent_denies(self, *texts, command=None, env=None):
+        (decision, claude_reason), codex, antigravity_output = self.merge_outcomes(command=command, env=env)
         self.assertEqual(decision, 'deny')
         self.assertEqual((codex.returncode, codex.stdout), (2, ''))
         self.assertEqual(antigravity_output.get('decision'), 'deny')
@@ -268,8 +413,8 @@ class MergeGateTests(unittest.TestCase):
             for text in texts:
                 self.assertIn(text, reason, agent)
 
-    def assert_every_agent_allows(self):
-        claude, codex, antigravity_output = self.merge_outcomes()
+    def assert_every_agent_allows(self, env=None):
+        claude, codex, antigravity_output = self.merge_outcomes(env=env)
         self.assertEqual(claude, ('allow', ''))
         self.assertEqual((codex.returncode, codex.stdout, codex.stderr), (0, '', ''))
         self.assertEqual(antigravity_output, {})
@@ -326,13 +471,37 @@ class MergeGateTests(unittest.TestCase):
         self.assert_every_agent_allows()
 
     def test_an_invalid_lock_index_denies_merges_but_not_disable_auto(self):
-        self.cache.mkdir()
-        self.respond(checks=[status()])
-        for bad in ('{', '[]', json.dumps({URL: None}), json.dumps({URL: {'store': 'missing fields'}})):
+        state = self._make_state(checks=[status()])
+        bad_values = ('{', '[]', json.dumps({URL: None}), json.dumps({URL: {'store': 'missing fields'}}))
+        merge = 'gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)
+        event = dict(bash(merge), session_id='c1')
+        disable = bash('gh pr merge --disable-auto 5')
+        pending = []
+        for bad in bad_values:
+            cache = Path(tempfile.mkdtemp(dir=self.root))
+            (cache / 'no-merge-prs.json').write_text(bad)
+            env = self._case_env(state, cache=cache)
+            disable_state = Path(tempfile.mkdtemp(dir=self.root))
+            disable_env = self._case_env(disable_state, cache=cache)
+            pending.append((
+                bad,
+                disable_state,
+                self._pool.submit(self._run_claude, event, LAUNCHER, env),
+                self._pool.submit(self._run_codex, event, env),
+                self._pool.submit(self._run_antigravity_output, antigravity(merge), env),
+                self._pool.submit(self._run_claude, disable, LAUNCHER, disable_env),
+            ))
+        for bad, disable_state, claude_f, codex_f, ag_f, disable_f in pending:
             with self.subTest(bad):
-                (self.cache / 'no-merge-prs.json').write_text(bad)
-                self.assert_every_agent_denies('no-merge-prs.json')
-                self.assertEqual(self.run_hook(bash('gh pr merge --disable-auto 5')), ('allow', '', []))
+                decision, claude_reason = claude_f.result()
+                codex = codex_f.result()
+                ag = ag_f.result()
+                self.assertEqual(decision, 'deny')
+                self.assertEqual((codex.returncode, codex.stdout), (2, ''))
+                self.assertEqual(ag.get('decision'), 'deny')
+                for agent, reason in (('claude', claude_reason), ('codex', codex.stderr), ('antigravity', ag['reason'])):
+                    self.assertIn('no-merge-prs.json', reason, agent)
+                self.assertEqual((*disable_f.result(), self._read_calls(disable_state)), ('allow', '', []))
 
     def test_every_agent_denies_a_ui_pr_without_visual_evidence(self):
         exemption = 'Visual evidence: none (pure state refactor)'
@@ -439,11 +608,14 @@ class MergeGateTests(unittest.TestCase):
                 '<details>\n<img src="https://evil.example/?u={}">\n</details>'.format(ASSET),
             'source tag outside a video': '<div>\n<source src="{}">\n</div>'.format(ASSET),
         }
+        self.respond(checks=[status()], paths=['web/App.tsx'], body=cases['empty body'])
+        self.assert_every_agent_denies('missing visual evidence for UI changes', 'gh pr edit --attach',
+                                       'Visual evidence: none (<reason>)')
         for name, body in cases.items():
             with self.subTest(name):
                 self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
-                self.assert_every_agent_denies('missing visual evidence for UI changes', 'gh pr edit --attach',
-                                               'Visual evidence: none (<reason>)')
+                self.assert_decides_deny('missing visual evidence for UI changes', 'gh pr edit --attach',
+                                         'Visual evidence: none (<reason>)')
 
     def test_a_ui_file_counts_in_any_case_and_beside_other_files(self):
         self.respond(checks=[status()], paths=['server/app.py', 'web/Theme.CSS'], body='Restyles the page.')
@@ -506,10 +678,14 @@ class MergeGateTests(unittest.TestCase):
             'exemption that names a tag': 'Visual evidence: none (<Menu> keeps its markup)',
             'exemption with web editor line endings': 'Tests pass.\r\nVisual evidence: none (renames `load()`)\r\nDone.',
         }
+        for name in ('attached image', 'exemption'):
+            with self.subTest(name):
+                self.respond(checks=[status()], paths=['server/app.py', 'web/App.tsx'], body=cases[name])
+                self.assert_every_agent_allows()
         for name, body in cases.items():
             with self.subTest(name):
                 self.respond(checks=[status()], paths=['server/app.py', 'web/App.tsx'], body=body)
-                self.assert_every_agent_allows()
+                self.assert_decides_allow()
 
     def test_a_source_tag_counts_only_inside_a_video(self):
         source = '<source src="{}" type="video/mp4">'.format(ASSET)
@@ -518,7 +694,7 @@ class MergeGateTests(unittest.TestCase):
                            'blank line after the caption': 'Recording:\n\n' + video}.items():
             with self.subTest(name):
                 self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
-                self.assert_every_agent_allows()
+                self.assert_decides_allow()
         empty_video = '<video controls>\n</video>\n'
         for name, body in {'source alone': source,
                            'source right after a caption': 'Recording:\n' + source,
@@ -526,7 +702,7 @@ class MergeGateTests(unittest.TestCase):
                            'source after a video with a caption': 'Recording:\n' + empty_video + source}.items():
             with self.subTest(name):
                 self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
-                self.assert_every_agent_denies('missing visual evidence for UI changes')
+                self.assert_decides_deny('missing visual evidence for UI changes')
 
     def test_brackets_before_the_evidence_do_not_slow_the_gate(self):
         image = '![after]({})'.format(ASSET)
@@ -536,7 +712,8 @@ class MergeGateTests(unittest.TestCase):
             elapsed = []
             for _ in range(3):
                 started = time.monotonic()
-                self.assertEqual(self.run_hook(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))[0], 'allow')
+                self.assertEqual(
+                    self.decide_in_process(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))[0], 'allow')
                 elapsed.append(time.monotonic() - started)
             return min(elapsed)
 
@@ -583,34 +760,43 @@ class MergeGateTests(unittest.TestCase):
         cases += [{'body': None}, {'body': {}}, {'changedFiles': None}, {'changedFiles': '1'},
                   {'changedFiles': True}, {'changedFiles': -1}, {'changedFiles': 0},
                   {'paths': (), 'changedFiles': -1}]
+        self.respond(checks=[status()], **cases[0])
+        self.assert_every_agent_denies('Could not check PR 5: gh returned ')
         for fields in cases:
             with self.subTest(fields):
                 self.respond(checks=[status()], **fields)
-                self.assert_every_agent_denies('Could not check PR 5: gh returned ')
+                self.assert_decides_deny('Could not check PR 5: gh returned ')
 
     def test_denies_when_gh_omits_a_pr_field(self):
+        self.respond(checks=[status()], omit='url')
+        self.assert_every_agent_denies('Could not check PR 5: gh returned ')
         for field in ('url', 'files', 'body', 'changedFiles'):
             with self.subTest(field):
                 self.respond(checks=[status()], omit=field)
-                self.assert_every_agent_denies('Could not check PR 5: gh returned ')
+                self.assert_decides_deny('Could not check PR 5: gh returned ')
 
     def test_antigravity_checks_the_pr_in_the_folder_the_command_runs_in(self):
-        self.respond(checks=[status()])
         work = self.root / 'work'
         nested = work / 'nested'
         nested.mkdir(parents=True)
         merge = 'gh pr merge 5 --match-head-commit {}'.format(HEAD)
-        for args, folder in (({}, work), ({'Cwd': str(nested)}, nested), ({'Cwd': 'nested'}, nested)):
+        cases = (({}, work), ({'Cwd': str(nested)}, nested), ({'Cwd': 'nested'}, nested))
+
+        def check(item):
+            args, folder = item
+            state = self._make_state(checks=[status()])
+            output = self._run_antigravity_output(antigravity(merge, cwd=str(work), **args), env=self._case_env(state))
+            return args, folder, output, self._read_calls(state)
+
+        for args, folder, output, calls in self._pool.map(check, cases):
             with self.subTest(args):
-                output, calls = self.run_antigravity(antigravity(merge, cwd=str(work), **args))
                 self.assertEqual((output, {os.path.realpath(call['cwd']) for call in calls}),
                                  ({}, {os.path.realpath(folder)}))
 
     def test_hook_timeout_outlasts_the_gh_check(self):
-        hook = load('merge_gate_hook', REPO / 'hooks/merge-gate/hook.py')
         timeout = next(entry['hooks'][0]['timeout'] for entry in ENTRIES if 'merge-gate' in entry['hooks'][0]['command'])
-        self.assertGreater(timeout, hook.GH_TIMEOUT_SECONDS)
-        self.assertGreater(ANTIGRAVITY_ENTRY['hooks'][0]['timeout'], hook.GH_TIMEOUT_SECONDS)
+        self.assertGreater(timeout, HOOK.GH_TIMEOUT_SECONDS)
+        self.assertGreater(ANTIGRAVITY_ENTRY['hooks'][0]['timeout'], HOOK.GH_TIMEOUT_SECONDS)
 
     def test_denies_any_other_command_that_mentions_a_pr_merge(self):
         commands = [
@@ -645,11 +831,14 @@ class MergeGateTests(unittest.TestCase):
             'gh pr merge ~/5',
             "gh api graphql -f query='mutation { enqueuePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
         ]
+        expected = 'gh pr merge <number> [--repo <owner>/<repo>] --match-head-commit <sha>'
+        self.assert_every_agent_denies(expected, command=commands[0])
+        self.assertEqual(self.calls(), [])
         for command in commands:
             with self.subTest(command):
-                decision, reason, calls = self.run_hook(bash(command))
+                decision, reason, calls = self.decide_in_process(bash(command))
                 self.assertEqual((decision, calls), ('deny', []))
-                self.assertIn('gh pr merge <number> [--repo <owner>/<repo>] --match-head-commit <sha>', reason)
+                self.assertIn(expected, reason)
 
     def test_ignores_commands_that_do_not_merge_a_pr(self):
         quiet = [
@@ -667,9 +856,10 @@ class MergeGateTests(unittest.TestCase):
             {'hook_event_name': 'PreToolUse', 'cwd': '/tmp', 'tool_name': 'Write',
              'tool_input': {'file_path': '/tmp/x', 'content': 'gh pr merge 5'}},
         ]
+        self.assertEqual(self.run_hook(quiet[0]), ('allow', '', []))
         for event in quiet:
             with self.subTest(event['tool_input']):
-                self.assertEqual(self.run_hook(event), ('allow', '', []))
+                self.assertEqual(self.decide_in_process(event), ('allow', '', []))
         decision, _, calls = self.run_hook(bash('gh pr merge 5'))
         self.assertEqual((decision, len(calls)), ('deny', 1))
         self.assertEqual(self.run_hook(dict(bash('git status'), turn_id='t1'), CODEX_LAUNCHER), ('allow', '', []))
