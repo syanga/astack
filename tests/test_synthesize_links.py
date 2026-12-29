@@ -583,6 +583,72 @@ class LinkedSearchTests(LinkFixture):
         hit = next(hit for hit in self.search("answer")["hits"] if hit["role"] == "synthesis")
         self.assertEqual((hit["study"], hit["dependence"]), (None, None))
 
+    def test_repeated_word_phrases_keep_ranked_evidence_and_opposition(self):
+        self.save("exact-phrase", "Exact phrase one one held.")
+        _, (single_word,) = self.save("single-word", "Single one supported the calibration claim.")
+        self.save("exact-ratio", "Ratio 9-9 held in the log.")
+        _, (single_digit,) = self.save("single-digit", "Single value 9 supported the ratio claim.")
+        self.link(
+            link(single_word, "supports", "repeat-claim"),
+            link(single_digit, "supports", "ratio-claim"),
+            claims=[{**CLAIM, "name": name, "text": name} for name in ("repeat-claim", "ratio-claim")])
+        for query in ('"one one"', "one-one", '"one one" one', "9-9"):
+            with self.subTest(phase="before", query=query):
+                limited = self.search(query, "--limit", 2)
+                self.assertEqual(limited["counts"], {"exact": 2, "ranked": 2})
+                self.assertEqual([hit["label"] for hit in limited["hits"]], ["exact", "exact"])
+                self.assertEqual(limited["opposition"], {"questions": [], "challenges": 0, "qualifies": 0,
+                                                         "note": "no opposition recorded in this scope"})
+                wide = self.search(query, "--limit", 10)
+                self.assertEqual([hit["label"] for hit in wide["hits"]], ["exact", "exact", "ranked", "ranked"])
+                self.assertEqual(wide["opposition"], {"questions": ["one-pass"], "challenges": 0, "qualifies": 0,
+                                                      "note": "no opposition recorded in this scope"})
+        self.link(
+            link(self.other, "reports", "hallam"),
+            link(self.contrary, "challenges", "repeat-claim"),
+            link(self.contrary, "challenges", "ratio-claim"))
+        for query, ranked_id in (('"one one"', single_word), ("one-one", single_word), ('"one one" one', single_word),
+                                 ('"one" "one one"', single_word), ("9-9", single_digit)):
+            with self.subTest(phase="after", query=query):
+                limited = self.search(query, "--limit", 2)
+                self.assertEqual(limited["counts"], {"exact": 2, "ranked": 2})
+                self.assertEqual((limited["hits"][0]["label"], limited["hits"][1]["id"], limited["hits"][1]["label"]),
+                                 ("exact", self.contrary, "linked"))
+                self.assertEqual(limited["opposition"], {"questions": ["one-pass"], "challenges": 1, "qualifies": 0})
+                one_hit = self.search(query, "--limit", 1)
+                self.assertEqual([hit["label"] for hit in one_hit["hits"]], ["exact"])
+                self.assertEqual(one_hit["opposition"], {"questions": ["one-pass"], "challenges": 1, "qualifies": 0})
+                wide = self.search(query, "--limit", 10)
+                self.assertIn(ranked_id, [hit["id"] for hit in wide["hits"] if hit["label"] == "ranked"])
+                self.assertEqual((wide["hits"][-1]["id"], wide["hits"][-1]["label"]), (self.contrary, "linked"))
+                self.assertEqual(wide["opposition"], {"questions": ["one-pass"], "challenges": 1, "qualifies": 0})
+        for query in ("one", '"one"'):
+            with self.subTest(phase="single-token", query=query):
+                found = self.search(query, "--limit", 2)
+                self.assertEqual(found["counts"], {"exact": 4, "ranked": 0})
+                self.assertEqual((found["hits"][1]["id"], found["hits"][1]["label"]), (self.contrary, "linked"))
+        unquoted = self.search("one one", "--limit", 2)
+        self.assertEqual(unquoted["counts"], {"exact": 0, "ranked": 4})
+        self.assertEqual((unquoted["hits"][0]["label"], unquoted["hits"][1]["id"], unquoted["hits"][1]["label"]),
+                         ("ranked", self.contrary, "linked"))
+
+    def test_repeated_word_phrase_finds_buried_opposition_past_nearby(self):
+        self.save("echoes", *["Echo echo item {}.".format(number) for number in range(155)])
+        _, (single_echo,) = self.save("single-echo", "Single echo remark supported the echo claim.")
+        self.link(
+            link(self.other, "reports", "hallam"),
+            link(single_echo, "supports", "echo-claim"),
+            link(self.contrary, "challenges", "echo-claim"),
+            claims=[{**CLAIM, "name": "echo-claim", "text": "echo-claim"}])
+        for query in ('"echo echo"', "echo-echo"):
+            with self.subTest(query=query):
+                found = self.search(query, "--limit", 2)
+                self.assertGreater(found["counts"]["exact"], 155)
+                self.assertEqual(found["counts"]["ranked"], 2)
+                self.assertEqual((found["hits"][0]["label"], found["hits"][1]["id"], found["hits"][1]["label"]),
+                                 ("exact", self.contrary, "linked"))
+                self.assertEqual(found["opposition"], {"questions": ["one-pass"], "challenges": 1, "qualifies": 0})
+
 
 if __name__ == "__main__":
     unittest.main()

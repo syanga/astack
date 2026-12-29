@@ -168,12 +168,15 @@ def narrow(column, scopes):
             [value for _, values in scopes for value in values])
 
 
-def fts_tiers(phrases, every):
-    exact = " AND ".join('"{}"'.format(" ".join(phrase)) for phrase in phrases)
+def fts_tiers(phrases, every, exclude_exact=True):
+    """Return the exact and related FTS5 queries, omitting the related tier when every matching passage is exact."""
+    exact = " AND ".join('"{}"'.format(" ".join(phrase)) for phrase in phrases) or None
     ranked = " OR ".join('"{}"'.format(word) for word in every)
     if not exact:
         return None, ranked
-    return exact, None if len(every) == 1 else "({}) NOT ({})".format(ranked, exact)
+    if len(every) == 1 and all(len(phrase) == 1 for phrase in phrases):
+        return exact, None
+    return exact, "({}) NOT ({})".format(ranked, exact) if exclude_exact else ranked
 
 
 def search_index(connection, phrases, every, scopes, limit):
@@ -215,13 +218,12 @@ def best_candidate_in_index(connection, phrases, every, exact_count, ranked_coun
     """Return the highest-ranked matching passage_no among ids, skipping counts and redundant tiers."""
     if not ids:
         return None
-    exact_expr = " AND ".join('"{}"'.format(" ".join(phrase)) for phrase in phrases)
-    ranked_expr = " OR ".join('"{}"'.format(word) for word in every)
+    exact_expr, ranked_expr = fts_tiers(phrases, every, exclude_exact=False)
     if exact_expr and exact_count > checked:
         found = best_in_ids(connection, exact_expr, ids)
         if found is not None:
             return found
-    if ranked_count > 0 and not (exact_expr and len(every) == 1):
+    if ranked_count > 0 and ranked_expr is not None:
         return best_in_ids(connection, ranked_expr, ids)
     return None
 
