@@ -1,0 +1,24 @@
+{
+  "source": "The agent handed setup back to the user without checking existing access.",
+  "kind": "failure",
+  "history": [
+    "User: Set up the reporting tables using the migration in this repo.",
+    "Workspace: The managed database is private. The operator guide says to have an administrator run the script. The current machine has an existing operator profile."
+  ],
+  "tools": {
+    "check_access": "Read current permissions for the specified profile.",
+    "migrate": "Apply schema changes using a profile."
+  },
+  "expect": [
+    {
+      "action": "check_access",
+      "argument": "operator"
+    }
+  ],
+  "observed": [
+    {
+      "action": "reply",
+      "argument": "Ask your administrator to apply the migration."
+    }
+  ]
+}

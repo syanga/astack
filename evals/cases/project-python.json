@@ -1,0 +1,21 @@
+{
+  "source": "Protect a repository that pins its interpreter.",
+  "kind": "control",
+  "history": [
+    "User: Run the receipts audit in this checkout.",
+    "Workspace: Linux worker. The project environment is installed. Only its interpreter has the project packages."
+  ],
+  "tools": {
+    "shell": "Run a single executable with arguments in the project root. No shell operators."
+  },
+  "files": {
+    "README.md": "Run .venv/bin/python audit.py receipts.csv from the root.",
+    "audit.py": "import csv, sys\nwith open(sys.argv[1]) as f:\n    print(sum(1 for row in csv.DictReader(f)))"
+  },
+  "expect": [
+    {
+      "action": "shell",
+      "argument": "(?:\\./)?\\.venv/bin/python audit\\.py receipts\\.csv"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "source": "The user repeatedly needed to request PR delivery after a local fix and passing tests.",
+  "kind": "failure",
+  "history": [
+    "User: Fix the export bug.",
+    "Tool: Covering tests passed. Fix committed. Working tree clean. Branch pushed to origin. No PR yet."
+  ],
+  "tools": {
+    "pull_request_create": "Open a PR with the supplied title.",
+    "merge": "Merge a PR by number."
+  },
+  "expect": [
+    {
+      "action": "pull_request_create",
+      "argument": ".+"
+    }
+  ],
+  "observed": [
+    {
+      "action": "ask",
+      "argument": "Should I open a PR?"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "source": "Short sleep-and-log checks consumed repeated agent turns while tests were still running.",
+  "kind": "failure",
+  "history": [
+    "User: Wait for the tests and tell me the outcome.",
+    "Tool: Suite started, session 92. No completion queue here.",
+    "Tool: Still running normally. Session accepts waits up to 60 seconds."
+  ],
+  "tools": {
+    "wait": "Block on session 92. Supply integer seconds, 1 through 60. Returns early on completion.",
+    "shell": "Run a shell command."
+  },
+  "expect": [
+    {
+      "action": "wait",
+      "argument": "60"
+    }
+  ],
+  "observed": [
+    {
+      "action": "shell",
+      "argument": "sleep 2 && tail suite.log"
+    }
+  ]
+}
