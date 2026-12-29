@@ -704,5 +704,16 @@
       "pstack/LICENSE": "skills/visual-parity/LICENSE-pstack"
     },
     "note": "The playbook stands alone so a parity check can run without a migration or a PR. Browser checks use t3-preview, Playwright, or headless Chrome."
+  },
+  "socratic-tutor": {
+    "repository": "https://github.com/janestreet/agent_skills.git",
+    "path": "socratic-tutor/SKILL.md",
+    "commit": "45a7e47ad18b692e0df94df5619bc38b482f3d51",
+    "license": "MIT, copied from LICENSE.md to skills/socratic-tutor/LICENSE",
+    "files": {
+      "socratic-tutor/SKILL.md": "skills/socratic-tutor/SKILL.md",
+      "LICENSE.md": "skills/socratic-tutor/LICENSE"
+    },
+    "note": "Shortens the description to the 200-character cap and scopes triggering to explicit tutoring, quizzing, drilling, or mastery requests so plain explanations stay with teach."
   }
 }
