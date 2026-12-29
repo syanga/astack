@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Run a prompt in fresh headless Claude Code sessions loaded with this checkout's skills.
+"""Run a prompt in fresh read-only sessions loaded with this checkout's skills.
 
-Each run gets its own configuration directory. It holds the CLAUDE.md and skills
-that `scripts/manage.py install` would deploy from this checkout for Claude
-Code. The script copies apiKeyHelper, env, model, and autoMemoryEnabled from
-your Claude Code settings into the directory's settings.json. A session signed
-in only through /login cannot sign in here. Export a CLAUDE_CODE_OAUTH_TOKEN
-from `claude setup-token`.
+Choose --agent codex or --agent claude. Each session gets its own temporary
+configuration and the instructions and skills that manage.py would install.
+
+Codex uses the read-only sandbox with approvals, apps, plugins, hooks, and
+web search disabled. It uses your Codex sign-in via an auth.json link when
+available. Inspect run-*-tools.jsonl for tool inputs and denied actions.
+Codex does not report Claude's Skill events or API prices.
+
+For Claude Code the helper copies apiKeyHelper, env, model, and autoMemoryEnabled from your
+settings.json. A /login session alone cannot sign in here. Export a
+CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`.
 
 Sessions run in a temporary copy of this checkout's tracked and untracked files
 as they are on disk, without ignored files or nested repositories. The copy
@@ -16,8 +21,8 @@ and after runs then differ only in the files. The copy takes the main
 checkout's folder name. The script refuses a checkout that is not a Git
 repository.
 
-Sessions may use only Read, Grep, Glob, Skill, and the shell commands Claude
-Code treats as read-only. Every other tool call is denied, so an attempt to
+Claude Code sessions may use Read, Grep, Glob, Skill, and shell commands
+Claude Code treats as read-only. Every other tool call is denied, so an attempt to
 edit, post, or merge appears in the report as a denied call instead of
 happening. Sessions skip local settings (.claude/settings.local.json). The
 script refuses to start when anything else in the checkout could approve a
@@ -43,8 +48,8 @@ These checks catch a checkout you trust that loosens sessions by accident. They
 do not stop a checkout written to get past them, which could as easily edit
 this script.
 
-The report lists each run's skills, actions, and answers, then how many runs
-used each skill and how many had each tool denied. The script exits 1 when any
+The report lists actions and answers. For Claude Code it also counts skill
+invocations and denied tools across runs. The script exits 1 when any
 run times out or fails. When the script is interrupted or terminated, it stops
 every session.
 """
@@ -105,13 +110,20 @@ class Turn:
     problem: str | None = None
 
 
-def build_config(root):
-    harness = json.loads((REPO / "harnesses.json").read_text(encoding="utf-8"))["claude"]
+def build_config(root, agent):
+    harness = json.loads((REPO / "harnesses.json").read_text(encoding="utf-8"))[agent]
     for name, (data, mode) in manage.desired_files(harness, root, False, manage.skill_files()).items():
         path = Path(name)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         path.chmod(mode)
+    if agent == "codex":
+        spec = harness["instructions"]
+        config = manage.destination(spec, root, False).parent
+        auth = manage.destination(spec, Path.home(), True).parent / "auth.json"
+        if auth.is_file():
+            (config / "auth.json").symlink_to(auth)
+        return config
     settings_spec = next(spec for spec in harness["settings"] if spec["suffix"] == "settings.json")
     source = manage.destination(settings_spec, Path.home(), True)
     settings = json.loads(source.read_text(encoding="utf-8")) if source.exists() else {}
@@ -264,6 +276,17 @@ def stop_all(signum, frame):
 
 
 def command(prompt, args, session):
+    if args.agent == "codex":
+        cmd = ["codex", "exec", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules",
+               "-c", 'approval_policy="never"', "--disable", "apps", "--disable", "plugins", "--disable", "hooks",
+               "--web-search", "disabled", "--json"]
+        if args.model:
+            cmd += ["--model", args.model]
+        if session:
+            cmd += ["resume", session]
+        else:
+            cmd.append("--no-subagents")
+        return [*cmd, "--", prompt]
     result = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
               "--permission-mode", "dontAsk", "--setting-sources", "user,project",
               "--allowedTools", ",".join(ALLOWED),
@@ -275,14 +298,41 @@ def command(prompt, args, session):
     return result
 
 
-def read_events(text, turn):
+def read_codex_events(events, turn):
+    session, answer = None, None
+    for event in events:
+        kind = event.get("type")
+        if kind == "thread.started":
+            session = event.get("thread_id")
+        elif kind == "item.completed":
+            item = event["item"]
+            if item["type"] == "agent_message" and item.get("phase") != "commentary":
+                answer = item["text"]
+            elif item["type"] == "tool_call":
+                turn.calls.append({"id": item["id"], "name": item["tool"],
+                                   "input": {"description": "see tool transcript"}})
+            elif item["type"] == "command_execution":
+                turn.calls.append({"id": item.get("id"), "name": "Shell", "input": item})
+                if item.get("exit_code"):
+                    turn.errors[item.get("id")] = item.get("aggregated_output", "")
+        elif kind == "turn.failed":
+            turn.problem = event["error"]["message"]
+        elif kind == "turn.completed" and answer:
+            turn.result = {"session_id": session, "result": answer, "subtype": "success"}
+
+
+def events(text):
     for line in text.split("\n"):
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event, dict):
-            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def read_claude_events(events, turn):
+    for event in events:
         message = event.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         if event.get("type") == "system" and event.get("subtype") == "permission_denied":
@@ -303,7 +353,13 @@ def read_events(text, turn):
 
 def run(index, prompts, config, project, args):
     env = {key: value for key, value in without_git_variables().items() if key not in PARENT_SESSION_VARIABLES}
-    env["CLAUDE_CONFIG_DIR"] = str(config)
+    if args.agent == "codex":
+        env.update(HOME=str(config.parent), CODEX_HOME=str(config))
+        env.pop("CODEX_THREAD_ID", None)
+        read_events = read_codex_events
+    else:
+        env["CLAUDE_CONFIG_DIR"] = str(config)
+        read_events = read_claude_events
     turns, session = [], None
     for number, prompt in enumerate(prompts, 1):
         turn = Turn(prompt)
@@ -331,16 +387,30 @@ def run(index, prompts, config, project, args):
         finally:
             with sessions_lock:
                 live_sessions.discard(process)
-        read_events(log.read_text(encoding="utf-8", errors="replace"), turn)
+        read_events(events(log.read_text(encoding="utf-8", errors="replace")), turn)
         result = turn.result or {}
         if turn.problem is None and process.returncode != 0:
             turn.problem = "exit {}: {}".format(process.returncode, result.get("result") or stderr.strip()[-300:])
         elif turn.problem is None and (result.get("is_error") or result.get("subtype") != "success"):
             errors = "; ".join(str(error) for error in result.get("errors") or [])
             turn.problem = result.get("result") or errors or result.get("subtype") or "no result"
+        session = result.get("session_id")
+        if not turn.problem and number < len(prompts) and not session:
+            turn.problem = "cannot resume without a session ID"
         if turn.problem:
             break
-        session = result.get("session_id")
+    if args.agent == "codex":
+        tools = args.out / f"run-{index}-tools.jsonl"
+        with tools.open("x", encoding="utf-8") as output:
+            for path in (config / "sessions").rglob("*.jsonl"):
+                for event in events(path.read_text(encoding="utf-8", errors="replace")):
+                    item = event.get("payload") or {}
+                    if event.get("type") == "response_item" and item.get("type") in {
+                        "custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"
+                    }:
+                        output.write(json.dumps(item) + "\n")
+        if not tools.stat().st_size and any(t.calls for t in turns) and not turns[-1].problem:
+            turns[-1].problem = "missing Codex tool transcript"
     return turns
 
 
@@ -386,15 +456,19 @@ def tally(counts, runs):
     return ", ".join("{} {}/{}".format(name, count, runs) for name, count in sorted(counts.items())) or "none"
 
 
-def report(results, out, project):
+def report(results, out, project, agent):
+    claude = agent == "claude"
+    print("Agent: " + agent)
     total, skill_runs, denied_runs = 0.0, Counter(), Counter()
     for index, turns in enumerate(results, 1):
         cost = sum((turn.result or {}).get("total_cost_usd") or 0 for turn in turns)
         total += cost
         problem = next((turn.problem for turn in turns if turn.problem), None)
-        print("Run {} of {}: {}, ${:.2f}".format(index, len(results), problem or "finished", cost))
+        price = ", ${:.2f}".format(cost) if claude else ""
+        print("Run {} of {}: {}{}".format(index, len(results), problem or "finished", price))
         run_skills = skills(turns)
-        print("  Skills: {}".format(", ".join(run_skills) or "none"))
+        if claude:
+            print("  Skills: {}".format(", ".join(run_skills) or "none"))
         denied = set()
         listed = list(actions(turns, project))
         print("  Actions:" + ("" if listed else " none"))
@@ -411,10 +485,14 @@ def report(results, out, project):
     runs = len(results)
     unfinished = [str(index) for index, turns in enumerate(results, 1) if any(turn.problem for turn in turns)]
     print("Summary of {} runs".format(runs))
-    print("  Skills: {}".format(tally(skill_runs, runs)))
-    print("  Denied: {}".format(tally(denied_runs, runs)))
+    if claude:
+        print("  Skills: {}".format(tally(skill_runs, runs)))
+        print("  Denied: {}".format(tally(denied_runs, runs)))
+    else:
+        print("  Check run-*-tools.jsonl for skill reads and denied actions.")
     print("  Unfinished runs: {}".format(", ".join(unfinished) or "none"))
-    print("  Cost: ${:.2f} at API prices".format(total))
+    if claude:
+        print("  Cost: ${:.2f} at API prices".format(total))
     print("  Transcripts: {}".format(out))
     return 1 if unfinished else 0
 
@@ -448,22 +526,29 @@ def positive(kind, limit=math.inf):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--agent", required=True, choices=("codex", "claude"))
     parser.add_argument("prompt", help="the first user message")
     parser.add_argument("--then", action="append", default=[], metavar="PROMPT",
                         help="a later user message in the same session. Repeat for more turns.")
     parser.add_argument("--runs", type=positive(int), default=3,
                         help="independent sessions to run in parallel (default 3)")
     parser.add_argument("--model", help="model for every session (default: your settings or account default)")
-    parser.add_argument("--max-turns", type=positive(int), default=30,
-                        help="agent turns allowed per message (default 30)")
+    parser.add_argument("--max-turns", type=positive(int),
+                        help="Claude Code turns allowed per message (default 30)")
     parser.add_argument("--timeout", type=positive(float, MAX_TIMEOUT_SECONDS), default=900,
                         help="seconds allowed per message, at most {} (default 900)".format(MAX_TIMEOUT_SECONDS))
     parser.add_argument("--out", type=Path, help="a new or empty directory to hold the transcripts and case.json, "
                         "which records the prompts and options (default: a new temporary directory)")
     args = parser.parse_args()
+    if args.agent == "claude":
+        args.max_turns = args.max_turns or 30
+    elif args.max_turns:
+        parser.error("--max-turns applies only to Claude Code")
     sys.stdout.reconfigure(errors="replace")
     try:
-        problems = read_only_problems()
+        problems = read_only_problems() if args.agent == "claude" else []
+        if args.agent == "codex" and (REPO / ".codex").exists():
+            problems.append("project .codex configuration exists")
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if problems:
@@ -480,18 +565,18 @@ def main():
         except subprocess.CalledProcessError as error:
             parser.error("cannot copy the checkout for the sessions: {}".format(
                 os.fsdecode(error.stderr).strip() or error))
-        problem = claim(args.out, {"prompts": prompts, "runs": args.runs, "model": args.model,
+        problem = claim(args.out, {"agent": args.agent, "prompts": prompts, "runs": args.runs, "model": args.model,
                                    "max_turns": args.max_turns, "timeout": args.timeout})
         if problem:
             parser.error(problem)
-        roots = [build_config(configs / str(index)) for index in range(1, args.runs + 1)]
+        roots = [build_config(configs / str(index), args.agent) for index in range(1, args.runs + 1)]
         with ThreadPoolExecutor(args.runs) as pool:
             results = list(pool.map(lambda index: run(index, prompts, roots[index - 1], project, args),
                                     range(1, args.runs + 1)))
     finally:
         shutil.rmtree(copies, ignore_errors=True)
         shutil.rmtree(configs, ignore_errors=True)
-    return report(results, args.out, project)
+    return report(results, args.out, project, args.agent)
 
 
 if __name__ == "__main__":
