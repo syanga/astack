@@ -1,3 +1,4 @@
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -33,3 +34,15 @@ class PlanFlowTests(unittest.TestCase):
                 result = self.render(*nodes)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(result.stdout)
+
+    def test_returning_to_an_earlier_group_keeps_the_overview_and_both_dependencies(self):
+        spec = importlib.util.spec_from_file_location("plan_flow", SCRIPT)
+        renderer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(renderer)
+        plan = renderer.snapshot(dict(title="App", as_of="Plan only", nodes=[
+            dict(id="API", title="Contract", group="Backend", state="done", needs=[]),
+            dict(id="UI", title="Client", group="Web", state="running", needs=["API"]),
+            dict(id="Deploy", title="Release", group="Backend", state="pending", needs=["UI"]),
+        ]))
+        self.assertEqual([key for row in plan["overview"] for key in row], ["Backend", "Web"])
+        self.assertEqual(plan["edges"], {"Backend": ["Web"], "Web": ["Backend"]})

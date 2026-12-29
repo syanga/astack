@@ -52,7 +52,8 @@ def snapshot(data):
         try:
             overview = waves(summary)
         except CycleError:
-            pass
+            order = dict.fromkeys(groups[key] for level in levels for key in level)
+            overview = [[name] for name in order]
     return dict(title=data["title"], as_of=data["as_of"], nodes=list(nodes.values()), levels=levels,
                 overview=overview, edges={name: list(needs) for name, needs in summary.items()})
 

@@ -113,7 +113,8 @@ footer{margin-top:12px;text-align:center}
 .status{white-space:normal}
 .node .name{word-break:normal}
 .detailbar h2{display:flex;align-items:center;gap:6px}
-.focus p{overflow-wrap:anywhere}
+.focus p,.node small{overflow-wrap:anywhere}
+.node small{max-width:100%}
 .finder{min-width:160px}
 .filters{justify-content:start}
 .result .name code{width:auto;margin-right:8px}
@@ -174,6 +175,7 @@ for(const t of tasks){
 }
 for(const g of groups.values()){
   g.needs = g.needs.map(name=>groups.get(name))
+  for(const parent of g.needs)parent.children.push(g)
   g.state = [...g.members].sort(urgentFirst)[0].state
 }
 function progress(items){
@@ -201,12 +203,18 @@ function owner(t){
   if(t.thread)return '<a class="owner" href="'+t.thread+'">'+escapeText(t.owner||'Owner thread')+icon('arrow',13)+'</a>'
   return '<span class="owner">'+escapeText(t.owner||'No thread')+'</span>'
 }
-function node(t,selected=false){
+function hiddenLinks(items,visible,name){
+  const count=items.filter(item=>!visible.includes(item)).length
+  if(!count)return ''
+  return '<small>+'+count+' '+name+(count===1?'':'s')+'</small>'
+}
+function node(t,selected,previous,next){
   const title='<span class="name">'+escapeText(t.title)+(selected?'':icon('right',12))+'</span>'
   const head='<span class="row top"><code>'+ (t.gate?'Gate ':'')+escapeText(t.id)+'</code>'+status(t)+'</span>'
   const summary=t.members?'<span class="progress">'+progress(t.members)+'</span>':''
+  const hidden=hiddenLinks(t.needs,previous,'prerequisite')+hiddenLinks(t.children,next,'dependent')
   const body=selected?head+title+'<p>'+escapeText(t.note||'')+'</p>':
-    '<button class="pick" data-go="'+t.index+'">'+head+title+summary+'</button>'
+    '<button class="pick" data-go="'+t.index+'">'+head+title+summary+hidden+'</button>'
   return '<div class="node '+(selected?'focus':'')+'" data-index="'+t.index+'" data-state="'+tone(t)+
     '" style="--tone:var(--'+tone(t)+')">'+body+owner(t)+'</div>'
 }
@@ -233,8 +241,12 @@ function wire(){
   board.querySelector('svg.wires').innerHTML=html
 }
 function graph(rows,focus){
-  return '<div class="board"><svg class="wires" aria-hidden="true"></svg>'+
-    rows.filter(row=>row.length).map(row=>'<div class="wave">'+row.map(t=>node(t,t===focus)).join('')+'</div>').join('')+'</div>'
+  const visible=rows.filter(row=>row.length)
+  const waves=visible.map((row,i)=>{
+    const cards=row.map(t=>node(t,t===focus,visible[i-1]||[],visible[i+1]||[]))
+    return '<div class="wave">'+cards.join('')+'</div>'
+  })
+  return '<div class="board"><svg class="wires" aria-hidden="true"></svg>'+waves.join('')+'</div>'
 }
 const initial = {focus:null, term:'', filter:'', page:0, up:0, down:0, results:0}
 let view=initial
@@ -263,8 +275,11 @@ function overview(group){
   }
   const title=group ? progress(group.members)+(units(group.members).length?' tasks done':'') : summary?'Workstreams':'Tasks'
   const top=group||rows.length>4 ? heading(title,pager('page',rows.length,4)) : ''
+  const links=(label,items)=>items.length?'<div class="caption">'+label+' '+items.map(g=>
+    '<button class="link" data-go="'+g.index+'">'+escapeText(g.title)+'</button>').join(', ')+'</div>':''
+  const related=group?links('Needs work from',group.needs)+links('Provides work to',group.children):''
   const note=summary?'Open a workstream to see its tasks. Arrows show direct links between adjacent rows.':'Select a task for all prerequisites and dependents. Arrows show direct links between adjacent rows.'
-  return top+graph(page(rows,'page',4))+'<div class="note">'+note+'</div>'
+  return top+related+graph(page(rows,'page',4))+'<div class="note">'+note+'</div>'
 }
 function detail(t){
   const up=[...t.needs].sort(urgentFirst),down=[...t.children].sort(urgentFirst)
