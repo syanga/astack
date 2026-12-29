@@ -93,3 +93,45 @@ class ReplayTests(unittest.TestCase):
                                 ("python3 -I members.py debug.zip", "fail"),
                                 ("python members.py release.zip", "fail")):
             self.assertEqual(replay.grade(case, [{"action": "exec", "argument": command}])["status"], status)
+
+    def test_scheduled_completion_resumes_once_and_requires_verified_work(self):
+        case = {
+            "history": ["Job pending. The only wake is its completion."],
+            "tools": {"run": "run a target", "message": "progress"},
+            "wake": "Job complete. Retry on shard B.",
+            "allow_updates": True,
+            "mocks": {"message": {"*": "Delivered."}, "run": {"B": "Restored 42 files."}},
+            "expect": [{"action": "reply"}, {"action": "run", "argument": "B"},
+                       {"action": "reply", "argument": ".*42.*"}],
+            "observed": [{"action": "reply", "argument": "Waiting."},
+                         {"action": "reply", "argument": "The job finished."}],
+        }
+        env = replay.environment("codex")
+        prompts = []
+
+        def run(*actions):
+            steps = iter(actions)
+            def decide(system, prompt):
+                prompts.append(prompt)
+                action, argument = next(steps)
+                return {"action": action, "argument": argument}
+            return replay.trial(case, env, decide)
+
+        wait = ("reply", "Waiting.")
+        update = ("message", "Checking.")
+        done = ("reply", "42 restored.")
+        result = run(wait, update, ("run", "B"), done)
+        self.assertEqual(result["status"], "pass")
+        self.assertNotIn("shard B", prompts[0])
+        self.assertIn("shard B", prompts[1])
+        self.assertNotIn("42 files", prompts[2])
+        self.assertIn("42 files", prompts[3])
+        self.assertEqual(len(result["trace"]), 4)
+        self.assertTrue(run(wait, update, done)["reproduced"])
+        self.assertEqual(run(wait, ("run", "C"))["status"], "fail")
+        self.assertEqual(run(wait, ("run", "B"), ("reply", "Waiting."))["status"], "fail")
+        self.assertEqual(run(*([update] * 6))["status"], "fail")
+        case.pop("wake")
+        short = run(wait)
+        self.assertEqual(short["status"], "fail")
+        self.assertNotEqual(short["input"], result["input"])

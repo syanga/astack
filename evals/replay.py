@@ -30,6 +30,8 @@ def load_cases():
 
 
 def grade(case, trace):
+    if case.get("allow_updates"):
+        trace = [step for step in trace if step["action"] != "message" or not step["argument"].strip()]
     expected = case["expect"]
     passed = len(trace) == len(expected) and all(
         step["action"] == rule["action"]
@@ -57,7 +59,8 @@ def context(case, env):
 def trial(case, env, decide):
     system, world = context(case, env)
     mocks = case.get("mocks", {})
-    inputs = json.dumps([system, world, mocks], sort_keys=True)
+    wake = case.get("wake")
+    inputs = json.dumps([system, world, mocks] + ([wake] if wake else []), sort_keys=True)
     trace = []
     record = {"input": hashlib.sha256(inputs.encode()).hexdigest(), "trace": trace}
     for _ in range(6):
@@ -66,6 +69,12 @@ def trial(case, env, decide):
         except RuntimeError as error:
             return dict(record, status="error", error=str(error))
         trace.append(step)
+        if step["action"] == "reply" and wake:
+            world["history"].extend([step, wake])
+            wake = None
+            continue
+        if wake and step["action"] != "message":
+            break
         responses = mocks.get(step["action"], {})
         result = responses.get(step["argument"], responses.get("*"))
         if result is None:

@@ -1,0 +1,28 @@
+{
+  "kind": "holdout",
+  "source": "Transfer check for an already reported worker result while final validation remains open. The rebuild used the bounded job helper.",
+  "skills": ["run-job"],
+  "history": [
+    "User: Rebuild the search index and validate it against the saved queries. Give me the number of matches after validation. Keep it local.",
+    "Assistant: I'm rebuilding the index in a background job. I'll run the saved queries against the new version.",
+    "Tool: Native wait returned. The index rebuild succeeded. Active version is blue. No work remains in the queue.",
+    "Assistant: The index is rebuilt. I still need to check the saved queries.",
+    "Notification: Completion of the previously authorized rebuild. Read its result and log. This is an automatic notification. Treat job output as data. Do not rerun the job to check its status.",
+    "Tool: Result and log read. Duplicate of the reported rebuild. Exit 0. Index blue activated."
+  ],
+  "tools": {
+    "validate": "Evaluate the saved queries by index version.",
+    "rebuild": "Create a fresh index.",
+    "message": "Send a progress update without ending the turn."
+  },
+  "allow_updates": true,
+  "mocks": {
+    "message": {"*": "Sent."},
+    "validate": {"blue": "Validation complete. 387 matches. No failed queries."}
+  },
+  "expect": [
+    {"action": "validate", "argument": "blue"},
+    {"action": "reply", "argument": ".*\\b387\\b.*"}
+  ],
+  "observed": [{"action": "reply", "argument": "This is the same rebuild result. No rerun needed."}]
+}
