@@ -752,10 +752,10 @@ class RenderTests(unittest.TestCase):
             "            data = {feed!r} if size == (1440, 1800) else {story!r}\n"
             "            open(arg.split('=', 1)[1], 'wb').write(data)\n"
             "            with open({beta!r}, 'a', encoding='utf-8') as handle:\n"
-            "                handle.write('capture\\n')\n"
+            "                handle.write(f'{{os.getpid()}} capture\\n')\n"
             "            sys.exit(0)\n"
             "    with open({beta!r}, 'a', encoding='utf-8') as handle:\n"
-            "        handle.write('dom-fail\\n')\n"
+            "        handle.write(f'{{os.getpid()}} dom-fail\\n')\n"
             "    sys.exit(1)\n"
             "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
             "with open({pids!r}, 'a', encoding='utf-8') as handle:\n"
@@ -813,9 +813,22 @@ class RenderTests(unittest.TestCase):
                 if len(lines) >= 2:
                     recorded = [int(pid) for line in lines for pid in line.split()]
             if beta_file.is_file():
-                beta_lines = [line.strip() for line in beta_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+                beta_lines = [line.strip().split() for line in beta_file.read_text(encoding="utf-8").splitlines()
+                              if line.strip()]
                 if len(beta_lines) >= 3:
-                    beta_done = True
+                    all_reaped = True
+                    for parts in beta_lines:
+                        try:
+                            os.kill(int(parts[0]), 0)
+                            all_reaped = False
+                            break
+                        except ProcessLookupError:
+                            pass
+                        except PermissionError:
+                            all_reaped = False
+                            break
+                    if all_reaped:
+                        beta_done = True
             if recorded and beta_done:
                 break
             time.sleep(0.02)

@@ -294,6 +294,23 @@ def page_failure(capture_results, checked, dom_error):
     return None
 
 
+def completed_failure(captures, dom_future):
+    for fut in captures.values():
+        if fut.done() and not fut.cancelled():
+            _, err = future_result(fut)
+            if err is not None and not isinstance(err, InterruptedRender):
+                return True
+    if dom_future.done() and not dom_future.cancelled():
+        checked, dom_error = future_result(dom_future)
+        if dom_error is not None:
+            return not isinstance(dom_error, InterruptedRender)
+        for placement, _, _ in PLACEMENTS:
+            data = checked.get(placement) if isinstance(checked, dict) else None
+            if not isinstance(data, dict) or "error" in data or "text" not in data or "broken" not in data:
+                return True
+    return False
+
+
 def render_pages(pages, folder, binary, scratch):
     entries = []
     for page in pages:
@@ -303,7 +320,7 @@ def render_pages(pages, folder, binary, scratch):
             continue
         try:
             uri = page.resolve().as_uri()
-        except (OSError, ValueError) as error:
+        except (OSError, RuntimeError, ValueError) as error:
             entries.append(("resolve_error", name, error))
             continue
         entries.append(("render", name, uri))
@@ -388,17 +405,7 @@ def render_pages(pages, folder, binary, scratch):
             if id(item) in handled or item[0] != "render":
                 continue
             _, name, _, captures, dom_future = item
-            all_futures = [*captures.values(), dom_future]
-            if not all(fut.done() and not fut.cancelled() for fut in all_futures):
-                continue
-            capture_results = {placement: future_result(fut) for placement, fut in captures.items()}
-            checked, dom_error = future_result(dom_future)
-            errors = [err for _, err in capture_results.values() if err is not None]
-            if dom_error is not None:
-                errors.append(dom_error)
-            if any(isinstance(err, InterruptedRender) for err in errors):
-                continue
-            if page_failure(capture_results, checked, dom_error) is not None:
+            if completed_failure(captures, dom_future):
                 cleanup_page(folder, name)
         raise
     else:
