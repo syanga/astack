@@ -604,6 +604,67 @@ class LinkedSearchTests(LinkFixture):
             self.assertEqual(found["opposition"], {"questions": ["one-pass"], "challenges": 0, "qualifies": 0,
                                                    "note": "no opposition recorded in this scope"})
 
+    def save_a_diary(self, staffing="The staffing estimate assumes one handler."):
+        """Save three findings that share a segment. The first disputes what the last relies on and is disputed too."""
+        self.diary, (self.rain, self.cost, self.staff) = self.save(
+            "diary", "Rain stained the crates.", "Packaging cost six dollars.", staffing)
+        _, (rule,) = self.save("manual", "One person can move every crate.")
+        self.link(link(self.rain, "supports", "weather"), link(self.cost, "supports", "budget"),
+                  link(self.staff, "supports", "crew"), link(self.staff, "derives", rule),
+                  link(self.contrary, "challenges", "weather"), link(self.rain, "challenges", rule),
+                  claims=[{**CLAIM, "name": name} for name in ("weather", "budget", "crew")])
+
+    def test_a_challenge_to_a_matched_finding_comes_before_one_to_its_neighbor(self):
+        self.save_a_diary()
+        scan = self.environment(PYTHONPATH=python_path_without_fts5(self.folder))
+        for query, objection in (("Rain", self.contrary), ("staffing", self.rain)):
+            for env in (None, scan):
+                with self.subTest(query, scan=env is scan):
+                    found = self.search(query, "--limit", 2, env=env)
+                    self.assertEqual((found["hits"][-1]["id"], found["hits"][-1]["label"]), (objection, "linked"))
+                    self.assertEqual(found["opposition"], {"questions": ["one-pass"], "challenges": 2, "qualifies": 0})
+        with self.subTest("one source"):
+            found = self.search("staffing", "--source", self.diary, "--limit", 2)
+            self.assertEqual((found["hits"][-1]["id"], found["opposition"]["challenges"]), (self.rain, 2))
+
+    def test_a_segment_match_still_shows_and_counts_a_challenge_to_a_neighbor(self):
+        self.save_a_diary()
+        found = self.search("Packaging", "--limit", 20)
+        segment = next(hit["id"] for hit in found["hits"] if hit["type"] == "segment")
+        self.assertEqual({hit["id"] for hit in found["hits"]}, {segment, self.cost, self.contrary})
+        self.assertEqual(found["opposition"]["challenges"], 2)
+        for record, shown, challenges in ((segment, [self.contrary], 2), (self.rain, [self.contrary], 1),
+                                          (self.cost, [], 0), (self.staff, [self.rain], 1)):
+            with self.subTest(record):
+                found = self.search(record)
+                self.assertEqual([hit["id"] for hit in found["hits"]], [record, *shown])
+                self.assertEqual(found["opposition"]["challenges"], challenges)
+
+    def test_a_challenge_to_a_neighbor_comes_before_a_qualification_of_the_matched_finding(self):
+        self.save_a_diary()
+        _, (caveat,) = self.save("caveat", "It holds only on dry days.")
+        self.link(link(caveat, "qualifies", "budget"))
+        self.assertEqual(self.search(self.cost)["hits"][-1]["id"], caveat)
+        found = self.search("Packaging", "--limit", 2)
+        self.assertEqual(found["hits"][-1]["id"], self.contrary)
+        self.assertEqual((found["opposition"]["challenges"], found["opposition"]["qualifies"]), (2, 1))
+
+    def test_a_buried_finding_leads_to_its_own_challenge_before_one_to_its_neighbor(self):
+        self.save_a_diary("A long remark about tripods, lenses, benches, cables, lamps, and tape: the crew had a kit.")
+        self.save("kits", *["A kit. Kit {}.".format(number) for number in range(6)])
+
+        def check(case):
+            with self.subTest(case):
+                found = self.search("kit spanner", "--limit", 2)
+                self.assertEqual([hit["label"] for hit in found["hits"]], ["ranked", "linked"])
+                self.assertEqual(found["hits"][-1]["id"], self.rain)
+
+        check("few challenges")
+        others = ["other-{}".format(number) for number in range(201)]
+        self.link(*(link(self.contrary, "challenges", name) for name in others),
+                  claims=[{**CLAIM, "name": name} for name in others])
+        check("many challenges")
+
     def test_a_buried_match_leads_to_a_dispute_only_over_a_link_between_the_findings(self):
         remark = "A long remark about tripods, lenses, benches, cables, lamps, and tape: the {} crew had a kit."
         digest, (low, aside) = self.save("digest", remark.format("first"), remark.format("second"))

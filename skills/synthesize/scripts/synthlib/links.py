@@ -510,11 +510,20 @@ def borne_on(connection, passages):
     return touched
 
 
-def strongest(opposing, touched):
-    """Return the row that should be a hit before the others, or None."""
+def find_opposition(connection, passages, source_id):
+    """Return what these passages touch, all opposition to it, and the rows of it that can be the linked hit, best
+    first. Those rows share the best standing. Rows against the matched findings leave out the rows that only count
+    against another finding in a matched segment."""
+    touched = borne_on(connection, passages)
+    opposing = opposition_to(connection, touched, source_id)
+    standing = min((row["standing"] for row in opposing), default=None)
+    best, matched = [row for row in opposing if row["standing"] == standing], of_type(passages, "fnd")
+    if len(best) > 1 and matched and matched != of_type(touched, "fnd"):
+        direct = {row["position"] for row in opposition_to(connection, borne_on(connection, matched), source_id)}
+        best = [row for row in best if row["position"] in direct] or best
     place = {record: number for number, record in enumerate(touched)}
-    return min(opposing, default=None, key=lambda row: (
-        row["standing"], place.get(row["to_id"], len(place)), row["position"]))
+    best.sort(key=lambda row: (place.get(row["to_id"], len(place)), row["position"]))
+    return touched, opposing, best
 
 
 def claims_against(connection, row, touched):
@@ -552,9 +561,8 @@ def find_stronger(connection, best, source_id, nearby_nos, search_rest):
     row holds the records that the match touches. Try the next matches first. For sparse opposition, walk once from the
     recorded opposing links and reuse the candidate set without repeating full-text scans."""
     def behind(passages):
-        touched = borne_on(connection, passages)
-        row = strongest(opposition_to(connection, touched, source_id), touched)
-        return row and {**row, "touched": touched}
+        touched, _, best = find_opposition(connection, passages, source_id)
+        return {**best[0], "touched": touched} if best else None
 
     def behind_number(passage_no):
         row = connection.execute("SELECT passage_id FROM passages WHERE passage_no = ?", (passage_no,)).fetchone()
@@ -670,17 +678,14 @@ def find_stronger(connection, best, source_id, nearby_nos, search_rest):
 def connect_hits(connection, library, revision, hits, limit, source_id, nearby_nos, search_rest):
     """Say what each hit bears on and which study it is from. Make room for a challenge that is not among the hits."""
     shown = [hit["id"] for hit in hits]
-    touched = borne_on(connection, shown)
-    opposing = opposition_to(connection, touched, source_id)
-    best = strongest(opposing, touched)
-    stronger = find_stronger(connection, best, source_id, nearby_nos, search_rest)
+    touched, opposing, best = find_opposition(connection, shown, source_id)
+    stronger = find_stronger(connection, best[0] if best else None, source_id, nearby_nos, search_rest)
     if stronger:
-        best = stronger
-        opposing.append(best)
-        touched.update(dict.fromkeys(claims_against(connection, best, best["touched"])))
-    if limit > 1 and best and best["standing"] < UNLISTABLE and not any(
-            row["from_id"] in shown for row in opposing if row["standing"] == best["standing"]):
-        hits = hits[:limit - 1] + [search.describe_hit(connection, library, revision, best["from_id"], "linked")]
+        best = [stronger]
+        opposing.append(stronger)
+        touched.update(dict.fromkeys(claims_against(connection, stronger, stronger["touched"])))
+    if limit > 1 and best and best[0]["standing"] < UNLISTABLE and not any(row["from_id"] in shown for row in best):
+        hits = hits[:limit - 1] + [search.describe_hit(connection, library, revision, best[0]["from_id"], "linked")]
 
     evidence = [hit["id"] for hit in hits if hit["role"] != "synthesis"]
     behind = studies_of(connection, evidence)
