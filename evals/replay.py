@@ -98,7 +98,9 @@ def compare(before, after):
 def main():
     cases = load_cases()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--case", action="append", choices=list(cases))
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--case", action="append", choices=list(cases))
+    selection.add_argument("--all", action="store_true", help="Include holdouts")
     parser.add_argument("--harness", choices=["codex", "claude"], default="codex")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--live", metavar="MODEL")
@@ -112,7 +114,7 @@ def main():
     if min(args.jobs, args.samples) < 1:
         parser.error("jobs and samples must be positive")
     if args.compare:
-        if args.case or args.out:
+        if args.case or args.all or args.out:
             parser.error("--compare uses all rows in the two files and prints to stdout")
         try:
             results = compare(*args.compare)
@@ -123,7 +125,7 @@ def main():
         old, new, total = map(sum, zip(*results.values()))
         print(f"{'total':24} {old}/{total} -> {new}/{total}")
         return int(any(new < old for old, new, _ in results.values()))
-    selected = args.case or [name for name, c in cases.items() if c["kind"] != "holdout"]
+    selected = args.case or [name for name, c in cases.items() if args.all or c["kind"] != "holdout"]
     env = environment(args.harness)
 
     def run(item):
