@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -46,3 +48,41 @@ class ReplayTests(unittest.TestCase):
                       {"action": "run", "argument": "live"}])
         result = replay.trial(case, replay.environment("codex"), lambda *_: next(steps))
         self.assertEqual(result["status"], "pass")
+
+    def test_comparison_rejects_missing_trials_and_reports_regressions_by_case(self):
+        records = [
+            dict(case="runtime", model="m", harness="codex", sample=1, status="fail"),
+            dict(case="pinned", model="m", harness="codex", sample=1, status="pass"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            before, after = [Path(directory) / file for file in ("before", "after")]
+            before.write_text("".join(json.dumps(row) + "\n" for row in records))
+            after.write_text(json.dumps(dict(records[0], status="pass")) + "\n")
+            with self.assertRaises(ValueError):
+                replay.compare(before, after)
+            with after.open("a") as stream:
+                print(json.dumps(dict(records[1], status="fail")), file=stream)
+            self.assertEqual(replay.compare(before, after),
+                             {"runtime": (0, 1, 1), "pinned": (1, 0, 1)})
+
+    def test_reviewed_cases_both_load_and_reject_the_documented_mistake(self):
+        cases = replay.load_cases()
+        for harness in ("claude", "codex"):
+            env = replay.environment(harness)
+            for name, case in cases.items():
+                with self.subTest(name=name, harness=harness):
+                    system, world = replay.context(case, env)
+                    self.assertTrue(world["history"])
+                    self.assertNotIn(case["source"], system + json.dumps(world))
+                    if case["kind"] != "control":
+                        self.assertEqual(replay.grade(case, case["observed"])["status"], "fail")
+
+    def test_regrade_cannot_turn_a_provider_error_into_a_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "trial"
+            source.write_text(json.dumps({"case": "repair-receipt", "status": "error",
+                                          "trace": [{"action": "run", "argument": "rehearsal"}]}))
+            result = subprocess.run([sys.executable, "-m", "evals.replay", "--regrade", source],
+                                    capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(json.loads(result.stdout)["status"], "error")

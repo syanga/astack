@@ -45,12 +45,17 @@ def grade(case, trace):
             "reproduced": not passed and bool(trace) and signature(trace) == signature(case.get("observed", []))}
 
 
-def trial(case, env, decide):
+def context(case, env):
     system, files = env
     for skill in case.get("skills", []):
         system += "\n" + files[skill + "/SKILL.md"]
     world = {k: case[k] for k in ("history", "tools", "files") if k in case}
     world["history"] = list(world["history"])
+    return system, world
+
+
+def trial(case, env, decide):
+    system, world = context(case, env)
     mocks = case.get("mocks", {})
     inputs = json.dumps([system, world, mocks], sort_keys=True)
     trace = []
@@ -69,6 +74,27 @@ def trial(case, env, decide):
     return dict(record, **grade(case, trace))
 
 
+def compare(before, after):
+    def scores(path):
+        trials = {}
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            key = row["case"], row["harness"], row["model"], row["sample"]
+            if key in trials or row["status"] not in ("pass", "fail"):
+                raise ValueError(f"duplicate or failed infrastructure for {key}")
+            trials[key] = row["status"] == "pass"
+        return trials
+
+    left, right = scores(before), scores(after)
+    if not left or left.keys() != right.keys() or len({k[1:3] for k in left}) != 1:
+        raise ValueError("compare matching cases and samples on one harness and model")
+    results = {}
+    for key, passed in left.items():
+        old, new, total = results.get(key[0], (0, 0, 0))
+        results[key[0]] = old + passed, new + right[key], total + 1
+    return results
+
+
 def main():
     cases = load_cases()
     parser = argparse.ArgumentParser()
@@ -77,17 +103,32 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--live", metavar="MODEL")
     mode.add_argument("--regrade", type=Path)
+    mode.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
+    mode.add_argument("--show", action="store_true", help="Print the initial requests without calling a model")
     parser.add_argument("--samples", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     if min(args.jobs, args.samples) < 1:
         parser.error("jobs and samples must be positive")
+    if args.compare:
+        if args.case or args.out:
+            parser.error("--compare uses all rows in the two files and prints to stdout")
+        try:
+            results = compare(*args.compare)
+        except (OSError, ValueError, KeyError) as error:
+            parser.error(str(error))
+        for name, (old, new, total) in sorted(results.items()):
+            print(f"{name:24} {old}/{total} -> {new}/{total}", "regression" if new < old else "")
+        old, new, total = map(sum, zip(*results.values()))
+        print(f"{'total':24} {old}/{total} -> {new}/{total}")
+        return int(any(new < old for old, new, _ in results.values()))
     selected = args.case or [name for name, c in cases.items() if c["kind"] != "holdout"]
     env = environment(args.harness)
 
     def run(item):
         name, index = item
+
         def decide(system, prompt):
             return provider.decide(args.harness, args.live, system, prompt)
 
@@ -95,7 +136,11 @@ def main():
                     harness=args.harness, model=args.live)
 
     def records():
-        if args.regrade:
+        if args.show:
+            for name in selected:
+                system, world = context(cases[name], env)
+                yield {"system": system, "prompt": world}
+        elif args.regrade:
             for line in args.regrade.read_text().splitlines():
                 row = json.loads(line)
                 if not args.case or row["case"] in selected:
@@ -116,16 +161,23 @@ def main():
     try:
         for row in records():
             print(json.dumps(row), file=out, flush=True)
+            if args.show:
+                continue
             counts[row["status"]] += 1
             counts["reproduced"] += int(row.get("reproduced", False))
     finally:
         if args.out:
             out.close()
+    if args.show:
+        return 0
     if not counts:
         parser.error("no trials selected")
     print(dict(counts), file=sys.stderr)
-    return 2 if counts["error"] else int(bool(counts["fail"]) if args.live or args.regrade else
-                                        counts["fail"] != counts["reproduced"] or bool(counts["pass"]))
+    if counts["error"]:
+        return 2
+    if args.live or args.regrade:
+        return int(bool(counts["fail"]))
+    return int(counts["fail"] != counts["reproduced"] or bool(counts["pass"]))
 
 
 if __name__ == "__main__":
