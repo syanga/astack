@@ -85,6 +85,9 @@ class FleetMineTests(unittest.TestCase):
         ]):
             connection.execute("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?)",
                                ("private", i, "command_execution", status, json.dumps({"output": output})))
+        for i, payload in enumerate([None, "bad JSON", "[]", "null"], 10):
+            connection.execute("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?)",
+                               ("private", i, "dynamic_tool", "failed", payload))
         connection.commit()
         report = self.mine("--t3", db, "--tools")
         self.assertNotIn("private", json.dumps(report))

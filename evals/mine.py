@@ -42,14 +42,15 @@ TOOL_PATTERNS = {
 
 def failed_tools(path):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        for thread, item, payload in db.execute("""
-            SELECT i.thread_id, i.turn_item_id, i.payload_json
+        yield from db.execute("""
+            SELECT i.thread_id, i.turn_item_id, json_extract(i.payload_json, '$.output')
             FROM orchestration_v2_projection_turn_items i
             JOIN orchestration_v2_projection_threads t USING (thread_id)
             WHERE t.deleted_at IS NULL AND i.status = 'failed'
                 AND i.type IN ('command_execution', 'dynamic_tool')
-        """):
-            yield thread, item, str(json.loads(payload).get("output", ""))
+                AND CASE WHEN json_valid(i.payload_json) THEN json_type(i.payload_json) = 'object' END
+            ORDER BY i.thread_id, i.turn_item_id
+        """)
 
 
 def t3_messages(path):
@@ -81,7 +82,7 @@ def summarize(messages, exclude, locators, patterns=PATTERNS, unit="messages"):
         if thread in exclude:
             continue
         counts["all"][thread] += 1
-        normalized = " ".join((text or "").lower().replace("’", "'").split())
+        normalized = " ".join(str(text or "").lower().replace("’", "'").split())
         hits = [name for name, pattern in patterns.items() if re.search(rf"\b(?:{pattern})\b", normalized)]
         for name in hits:
             counts[name][thread] += 1

@@ -12,7 +12,11 @@ class FocusedTests(unittest.TestCase):
             package = Path(directory) / "tests"
             package.mkdir()
             (package / "__init__.py").touch()
+            other = Path(directory) / "evals"
+            other.mkdir()
+            (other / "__init__.py").touch()
             for target in (
+                "tests/test_fleet_provider.py",
                 "tests/test_skills.py",
                 "tests.test_claude_merge_gate.MergeGateTests.test_denies_a_merge_that_does_not_pin_the_head",
                 "tests.test_long_run_guard.FullSendGuardTests.test_blocks_each_idle_turn_end_once",

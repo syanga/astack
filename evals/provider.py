@@ -29,7 +29,7 @@ def decide(harness: str, model: str, system: str, prompt: str) -> dict:
             schema = home / "schema.json"
             schema.write_text(SCHEMA)
             env["CODEX_HOME"] = str(config)
-            auth = Path(os.getenv("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
+            auth = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
             command = [
                 "codex", "exec", "--model", model, "--effort", "low", "--ephemeral",
                 "-c", 'approval_policy="never"', "--disable", "sleep_tool",
@@ -43,7 +43,7 @@ def decide(harness: str, model: str, system: str, prompt: str) -> dict:
             ]
         else:
             env["CLAUDE_CONFIG_DIR"] = str(config)
-            auth = Path(os.getenv("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / ".credentials.json"
+            auth = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / ".credentials.json"
             command = [
                 "claude", "-p", "--model", model, "--tools", "", "--strict-mcp-config",
                 "--setting-sources", "", "--restricted", "--no-session-persistence",

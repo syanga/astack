@@ -15,18 +15,18 @@ import manage
 
 
 def environment(harness):
-    spec = json.loads((HERE.parent / "harnesses.json").read_text())[harness]
+    spec = json.loads((HERE.parent / "harnesses.json").read_text(encoding="utf-8"))[harness]
     home = Path("/home/dev")
     files = manage.desired_files(spec, home, False, manage.skill_files())
     instructions = manage.destination(spec["instructions"], home, False)
     skills = manage.destination(spec["skills"], home, False)
-    system = (HERE / "system.md").read_text() + "\n" + files[str(instructions)][0].decode()
+    system = (HERE / "system.md").read_text(encoding="utf-8") + "\n" + files[str(instructions)][0].decode()
     return system, {Path(p).relative_to(skills).as_posix(): data.decode()
                     for p, (data, _) in files.items() if p.endswith(".md") and skills in Path(p).parents}
 
 
 def load_cases():
-    return {path.stem: json.loads(path.read_text()) for path in sorted((HERE / "cases").glob("*.json"))}
+    return {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted((HERE / "cases").glob("*.json"))}
 
 
 def grade(case, trace):
@@ -77,7 +77,7 @@ def trial(case, env, decide):
 def compare(before, after):
     def scores(path):
         trials = {}
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
             key = row["case"], row["harness"], row["model"], row["sample"]
             if key in trials or row["status"] not in ("pass", "fail"):
@@ -141,9 +141,9 @@ def main():
         if args.show:
             for name in selected:
                 system, world = context(cases[name], env)
-                yield {"system": system, "prompt": world}
+                yield {"case": name, "system": system, "prompt": world}
         elif args.regrade:
-            for line in args.regrade.read_text().splitlines():
+            for line in args.regrade.read_text(encoding="utf-8").splitlines():
                 row = json.loads(line)
                 if not args.case or row["case"] in selected:
                     if row["status"] != "error":
@@ -159,7 +159,7 @@ def main():
                     yield dict(grade(case, case["observed"]), case=name, trace=case["observed"], model="recorded")
 
     counts = Counter()
-    out = args.out.open("x") if args.out else sys.stdout
+    out = args.out.open("x", encoding="utf-8") if args.out else sys.stdout
     try:
         for row in records():
             print(json.dumps(row), file=out, flush=True)
