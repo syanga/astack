@@ -329,6 +329,21 @@ class DossierTests(LinkFixture):
                 against = {entry["against"] for entry in item["links"]}
                 self.assertIn(self.trace(target)["record"]["id"], against)
 
+    def test_a_challenge_to_a_finding_that_a_source_reports_reaches_what_rests_on_the_source(self):
+        contrary = self.oppose("qualifies", self.held)
+        digest, (retold, own) = self.save("digest", "The trial held the frame.", "Our own bench test held too.")
+        repost, (copied,) = self.save("repost", "A digest says that the frame held.")
+        self.link(link(digest, "reports", self.held), link(repost, "reports", digest), link(own, "reports", "bench"),
+                  link(retold, "supports", "told"), link(copied, "supports", "copied"), link(own, "supports", "own"),
+                  studies=[{"name": "bench", "text": "A bench test."}],
+                  claims=[{**CLAIM, "name": name} for name in ("told", "copied", "own")])
+        for name, expected in (("told", [contrary]), ("copied", [contrary]), ("own", [])):
+            with self.subTest(name):
+                claim = self.claim(name)
+                self.assertEqual(self.evidence(claim["qualifies"]), expected)
+                self.assertEqual(claim["opposition"]["qualifies"], len(expected))
+                self.assertEqual(self.trace(name)["opposition"]["qualifies"], len(expected))
+
     def test_support_for_a_premise_is_not_support_for_the_conclusion(self):
         self.link(link("cheap", "derives", "one-pass-is-enough"), link("one-pass-is-enough", "supports", "cheap"),
                   claims=[{**CLAIM, "name": "cheap", "text": "The kit can be cheap."}])
@@ -560,6 +575,40 @@ class LinkedSearchTests(LinkFixture):
         self.save("more-kits", *["A kit. Kit {}.".format(number) for number in range(6, 90)])
         check("far from the hits, among many challenges")
 
+    def test_a_challenge_to_a_finding_that_a_source_reports_is_found_from_the_findings_of_the_source(self):
+        remark = "A long remark about tripods, lenses, benches, cables, lamps, and tape: the {} crew had a kit."
+        digest, (low, own) = self.save("digest", remark.format("first"), remark.format("second"))
+        repost, (copied,) = self.save("repost", remark.format("third"))
+        self.link(link(digest, "reports", self.held[1]), link(own, "reports", "hallam"),
+                  link(low, "supports", "cheap"), link(own, "supports", "quiet"), link(copied, "supports", "later"),
+                  link(self.contrary, "challenges", self.held[1]),
+                  questions=[{"name": name, "text": name} for name in ("cost", "noise", "wear")],
+                  claims=[{**CLAIM, "name": claim, "question": question} for claim, question in (
+                      ("cheap", "cost"), ("quiet", "noise"), ("later", "wear"))])
+        self.assertEqual(self.search(low)["hits"][-1]["id"], self.contrary)
+        self.assertEqual(self.search(own)["opposition"], {"questions": ["noise"], "challenges": 0, "qualifies": 0,
+                                                          "note": "no opposition recorded in this scope"})
+        self.save("kits", *["A kit. Kit {}.".format(number) for number in range(6)])
+        scan = self.environment(PYTHONPATH=python_path_without_fts5(self.folder))
+
+        def check(case, question):
+            for env in (None, scan):
+                with self.subTest(case, scan=env is scan):
+                    found = self.search("kit spanner", "--limit", 2, env=env)
+                    self.assertTrue({low, own, copied}.isdisjoint(hit["id"] for hit in found["hits"]))
+                    self.assertEqual((found["hits"][-1]["id"], found["hits"][-1]["label"]), (self.contrary, "linked"))
+                    self.assertEqual(found["opposition"], {"questions": question, "challenges": 1, "qualifies": 0})
+
+        check("few challenges", ["cost"])
+        self.link(link(repost, "reports", digest))
+        self.assertEqual(self.search(copied)["opposition"], {"questions": ["wear"], "challenges": 1, "qualifies": 0})
+        check("few challenges, one through a repost", ["cost", "wear"])
+        others = ["other-{}".format(number) for number in range(201)]
+        self.link(*(link(self.contrary, "challenges", name) for name in others),
+                  claims=[{**CLAIM, "name": name} for name in others])
+        self.save("more-kits", *["A kit. Kit {}.".format(number) for number in range(6, 90)])
+        check("many challenges", ["cost"])
+
     def test_a_buried_challenge_to_a_claim_does_not_name_the_other_questions_of_the_match(self):
         low = self.bury()
         self.link(link(low, "supports", "quiet"), questions=[{"name": "noise", "text": "Is it quiet?"}],
@@ -658,6 +707,7 @@ class LinkedSearchTests(LinkFixture):
         sources = {source: name for name, (source, _) in saved.items()}
         own = {"trial": ("forty", "known"), "talk": ("that-team", "unknown"), "review": ("forty, that-team", "known")}
         both = "forty, that-team"
+        unknown = [{"study": "that-team", "reason": "It may be the forty sessions."}]
         for query, groups in {
             "Oslo": [("forty", "known", {"trial"})],
             "Bergen": [("that-team", "unknown", {"talk"})],
@@ -673,13 +723,16 @@ class LinkedSearchTests(LinkFixture):
                     [(names[hit["id"]], hit["type"], hit["study"], hit["dependence"]) for hit in found["hits"]],
                     [(name, kind, *own[name]) for _, _, members in groups for name in members
                      for kind in ("segment", "finding")])
+                self.assertEqual(
+                    {names[hit["id"]]: hit["unknown_studies"] for hit in found["hits"]},
+                    {name: [] if name == "trial" else unknown for _, _, members in groups for name in members})
                 self.assertCountEqual([(group["study"], group["dependence"], {names[hit] for hit in group["hits"]})
                                        for group in found["studies"]], groups)
 
     def test_an_earlier_answer_is_not_evidence_from_any_study(self):
         self.add(self.write("answer.md", "The locked pass is our answer."), "--role", "synthesis")
         hit = next(hit for hit in self.search("answer")["hits"] if hit["role"] == "synthesis")
-        self.assertEqual((hit["study"], hit["dependence"]), (None, None))
+        self.assertEqual((hit["study"], hit["dependence"], hit["unknown_studies"]), (None, None, []))
 
     def test_repeated_word_phrases_keep_ranked_evidence_and_opposition(self):
         self.save("exact-phrase", "Exact phrase one one held.")

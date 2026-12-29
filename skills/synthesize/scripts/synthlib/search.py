@@ -448,7 +448,8 @@ def register(commands):
         "that share some of the words follow and are labeled ranked. A challenge to what the matches support takes "
         "the last place when it is not among the hits, and is labeled linked. The counts cover every match in the "
         "library. The opposition counts cover the hits. When a match further down leads to a stronger challenge, they "
-        "include that one too. "
+        "include that one too. A hit is known when at least one of its original studies is, and its unknown_studies "
+        "give the reason for each study that is not. "
         "The unfinished part names what nobody has read yet."))
     searching.add_argument("query")
     root.library_option(searching)

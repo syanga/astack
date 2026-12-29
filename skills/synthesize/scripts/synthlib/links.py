@@ -278,18 +278,26 @@ STANDING = """coalesce((SELECT CASE WHEN source_id != coalesce(?, source_id) THE
         WHERE newer.kind = 'supersedes' AND newer.to_id IN (links.from_id, source_id)) END
     FROM passages JOIN source_revisions USING (source_revision_id) WHERE passage_id = links.from_id), {0})""".format(
     UNLISTABLE)
+# As in `inherited_sources`, a finding that names no origin of its own has the origins of its source.
+OWN_ORIGIN = "SELECT 1 FROM links AS own WHERE own.from_id = {} AND own.kind IN ('derives', 'reports')"
 RELIED_ON = """WITH RECURSIVE relied_on (record) AS (
       SELECT * FROM (VALUES {{}}) UNION
-      SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM relied_on CROSS JOIN links
-      ON from_id = record AND kind IN ('derives', 'reports') AND substr(to_id, 1, 3) IN ('clm', 'fnd')
-        OR to_id = record AND kind = 'supports')
+      SELECT CASE kind WHEN 'supports' THEN from_id ELSE to_id END FROM relied_on CROSS JOIN links
+      ON kind IN ('derives', 'reports') AND substr(to_id, 1, 3) IN ('clm', 'fnd', 'src') AND from_id IN (record, (
+          SELECT source_id FROM passages JOIN source_revisions USING (source_revision_id)
+          WHERE passage_id = record AND NOT EXISTS ({})))
+        OR kind = 'supports' AND to_id = record)
     SELECT links.rowid AS position, links.*, {} AS standing FROM relied_on CROSS JOIN links ON to_id = record
-    WHERE kind IN ('challenges', 'qualifies')""".format(STANDING)
-CONTESTED = """WITH RECURSIVE contested (record) AS (
-      {} UNION
-      SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM contested CROSS JOIN links
-      ON to_id = record AND kind IN ('derives', 'reports') AND substr(from_id, 1, 3) IN ('clm', 'fnd')
-        OR from_id = record AND kind = 'supports')"""
+    WHERE kind IN ('challenges', 'qualifies')""".format(OWN_ORIGIN.format("record"), STANDING)
+INHERITS = """source_revisions CROSS JOIN packets USING (source_revision_id) CROSS JOIN findings USING (packet_id)
+      WHERE source_id = record AND NOT EXISTS ({})""".format(OWN_ORIGIN.format("finding_id"))
+CONTESTED = """WITH RECURSIVE reached (record) AS (
+      {{}} UNION
+      SELECT CASE kind WHEN 'supports' THEN to_id ELSE from_id END FROM reached CROSS JOIN links
+      ON kind IN ('derives', 'reports') AND to_id IN (SELECT record UNION ALL SELECT finding_id FROM {0})
+        OR kind = 'supports' AND from_id IN (SELECT record UNION ALL SELECT finding_id FROM {0})),
+    contested (record) AS (
+      SELECT record FROM reached UNION SELECT finding_id FROM reached CROSS JOIN {0})""".format(INHERITS)
 LEADING_FINDINGS = CONTESTED.format(
     "SELECT to_id FROM links WHERE kind IN ('challenges', 'qualifies') AND {} = ?".format(STANDING)) + """
     SELECT record AS finding FROM contested WHERE substr(record, 1, 3) = 'fnd' UNION
@@ -686,11 +694,14 @@ def connect_hits(connection, library, revision, hits, limit, source_id, nearby_n
     behind = studies_of(connection, evidence)
     basis = basis_of(connection, behind)
     named = describe_studies(connection, set().union(*behind.values()))
+    unknown = {study["study_id"]: {"study": study["study"], "reason": study["unknown_dependence"]}
+               for study in named if "unknown_dependence" in study}
 
     def name_of(ids):
         return ", ".join(study["study"] for study in named if study["study_id"] in ids) or None
 
-    own = {hit: {"study": name_of(behind[hit]), "dependence": basis[hit][0]} for hit in evidence}
+    own = {hit: {"study": name_of(behind[hit]), "dependence": basis[hit][0], "unknown_studies": [
+        entry for study, entry in unknown.items() if study in behind[hit]]} for hit in evidence}
     studies = []
     for group in group_by_study(behind, basis):
         name = name_of(group.studies)
@@ -707,7 +718,7 @@ def connect_hits(connection, library, revision, hits, limit, source_id, nearby_n
             "kind": row["kind"], "to": names.get(row["to_id"], row["to_id"]), "reason": row["reason"]})
     questions = select(connection, """SELECT DISTINCT questions.rowid, questions.name FROM claims
         JOIN questions USING (question_id) WHERE claim_id IN ({})""", of_type(touched, "clm"))
-    return {"hits": [{**hit, **own.get(hit["id"], {"study": None, "dependence": None}),
+    return {"hits": [{**hit, **own.get(hit["id"], {"study": None, "dependence": None, "unknown_studies": []}),
                       "relations": relations.get(hit["id"], []), "superseded_by": later.get(hit["id"], [])}
                      for hit in hits],
             "studies": studies,
