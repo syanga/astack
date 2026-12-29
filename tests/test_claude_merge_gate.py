@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -48,7 +49,7 @@ for arg in "$@"; do
 done
 printf '%s\x1e' "$rec" >> "$state/calls.bin"
 IFS= read -r sleep_s < "$state/$cmd.sleep"
-[ "$sleep_s" != "0" ] && sleep "$sleep_s" >/dev/null 2>&1
+[ "$sleep_s" != "0" ] && exec sleep "$sleep_s" >/dev/null 2>&1
 while IFS= read -r line || [ -n "$line" ]; do
   printf '%s\n' "$line"
 done < "$state/$cmd.stdout"
@@ -352,11 +353,6 @@ class MergeGateTests(unittest.TestCase):
         self.assertEqual((completed.returncode, completed.stderr), (0, ''))
         return json.loads(completed.stdout)
 
-    def run_antigravity(self, event):
-        self._sync_responses()
-        self.clear_calls()
-        return self._run_antigravity_output(event), self.calls()
-
     def test_antigravity_gets_a_deny_decision_or_an_empty_object(self):
         self.assertEqual(ANTIGRAVITY_ENTRY['matcher'], 'run_command')
         merge = 'gh pr merge 5 --match-head-commit {}'
@@ -392,19 +388,18 @@ class MergeGateTests(unittest.TestCase):
         return subprocess.run(['sh', '-c', CODEX_LAUNCHER], input=json.dumps(event), capture_output=True,
                               text=True, env=env or self.env, timeout=60)
 
-    def merge_outcomes(self, command=None, env=None):
+    def merge_outcomes(self, command=None):
         merge = command or 'gh pr merge 5 --squash --match-head-commit {}'.format(HEAD)
         event = dict(bash(merge), session_id='c1')
-        if env is None:
-            self._sync_responses()
-            self.clear_calls()
-        claude = self._pool.submit(self._run_claude, event, LAUNCHER, env)
-        codex = self._pool.submit(self._run_codex, event, env)
-        antigravity_output = self._pool.submit(self._run_antigravity_output, antigravity(merge), env)
+        self._sync_responses()
+        self.clear_calls()
+        claude = self._pool.submit(self._run_claude, event, LAUNCHER)
+        codex = self._pool.submit(self._run_codex, event)
+        antigravity_output = self._pool.submit(self._run_antigravity_output, antigravity(merge))
         return claude.result(), codex.result(), antigravity_output.result()
 
-    def assert_every_agent_denies(self, *texts, command=None, env=None):
-        (decision, claude_reason), codex, antigravity_output = self.merge_outcomes(command=command, env=env)
+    def assert_every_agent_denies(self, *texts, command=None):
+        (decision, claude_reason), codex, antigravity_output = self.merge_outcomes(command=command)
         self.assertEqual(decision, 'deny')
         self.assertEqual((codex.returncode, codex.stdout), (2, ''))
         self.assertEqual(antigravity_output.get('decision'), 'deny')
@@ -413,8 +408,8 @@ class MergeGateTests(unittest.TestCase):
             for text in texts:
                 self.assertIn(text, reason, agent)
 
-    def assert_every_agent_allows(self, env=None):
-        claude, codex, antigravity_output = self.merge_outcomes(env=env)
+    def assert_every_agent_allows(self):
+        claude, codex, antigravity_output = self.merge_outcomes()
         self.assertEqual(claude, ('allow', ''))
         self.assertEqual((codex.returncode, codex.stdout, codex.stderr), (0, '', ''))
         self.assertEqual(antigravity_output, {})
@@ -707,13 +702,22 @@ class MergeGateTests(unittest.TestCase):
     def test_brackets_before_the_evidence_do_not_slow_the_gate(self):
         image = '![after]({})'.format(ASSET)
 
+        def on_timeout(signum, frame):
+            raise TimeoutError('merge-gate timing sample exceeded 60s')
+
         def seconds_to_allow(body):
             self.respond(checks=[status()], paths=['web/App.tsx'], body=body)
             elapsed = []
             for _ in range(3):
+                previous = signal.signal(signal.SIGALRM, on_timeout)
+                signal.setitimer(signal.ITIMER_REAL, 60)
                 started = time.monotonic()
-                self.assertEqual(
-                    self.decide_in_process(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))[0], 'allow')
+                try:
+                    decision = self.decide_in_process(bash('gh pr merge 5 --match-head-commit {}'.format(HEAD)))[0]
+                finally:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+                    signal.signal(signal.SIGALRM, previous)
+                self.assertEqual(decision, 'allow')
                 elapsed.append(time.monotonic() - started)
             return min(elapsed)
 
