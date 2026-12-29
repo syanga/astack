@@ -1,12 +1,22 @@
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 from typing import Callable
 
 import astack_files as files
+
+_OUTPUT_LOCK = threading.Lock()
+
+
+def emit(line):
+    with _OUTPUT_LOCK:
+        print(line)
 
 
 @dataclass(frozen=True)
@@ -44,6 +54,7 @@ class PluginCli:
     marketplace_names: Callable[[object], set[str]]
     plugin_ids: Callable[[object], set[str]]
     used_plugin_ids: Callable[[object], set[str]]
+    list_marketplace_plugins: Callable[[str], tuple[str, ...]] | None = None
 
 
 def codex_plugin_ids(data):
@@ -78,6 +89,7 @@ CLIS = {
         marketplace_names=lambda data: {item["name"] for item in data["marketplaces"]},
         plugin_ids=codex_plugin_ids,
         used_plugin_ids=codex_plugin_ids,
+        list_marketplace_plugins=lambda name: ("plugin", "list", "--marketplace", name, "--json"),
     ),
 }
 
@@ -108,27 +120,29 @@ def check_config(target, state, config):
             target, recorded, config.variable))
 
 
-def sync(target, source, state, state_path, config, dry_run):
+def sync(target, source, state, state_path, config, dry_run, state_lock=None):
     cli = CLIS[target]
-    owned = state.get("plugins", {}).get(target, {})
-    owned_marketplaces = set(owned.get("marketplaces", []))
-    owned_plugins = set(owned.get("plugins", []))
+    lock = state_lock if state_lock is not None else contextlib.nullcontext()
+    with lock:
+        owned = state.get("plugins", {}).get(target, {})
+        owned_marketplaces = set(owned.get("marketplaces", []))
+        owned_plugins = set(owned.get("plugins", []))
     if not (source.plugins or owned_marketplaces or owned_plugins):
         return
     needed = list(dict.fromkeys(marketplace(plugin) for plugin in source.plugins))
     executable = shutil.which(cli.command)
     if executable is None:
-        print("SKIP {} plugins: {} not found".format(target, cli.command))
+        emit("SKIP {} plugins: {} not found".format(target, cli.command))
         return
     if dry_run:
         for name in needed:
-            print("MARKETPLACE {} ({})".format(name, target))
+            emit("MARKETPLACE {} ({})".format(name, target))
         for plugin in source.plugins:
-            print("PLUGIN {} ({})".format(plugin, target))
+            emit("PLUGIN {} ({})".format(plugin, target))
         for plugin in sorted(owned_plugins - set(source.plugins)):
-            print("REMOVE PLUGIN {} ({})".format(plugin, target))
+            emit("REMOVE PLUGIN {} ({})".format(plugin, target))
         for name in sorted(owned_marketplaces - set(needed)):
-            print("REMOVE MARKETPLACE {} ({}) if no other plugin uses it".format(name, target))
+            emit("REMOVE MARKETPLACE {} ({}) if no other plugin uses it".format(name, target))
         return
 
     env = config.environment()
@@ -150,51 +164,72 @@ def sync(target, source, state, state_path, config, dry_run):
         except (ValueError, KeyError, TypeError):
             raise ValueError("Unexpected output from {} {}".format(cli.command, " ".join(prefix))) from None
 
-    def record():
-        entries = state.setdefault("plugins", {})
-        entries[target] = {"config": str(config.path), "marketplaces": sorted(owned_marketplaces),
-                           "plugins": sorted(owned_plugins)}
-        if not owned_marketplaces and not owned_plugins:
-            entries.pop(target)
-        if not entries:
-            state.pop("plugins")
-        files.save_manifest(state_path, state)
+    def query_plugins(parse, marketplaces):
+        if cli.list_marketplace_plugins is None:
+            return query(cli.list_plugins, parse)
+        result = set()
+        for name in marketplaces:
+            result |= query(cli.list_marketplace_plugins(name), parse)
+        return result
 
-    known = query(cli.list_marketplaces, cli.marketplace_names)
-    installed = query(cli.list_plugins, cli.plugin_ids)
+    def record():
+        with lock:
+            entries = state.setdefault("plugins", {})
+            entries[target] = {"config": str(config.path), "marketplaces": sorted(owned_marketplaces),
+                               "plugins": sorted(owned_plugins)}
+            if not owned_marketplaces and not owned_plugins:
+                entries.pop(target)
+            if not entries:
+                state.pop("plugins")
+            files.save_manifest(state_path, state)
+
+    if cli.list_marketplace_plugins is None:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            known_future = pool.submit(query, cli.list_marketplaces, cli.marketplace_names)
+            installed_future = pool.submit(query, cli.list_plugins, cli.plugin_ids)
+            known = known_future.result()
+            installed = installed_future.result()
+    else:
+        known = query(cli.list_marketplaces, cli.marketplace_names)
+        relevant = [
+            name for name in dict.fromkeys([*needed, *sorted(marketplace(plugin) for plugin in owned_plugins)])
+            if name in known
+        ]
+        installed = query_plugins(cli.plugin_ids, relevant)
+
     for name in needed:
         if name not in known:
-            print("ADD MARKETPLACE {} ({})".format(name, target))
+            emit("ADD MARKETPLACE {} ({})".format(name, target))
             run(cli.add_marketplace, source.marketplaces[name])
             owned_marketplaces.add(name)
             record()
-        print("REFRESH MARKETPLACE {} ({})".format(name, target))
+        emit("REFRESH MARKETPLACE {} ({})".format(name, target))
         run(cli.refresh_marketplace, name)
     for plugin in source.plugins:
         if plugin not in installed:
-            print("INSTALL PLUGIN {} ({})".format(plugin, target))
+            emit("INSTALL PLUGIN {} ({})".format(plugin, target))
             run(cli.install, plugin)
             owned_plugins.add(plugin)
             record()
         elif cli.update:
-            print("UPDATE PLUGIN {} ({})".format(plugin, target))
+            emit("UPDATE PLUGIN {} ({})".format(plugin, target))
             run(cli.update, plugin)
     installed |= set(source.plugins)
     for plugin in sorted(owned_plugins - set(source.plugins)):
         if plugin in installed:
-            print("REMOVE PLUGIN {} ({})".format(plugin, target))
+            emit("REMOVE PLUGIN {} ({})".format(plugin, target))
             run(cli.remove_plugin, plugin)
             installed.discard(plugin)
         owned_plugins.discard(plugin)
         record()
     unneeded = sorted(owned_marketplaces - set(needed))
-    used = query(cli.list_plugins, cli.used_plugin_ids) if unneeded else set()
+    used = query_plugins(cli.used_plugin_ids, [name for name in unneeded if name in known]) if unneeded else set()
     in_use = {marketplace(plugin) for plugin in used}
     for name in unneeded:
         if name in in_use:
-            print("KEEP MARKETPLACE {} ({}): other plugins use it".format(name, target))
+            emit("KEEP MARKETPLACE {} ({}): other plugins use it".format(name, target))
         elif name in known:
-            print("REMOVE MARKETPLACE {} ({})".format(name, target))
+            emit("REMOVE MARKETPLACE {} ({})".format(name, target))
             run(cli.remove_marketplace, name)
         owned_marketplaces.discard(name)
         record()

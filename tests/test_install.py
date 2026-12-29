@@ -1,7 +1,10 @@
 """Exercise deployment against temporary checkouts and homes, never real settings."""
 
 import atexit
+from contextlib import redirect_stdout
 import ctypes
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parent.parent
 JOBGATE_PATH = os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"])
@@ -346,6 +350,54 @@ class InstallerTests(InstallerFixture):
         self.assertNotIn("WRITE", result.stdout)
         self.assertEqual(installed.stat().st_mtime_ns, previous_mtime)
         self.assertEqual(set(self.manifest()["targets"]), {"claude", "codex", "antigravity", "jobgate"})
+
+    def test_noop_reinstall_does_not_rewrite_manifest_per_kept_file(self):
+        for index in range(15):
+            (self.skill / "scripts/extra_{}.txt".format(index)).write_text("file {}\n".format(index))
+        (self.repo / "settings/claude.json").write_text("{}\n")
+
+        spec = importlib.util.spec_from_file_location("astack_manager_noop", self.repo / "scripts/manage.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        def run_counting(*arguments):
+            real_save = module.files.save_manifest
+            saves = 0
+
+            def counted(path, state):
+                nonlocal saves
+                saves += 1
+                return real_save(path, state)
+
+            env = {"PATH": self.clean_path}
+            with patch.object(module.files, "save_manifest", side_effect=counted), \
+                    patch.object(module.Path, "home", return_value=self.home), \
+                    patch.dict(module.os.environ, env, clear=True), \
+                    patch.object(module.sys, "argv", ["manage.py", *arguments]), \
+                    redirect_stdout(io.StringIO()):
+                module.main()
+            return saves
+
+        initial_saves = run_counting("install", "--target", "claude")
+        kept_files = len(self.manifest()["targets"]["claude"])
+        self.assertGreaterEqual(kept_files, 18)
+        self.assertGreaterEqual(initial_saves, kept_files)
+
+        noop_saves = run_counting("install", "--target", "claude")
+        self.assertEqual(noop_saves, 0)
+
+        (self.skill / "scripts/extra_0.txt").write_text("updated\n")
+        one_edit_saves = run_counting("install", "--target", "claude")
+        self.assertEqual(one_edit_saves, 1)
+        self.assertEqual((self.home / ".claude/skills/test-skill/scripts/extra_0.txt").read_text(), "updated\n")
+
+        state_path = self.home / ".local/state/astack/manifest.json"
+        downgraded = self.manifest()
+        downgraded["version"] = 2
+        state_path.write_text(json.dumps(downgraded))
+        upgrade_saves = run_counting("install", "--target", "claude")
+        self.assertEqual(upgrade_saves, 1)
+        self.assertEqual(self.manifest()["version"], 3)
 
     def test_shared_and_specific_instruction_updates(self):
         self.run_installer()
