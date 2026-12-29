@@ -3,9 +3,11 @@
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import errno
 import hashlib
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import tempfile
@@ -14,6 +16,9 @@ from . import Refusal
 
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 LOCK_SECONDS = 30
+CREATES = re.compile(r"\s*CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX|VIEW|VIRTUAL\s+TABLE|TRIGGER)\s+"
+                     r"(?:IF\s+NOT\s+EXISTS\s+)?", re.IGNORECASE)
+READ_ONLY = ("attempt to write a readonly database", "unable to open database file")
 
 
 @dataclass(frozen=True)
@@ -119,15 +124,50 @@ def save_copy(path, before):
     partial = folder / ".partial"
     with closing(connect(path, "ro")) as source, closing(sqlite3.connect(partial)) as copy:
         source.backup(copy)
-    os.replace(partial, folder / "{:%Y%m%dT%H%M%S%f}-before-{}.sqlite".format(datetime.now(timezone.utc), before))
+    saved = folder / "{:%Y%m%dT%H%M%S%f}-before-{}.sqlite".format(datetime.now(timezone.utc), before)
+    os.replace(partial, saved)
+    return saved
 
 
 def upgrade(path):
+    """The file and its folder are checked first, so storage that denies writes costs no copy. A failed upgrade
+    keeps none."""
     with closing(connect(path, "rw")) as connection, transaction(connection):
         pending = pending_migrations(connection, path)
-        if pending:
-            save_copy(path, pending[0].stem)
+        if not pending:
+            return
+        for needed in (path, path.parent):
+            if not os.access(needed, os.W_OK):
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(needed))
+        copy = save_copy(path, pending[0].stem)
+        try:
             apply_migrations(connection, pending)
+        except BaseException:
+            copy.unlink()
+            raise
+
+
+def denies_writes(error):
+    """Storage that refuses a write is a state to read in. Any other failed upgrade is a fault to report."""
+    if isinstance(error, OSError):
+        return error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+    return isinstance(error, sqlite3.OperationalError) and str(error) in READ_ONLY
+
+
+def preview_migrations(connection, path, files):
+    """Give one connection the tables of the migrations that the storage would not take. They are temporary and
+    start empty, as they would after the upgrade, and the library file stays as it is."""
+    if files:
+        connection.execute("PRAGMA temp_store = MEMORY")
+    try:
+        for file in files:
+            for statement in statements(file.read_text(encoding="utf-8")):
+                created = CREATES.match(statement)
+                connection.execute(statement[:created.end()] + "temp." + statement[created.end():] if created
+                                   else statement)
+    except sqlite3.Error as error:
+        raise Refusal(6, "{} has an older format, and its storage denies the upgrade that this version needs "
+                         "to read it: {}".format(path, error)) from error
 
 
 def create(library):
@@ -139,13 +179,18 @@ def create(library):
         connection.execute("INSERT INTO revisions VALUES (0, 'create', ?)", (now(),))
 
 
-def open_checked(library, connector):
+def open_checked(library, connector, to_read=False):
     connection = connector(library.path)
     try:
         if pending_migrations(connection, library.path):
             connection.close()
-            upgrade(library.path)
+            try:
+                upgrade(library.path)
+            except (OSError, sqlite3.OperationalError) as error:
+                if not to_read or not denies_writes(error):
+                    raise
             connection = connector(library.path)
+            preview_migrations(connection, library.path, pending_migrations(connection, library.path))
         found = connection.execute("SELECT library_id FROM library").fetchone()
         if found is None or found["library_id"] != library.library_id:
             raise Refusal(6, "{} holds another library than {}".format(library.path, library.library_id))
@@ -162,7 +207,7 @@ def current_revision(connection):
 @contextmanager
 def reading(library):
     """Yield a connection and the library revision. Every query inside sees that one revision."""
-    with storage_errors(library.path), closing(open_checked(library, connect_to_read)) as connection, \
+    with storage_errors(library.path), closing(open_checked(library, connect_to_read, to_read=True)) as connection, \
             transaction(connection, "DEFERRED"):
         yield connection, current_revision(connection)
 
