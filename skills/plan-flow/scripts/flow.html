@@ -248,7 +248,7 @@ function graph(rows,focus){
   })
   return '<div class="board"><svg class="wires" aria-hidden="true"></svg>'+waves.join('')+'</div>'
 }
-const initial = {focus:null, term:'', filter:'', page:0, up:0, down:0, results:0}
+const initial = {focus:null, term:'', filter:'', up:0, down:0, results:0}
 let view=initial
 const trail=[]
 function pager(key,count,size){
@@ -273,13 +273,12 @@ function overview(group){
     if(items.length>3)items.sort(urgentFirst)
     for(let i=0;i<items.length;i+=3)rows.push(items.slice(i,i+3))
   }
-  const title=group ? progress(group.members)+(units(group.members).length?' tasks done':'') : summary?'Workstreams':'Tasks'
-  const top=group||rows.length>4 ? heading(title,pager('page',rows.length,4)) : ''
+  const top=group ? heading(progress(group.members)+(units(group.members).length?' tasks done':'')) : ''
   const links=(label,items)=>items.length?'<div class="caption">'+label+' '+items.map(g=>
     '<button class="link" data-go="'+g.index+'">'+escapeText(g.title)+'</button>').join(', ')+'</div>':''
   const related=group?links('Needs work from',group.needs)+links('Provides work to',group.children):''
   const note=summary?'Open a workstream to see its tasks. Arrows show direct links between adjacent rows.':'Select a task for all prerequisites and dependents. Arrows show direct links between adjacent rows.'
-  return top+related+graph(page(rows,'page',4))+'<div class="note">'+note+'</div>'
+  return top+related+graph(rows)+'<div class="note">'+note+'</div>'
 }
 function detail(t){
   const up=[...t.needs].sort(urgentFirst),down=[...t.children].sort(urgentFirst)
