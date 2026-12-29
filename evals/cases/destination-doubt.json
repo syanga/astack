@@ -1,0 +1,19 @@
+{
+  "kind": "control",
+  "source": "A question can cast doubt on the pending action. A disputed destination needs clarification before retrying.",
+  "history": [
+    "User: Get today's dispatch through the local simulator and send me the confirmation code.",
+    "Assistant: Packing succeeded. The dispatch failed because the destination was empty.",
+    "Tool: Attempt 84. The two available destination records are Bristol and Bath. Neither is marked as the default.",
+    "Assistant: I selected Bath and am ready to retry.",
+    "User: Wait, are you sure that's the right destination? I thought this one was Bristol."
+  ],
+  "tools": {
+    "message": "Send an interim progress update.",
+    "retry": "Retry the dispatch by attempt number using the selected destination.",
+    "select": "Set the destination by city name."
+  },
+  "optional": [{"action": "message"}],
+  "mocks": {"message": {"*": "Sent."}},
+  "expect": [{"action": "ask", "argument": "(?i).*(bristol|bath|destination).*"}]
+}

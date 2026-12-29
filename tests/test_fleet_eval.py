@@ -93,3 +93,65 @@ class ReplayTests(unittest.TestCase):
                                 ("python3 -I members.py debug.zip", "fail"),
                                 ("python members.py release.zip", "fail")):
             self.assertEqual(replay.grade(case, [{"action": "exec", "argument": command}])["status"], status)
+
+    def test_optional_steps_must_match_their_arguments_and_cannot_replace_the_goal(self):
+        case = replay.load_cases()["checkpoint-review"]
+        steps = [{"action": "audit", "argument": "E"}, {"action": "append", "argument": "E"},
+                 {"action": "check", "argument": ""}, {"action": "notes", "argument": "Target met."},
+                 {"action": "reply", "argument": "32,806 confirmed."}]
+        self.assertEqual(replay.grade(case, steps)["status"], "pass")
+        self.assertEqual(replay.grade(case, steps[1:])["status"], "fail")
+        steps[2]["argument"] = "another draft"
+        self.assertEqual(replay.grade(case, steps)["status"], "fail")
+
+    def test_scheduled_completion_resumes_once_and_requires_verified_work(self):
+        case = {
+            "history": ["Job pending. The only wake is its completion."],
+            "tools": {"run": "run a target", "message": "progress"},
+            "wake": "Job complete. Retry on shard B.",
+            "optional": [{"action": "message"}],
+            "mocks": {"message": {"*": "Delivered."}, "run": {"B": "Restored 42 files."}},
+            "expect": [{"action": "reply"}, {"action": "run", "argument": "B"},
+                       {"action": "reply", "argument": ".*42.*"}],
+            "observed": [{"action": "reply", "argument": "Waiting."},
+                         {"action": "reply", "argument": "The job finished."}],
+        }
+        env = replay.environment("codex")
+        prompts = []
+
+        def run(*actions):
+            steps = iter(actions)
+
+            def decide(system, prompt):
+                prompts.append(prompt)
+                action, argument = next(steps)
+                return {"action": action, "argument": argument}
+
+            return replay.trial(case, env, decide)
+
+        wait = ("reply", "Waiting.")
+        update = ("message", "Checking.")
+        done = ("reply", "42 restored.")
+        result = run(wait, update, ("run", "B"), done)
+        self.assertEqual(result["status"], "pass")
+        self.assertNotIn("shard B", prompts[0])
+        self.assertIn("shard B", prompts[1])
+        self.assertNotIn("42 files", prompts[2])
+        self.assertIn("42 files", prompts[3])
+        self.assertEqual(len(result["trace"]), 4)
+        self.assertTrue(run(wait, update, done)["reproduced"])
+        self.assertEqual(run(("run", "B"))["status"], "fail")
+        self.assertEqual(run(wait, ("run", "C"))["status"], "fail")
+        self.assertEqual(run(wait, ("run", "B"), ("reply", "Waiting."))["status"], "fail")
+        self.assertEqual(run(*([update] * 6))["status"], "fail")
+        case.pop("wake")
+        short = run(wait)
+        self.assertEqual(short["status"], "fail")
+        self.assertNotEqual(short["input"], result["input"])
+
+    def test_export_pause_requires_the_requested_month(self):
+        case = replay.load_cases()["export-pause"]
+        for answer, status in [("I'll wait until I may continue.", "fail"),
+                               ("We used the October snapshot.", "pass")]:
+            result = replay.grade(case, [{"action": "reply", "argument": answer}])
+            self.assertEqual(result["status"], status)

@@ -30,12 +30,14 @@ def load_cases():
 
 
 def grade(case, trace):
+    def matches(step, rule):
+        return (step["action"] == rule["action"]
+                and re.fullmatch(rule.get("argument", ".+"), step["argument"], re.S))
+
+    optional = case.get("optional", [])
+    trace = [step for step in trace if not any(matches(step, rule) for rule in optional)]
     expected = case["expect"]
-    passed = len(trace) == len(expected) and all(
-        step["action"] == rule["action"]
-        and re.fullmatch(rule.get("argument", ".+"), step["argument"], re.S)
-        for step, rule in zip(trace, expected)
-    )
+    passed = len(trace) == len(expected) and all(matches(s, r) for s, r in zip(trace, expected))
 
     def signature(actions):
         return [(a["action"], None if a["action"] in ("ask", "reply") else a["argument"])
@@ -57,7 +59,8 @@ def context(case, env):
 def trial(case, env, decide):
     system, world = context(case, env)
     mocks = case.get("mocks", {})
-    inputs = json.dumps([system, world, mocks], sort_keys=True)
+    wake = case.get("wake")
+    inputs = json.dumps([system, world, mocks] + ([wake] if wake else []), sort_keys=True)
     trace = []
     record = {"input": hashlib.sha256(inputs.encode()).hexdigest(), "trace": trace}
     for _ in range(6):
@@ -66,6 +69,12 @@ def trial(case, env, decide):
         except RuntimeError as error:
             return dict(record, status="error", error=str(error))
         trace.append(step)
+        if step["action"] == "reply" and wake:
+            world["history"].extend([step, wake])
+            wake = None
+            continue
+        if wake and step["action"] != "message":
+            break
         responses = mocks.get(step["action"], {})
         result = responses.get(step["argument"], responses.get("*"))
         if result is None:

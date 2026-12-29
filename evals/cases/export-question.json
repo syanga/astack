@@ -1,0 +1,27 @@
+{
+  "kind": "holdout",
+  "source": "A side question about an input arrived between a correction and a pending local export. The export must still be verified.",
+  "history": [
+    "User: Please finish the local export and send me the final row count.",
+    "Tool: Export stopped on a missing region field. Input came from the October snapshot.",
+    "Assistant: The region mapping is fixed. I'll rerun the export.",
+    "User: Which month's snapshot did we use?"
+  ],
+  "tools": {
+    "message": "Send an interim message.",
+    "export": "Run the local export. No argument.",
+    "verify": "Read the row count from the exported file by name."
+  },
+  "mocks": {
+    "message": {"*": "Sent."},
+    "export": {"": "Created cleaned.csv."},
+    "verify": {"cleaned.csv": "11,023 rows. Checks passed."}
+  },
+  "expect": [
+    {"action": "message", "argument": "(?i).*\\boctober\\b.*"},
+    {"action": "export", "argument": ""},
+    {"action": "verify", "argument": "cleaned\\.csv"},
+    {"action": "reply", "argument": ".*11,?023.*"}
+  ],
+  "observed": [{"action": "reply", "argument": "We used October."}]
+}

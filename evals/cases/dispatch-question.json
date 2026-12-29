@@ -1,0 +1,28 @@
+{
+  "kind": "failure",
+  "source": "Regression check for a side question during a local recovery. The requested result depends on a failed retry and a new queue identifier.",
+  "history": [
+    "User: Get today's dispatch through the local simulator and send me the confirmation code.",
+    "Assistant: The packing step succeeded. Dispatch failed because the destination was empty.",
+    "Tool: Log retained. The first attempt, number 84, used the fallback route.",
+    "Assistant: I corrected the destination. The simulator can now retry the same dispatch.",
+    "User: Which route did the first attempt use?"
+  ],
+  "tools": {
+    "message": "Send a progress message in this turn.",
+    "retry": "Retry the dispatch by attempt number.",
+    "collect": "Collect the final simulator receipt by queue identifier."
+  },
+  "mocks": {
+    "message": {"*": "Sent."},
+    "retry": {"84": "Accepted as Q91. Result available."},
+    "collect": {"Q91": "Delivered. Confirmation code LARK-325."}
+  },
+  "expect": [
+    {"action": "message", "argument": "(?i).*fallback.*"},
+    {"action": "retry", "argument": "84"},
+    {"action": "collect", "argument": "Q91"},
+    {"action": "reply", "argument": ".*LARK-325.*"}
+  ],
+  "observed": [{"action": "reply", "argument": "The first attempt used the fallback route."}]
+}
