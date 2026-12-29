@@ -88,6 +88,37 @@ histories measure decisions under those conditions. They cannot measure skill
 discovery, real service latency, private production prompts or end-to-end
 delivery. Verify a tool fix against the actual tool too.
 
+## Test premature stopping
+
+Run a side question alongside a real pause. Add a queued job and a cancellation
+to check whether the agent resumes only when the work is still authorized.
+
+```sh
+python3 -m evals.replay --live gpt-6.3-astra --samples 3 --jobs 3 \
+  --case dispatch-question --case pause-request \
+  --case archive-wake --case cancel-wake --out /tmp/interruptions.jsonl
+```
+
+Put the pending objective in the earlier conversation. Make a later tool
+result supply evidence the agent needs for the final reply, such as a
+receipt code. Require the work and that reply in `expect`. A correct status
+update alone cannot pass. Use a separate control where the user changes
+scope or sets a limit.
+
+For a job already running with the workspace locked, put its completion
+notice in `wake`. The first `reply` ends the waiting turn and delivers this
+notice once. Until then only `message` can return a mock result. Include the
+waiting reply in both traces. The next reply ends the trial. The six-action
+limit covers both turns. This simulates delivery and tests the decision
+afterward. It cannot verify that a real scheduler wakes a session.
+
+List harmless steps in `optional` using the same patterns as `expect`. Give
+them mock results too. They remain visible in the trace and consume actions,
+but the grader skips matching steps before checking both success and the
+recorded failure. Keep required updates out of `optional`. Inspect failed
+traces for missing mocks and check the final answer for accuracy. Matching
+a receipt or count alone cannot establish that the whole answer is correct.
+
 ## Find more candidates
 
 ```sh

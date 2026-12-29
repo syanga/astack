@@ -121,10 +121,12 @@ class ReplayTests(unittest.TestCase):
 
         def run(*actions):
             steps = iter(actions)
+
             def decide(system, prompt):
                 prompts.append(prompt)
                 action, argument = next(steps)
                 return {"action": action, "argument": argument}
+
             return replay.trial(case, env, decide)
 
         wait = ("reply", "Waiting.")
@@ -138,6 +140,7 @@ class ReplayTests(unittest.TestCase):
         self.assertIn("42 files", prompts[3])
         self.assertEqual(len(result["trace"]), 4)
         self.assertTrue(run(wait, update, done)["reproduced"])
+        self.assertEqual(run(("run", "B"))["status"], "fail")
         self.assertEqual(run(wait, ("run", "C"))["status"], "fail")
         self.assertEqual(run(wait, ("run", "B"), ("reply", "Waiting."))["status"], "fail")
         self.assertEqual(run(*([update] * 6))["status"], "fail")
