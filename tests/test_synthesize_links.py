@@ -181,6 +181,77 @@ class DossierTests(LinkFixture):
                   studies=[{"name": "reanalysis", "text": "A second look at the forty recordings."}])
         self.assertEqual(self.claim()["independent_studies"], 1)
 
+    def groups(self, claim):
+        return [(group["dependence"], {study["study"] for study in group["studies"]}, self.evidence([group]))
+                for group in claim["supports"]]
+
+    def test_a_later_review_leaves_the_trials_that_it_pools_counted(self):
+        other, (second,) = self.save("second", "Our frame held too.")
+        self.link(link(other, "reports", "hallam"), link(second, "supports", "one-pass-is-enough"))
+        self.assertEqual(self.claim()["independent_studies"], 2)
+        review, (pooled,) = self.save("review", "In both trials the frame held.")
+        self.link(link(review, "reports", "forty"), link(review, "reports", "hallam"),
+                  link(pooled, "supports", "one-pass-is-enough"))
+        claim = self.claim()
+        self.assertEqual((claim["independent_studies"], claim["unknown_dependence"]), (2, 0))
+        self.assertEqual(self.groups(claim), [("known", {"forty"}, [self.held]), ("known", {"hallam"}, [second]),
+                                              ("pooled", {"forty", "hallam"}, [pooled])])
+
+    def test_a_review_of_two_trials_that_nothing_else_reports_is_one_study(self):
+        review, (pooled,) = self.save("review", "In both trials the frame held.")
+        self.link(link(review, "reports", "hallam"), link(review, "reports", "third"),
+                  link(pooled, "supports", "cheap"), studies=[{"name": "third", "text": "A third trial."}],
+                  claims=[{**CLAIM, "name": "cheap", "text": "The kit can be cheap."}])
+        self.assertEqual(self.groups(self.claim("cheap")), [("known", {"hallam", "third"}, [pooled])])
+        self.assertEqual(self.claim("cheap")["independent_studies"], 1)
+
+    def test_a_second_look_at_a_trial_counts_beside_a_review_of_the_trial(self):
+        first, (again,) = self.save("first", "A second look at the forty.")
+        second, (retold,) = self.save("second", "A second look at the twelve.")
+        review, (pooled,) = self.save("review", "In both trials the frame held.")
+        self.link(link(first, "reports", "forty-again"), link("forty-again", "derives", "forty"),
+                  link(second, "reports", "hallam-again"), link("hallam-again", "derives", "hallam"),
+                  link(review, "reports", "forty"), link(review, "reports", "hallam"),
+                  *(link(found, "supports", "cheap") for found in (again, retold, pooled)),
+                  studies=[{"name": "forty-again", "text": "Again."}, {"name": "hallam-again", "text": "Again."}],
+                  claims=[{**CLAIM, "name": "cheap", "text": "The kit can be cheap."}])
+        self.assertEqual(self.claim("cheap")["independent_studies"], 2)
+
+    def test_the_order_of_the_records_changes_neither_the_count_nor_the_groups(self):
+        reports = {"first": "ab", "middle": "bc", "last": "cd", "alone": "e", "review": "abe"}
+        for number, order in enumerate((list(reports), list(reversed(reports)),
+                                        ["middle", "review", "last", "alone", "first"])):
+            library = "Order {}".format(number)
+            self.synth("library", "create", library)
+            links, names = [], {}
+            for name in order:
+                source, (found,) = self.save(name, "The frame held.", library=library)
+                names[found] = name
+                links += [link(source, "reports", "trial-" + trial) for trial in reports[name]]
+                links.append(link(found, "supports", "one-pass-is-enough"))
+            self.link(*links, library=library, questions=[QUESTION], claims=[CLAIM], studies=[
+                {"name": "trial-" + trial, "text": "Trial."} for trial in sorted("abcde", reverse=number == 1)])
+            claim = self.claim(library=library)
+            with self.subTest(order):
+                self.assertEqual((claim["independent_studies"], claim["unknown_dependence"]), (2, 0))
+                self.assertCountEqual(
+                    [(kind, {names[found] for found in members}) for kind, _, members in self.groups(claim)],
+                    [("known", {"first", "middle", "last"}), ("known", {"alone"}), ("pooled", {"review"})])
+
+    def test_a_digest_of_known_and_unknown_studies_makes_neither_one_independent(self):
+        links = []
+        for name in ("rumour", "gossip"):
+            thread, (retold,) = self.save(name, "Somebody said it looked fine.")
+            digest, (both,) = self.save(name + "-digest", "A digest says that it held.")
+            links += [link(thread, "reports", name), link(digest, "reports", name), link(digest, "reports", "forty"),
+                      link(retold, "supports", "cheap"), link(both, "supports", "cheap")]
+        self.link(*links, claims=[{**CLAIM, "name": "cheap", "text": "The kit can be cheap."}], studies=[
+            {"name": name, "text": "Talk.", "unknown_dependence": "Nobody named it."} for name in ("rumour", "gossip")])
+        self.assertEqual(self.claim("cheap")["independent_studies"], 1)
+        self.link(link(self.held, "supports", "cheap"))
+        claim = self.claim("cheap")
+        self.assertEqual((claim["independent_studies"], claim["unknown_dependence"]), (1, 2))
+
     def test_a_finding_that_names_its_own_study_does_not_take_the_study_of_its_source(self):
         review, (cited,) = self.save("review", "Hallam also held the frame.")
         self.link(link(review, "reports", "forty"), link(cited, "reports", "hallam"), link(cited, "supports", "one-pass-is-enough"))

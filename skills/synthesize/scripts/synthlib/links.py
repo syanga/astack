@@ -1,6 +1,7 @@
 """Say which study a finding comes from, which claims it bears on, and why. Answer questions from those links."""
 
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 import re
 
@@ -15,6 +16,7 @@ RECORDS = {
 }
 BEARS_ON, DEPENDS_ON = ("supports", "challenges", "qualifies"), ("reports", "derives", "supersedes")
 OPPOSES = ("challenges", "qualifies")
+DEPENDENCE = ("known", "unknown", "pooled")
 SAME_TYPE = {(prefix, prefix) for prefix in ("fnd", "src", "std", "clm")}
 ENDS = {
     **dict.fromkeys(BEARS_ON, {(origin, target) for origin in ("fnd", "clm") for target in ("clm", "fnd")}),
@@ -195,33 +197,60 @@ def reach(edges, start):
 
 @dataclass
 class Group:
-    """Findings that share a study. One group is at most one independent observation."""
+    """Findings that share a study. A known group is one independent observation. A pooled one repeats other groups."""
 
     members: list
     studies: set
-    known: bool = False
+    dependence: str = "unknown"
+
+    def absorb(self, other):
+        self.members += other.members
+        self.studies = self.studies | other.studies
 
 
-def group_by_study(connection, passages):
+def join_overlapping(behind, passages):
+    """Return one group for each set of passages that shared studies connect."""
     groups, by_study = {}, {}
-    for passage, studies in studies_of(connection, passages).items():
-        group = Group([passage], studies)
-        for other in {id(other): other for other in map(by_study.get, studies) if other}.values():
-            group.members += other.members
-            group.studies = group.studies | other.studies
+    for passage in passages:
+        group = Group([passage], behind[passage])
+        for other in {id(other): other for other in map(by_study.get, behind[passage]) if other}.values():
+            group.absorb(other)
             del groups[id(other)]
         by_study.update(dict.fromkeys(group.studies, group))
         groups[id(group)] = group
-    order = {passage: place for place, passage in enumerate(passages)}
-    named = set(by_study)
+    return list(groups.values())
+
+
+def group_by_study(connection, passages):
+    """Let the findings that go back to the fewest original studies claim those studies first, so that a review of
+    several trials does not merge them. Overlapping findings that tie are one group, so their order does not matter."""
+    behind = studies_of(connection, passages)
+    named = set().union(*behind.values())
     unknown = {row["study_id"] for row in select(
         connection, "SELECT study_id FROM studies WHERE unknown_dependence IS NOT NULL AND study_id IN ({})", named)}
-    copies = {row["from_id"] for row in links_at(connection, "from_id", of_type(named, "std"), ("derives",))}
-    originals = named - unknown - copies - set(replacements(connection, named))
-    for group in groups.values():
+    copies = {row["from_id"] for row in links_at(connection, "from_id", named, ("derives",))}
+    roots = named - copies - set(replacements(connection, named))
+    originals = roots - unknown
+
+    def breadth(passage):
+        return not behind[passage] & originals, len(behind[passage] & roots)
+
+    groups, owner, pooled = [], {}, {}
+    for (unproven, _), tied in groupby(sorted(behind, key=breadth), breadth):
+        for group in join_overlapping(behind, [found for found in tied if owner.keys().isdisjoint(behind[found])]):
+            group.dependence = "unknown" if unproven else "known"
+            owner.update(dict.fromkeys(group.studies, group))
+            groups.append(group)
+    for passage in behind.keys() - {member for group in groups for member in group.members}:
+        repeated = {id(owner[study]): owner[study] for study in behind[passage] if study in owner}
+        if len(repeated) == 1:
+            next(iter(repeated.values())).absorb(Group([passage], behind[passage]))
+        else:
+            pooled.setdefault(frozenset(behind[passage]), Group([], behind[passage], "pooled")).members.append(passage)
+    order = {passage: place for place, passage in enumerate(passages)}
+    for group in [*groups, *pooled.values()]:
         group.members.sort(key=order.get)
-        group.known = bool(group.studies & originals)
-    return sorted(groups.values(), key=lambda group: order[group.members[0]])
+    return sorted([*groups, *pooled.values()], key=lambda group: order[group.members[0]])
 
 
 def replacements(connection, records):
@@ -266,10 +295,6 @@ def describe_studies(connection, studies):
             for row in sorted(rows, key=lambda row: row["rowid"])]
 
 
-def dependence_of(group):
-    return "known" if group.known else "unknown"
-
-
 def describe(connection, library, revision, record):
     """Return what a reader needs to know about one record of any type."""
     kind, table, column = RECORDS[record[:3]]
@@ -300,7 +325,7 @@ def weigh(connection, library, revision, claim, limit):
     def gather(rows):
         origins = list(dict.fromkeys(row["from_id"] for row in rows))
         groups = group_by_study(connection, [origin for origin in origins if origin.startswith("fnd")])
-        groups.sort(key=lambda group: not group.known)
+        groups.sort(key=lambda group: DEPENDENCE.index(group.dependence))
         return groups, [origin for origin in origins if origin.startswith("clm")]
 
     def show(rows, groups, arguments):
@@ -309,7 +334,7 @@ def weigh(connection, library, revision, claim, limit):
             against = {} if row["kind"] == "supports" else {"against": row["to_id"]}
             reasons.setdefault(row["from_id"], []).append({
                 "link_id": row["link_id"], "reason": row["reason"], "author": row["author"], **against})
-        shown = [(describe_studies(connection, group.studies), dependence_of(group), group.members)
+        shown = [(describe_studies(connection, group.studies), group.dependence, group.members)
                  for group in groups] + [([], "argument", [argument]) for argument in arguments]
         return [{"studies": studies, "dependence": dependence, "evidence": [
             {**describe(connection, library, revision, member), "links": reasons[member]}
@@ -321,8 +346,8 @@ def weigh(connection, library, revision, claim, limit):
     later = replacements(connection, [claim["claim_id"]])
     return {"claim_id": claim["claim_id"], "claim": claim["name"], "text": claim["text"], "scope": claim["scope"],
             "superseded_by": later.get(claim["claim_id"], []),
-            "independent_studies": sum(group.known for group in counted),
-            "unknown_dependence": sum(not group.known for group in counted),
+            "independent_studies": sum(group.dependence == "known" for group in counted),
+            "unknown_dependence": sum(group.dependence == "unknown" for group in counted),
             "supports": show(supports, groups[:limit], arguments[:max(0, limit - len(groups))]),
             "supports_not_listed": max(0, len(groups) + len(arguments) - limit),
             **{kind: show(rows, *gather(rows)) for kind in OPPOSES
@@ -460,9 +485,9 @@ def connect_hits(connection, library, revision, hits, limit, source_id):
     studies, own = [], {}
     for group in groups:
         name = ", ".join(study["study"] for study in describe_studies(connection, group.studies)) or None
-        own.update(dict.fromkeys(group.members, {"study": name, "dependence": dependence_of(group)}))
+        own.update(dict.fromkeys(group.members, {"study": name, "dependence": group.dependence}))
         if name:
-            studies.append({"study": name, "dependence": dependence_of(group), "hits": group.members})
+            studies.append({"study": name, "dependence": group.dependence, "hits": group.members})
     without = [hit for hit in evidence if own[hit]["study"] is None]
     if without:
         studies.append({"study": None, "dependence": "unknown", "hits": without})
@@ -515,7 +540,7 @@ def register(commands):
         "Without --question, list the questions. With it, show each claim that answers the question: how many "
         "independent studies support it, the evidence by study, every study that challenges or qualifies it or what "
         "it relies on, what was excluded earlier, and what nobody has read yet. A finding with no known study is "
-        "listed and never counted."))
+        "listed and never counted. Neither is a finding that pools studies which other findings report on their own."))
     root.library_option(weighing)
     weighing.add_argument("--question", metavar="NAME", help="name or ID of a question")
     weighing.add_argument("--limit", type=root.count, default=20, help="how many supporting studies to list per claim")
