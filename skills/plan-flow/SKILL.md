@@ -1,6 +1,6 @@
 ---
 name: plan-flow
-description: Inline HTML flowcharts of multi-phase plans, rollouts, and multi-PR progress with owner links. Use for a pasted plan, the current chat, or a linked coordinator.
+description: Draw a multi-phase plan or rollout as an inline HTML flowchart. Use for visual progress reports with task dependencies, status, and T3 owner links here or in a side chat.
 ---
 
 # Draw the plan in T3 Code
@@ -11,8 +11,8 @@ and thread state unchanged.
 1. Identify the run. For a side chat, use `t3_thread_read` on the supplied
    coordinator with its environment ID. In the coordinator chat, use the
    conversation and its latest handoff. Use only paths tied to that run or
-   supplied by the user. If the coordinator is inaccessible and the plan
-   is missing, ask only for the plan or its path and stop. Never search
+   supplied by the user. If you have no plan or path after checking the
+   conversation or linked coordinator, ask for one and stop. Never search
    other checkouts or private session logs for a likely match.
 2. Read the [plan](../multi-phase-plan/SKILL.md) and its existing
    [execution records](../orchestrate/STATE.md#checkpoint-progress).
