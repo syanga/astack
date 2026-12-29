@@ -16,6 +16,25 @@ from folder_guard import remove_folder_when_test_ends
 from test_run_job import SYSTEM_PYTHON, system_python_before_3_10
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/jobgate.py"
+FAST_JOBGATE = r'''
+import importlib.util, os, sys
+script = sys.argv[1]
+sys.path.insert(0, os.path.dirname(script))
+spec = importlib.util.spec_from_file_location("jobgate", script)
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+module.POLL_SECONDS = 0.05
+module.SAMPLE_SECONDS = 0.05
+module.BOAT_PAUSE_SECONDS = 0.05
+module.BOAT_SAVE_POLL_SECONDS = 0.05
+sys.exit(module.main(sys.argv[2:]))
+'''
+
+
+def jobgate_command(*arguments, env=None, script=SCRIPT):
+    flags = [] if env and "PYTHONPATH" in env else ["-S"]
+    return [sys.executable, *flags, "-c", FAST_JOBGATE, str(script), *arguments]
 GIB = 2**30
 CALM = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
 THRASHING = "some avg10=92.10 avg60=80.00 avg300=40.00 total=1\nfull avg10=35.40 avg60=30.00 avg300=12.00 total=1\n"
@@ -111,7 +130,7 @@ def wait_for(predicate, timeout=30.0):
     while time.monotonic() < deadline:
         if predicate():
             return
-        time.sleep(0.05)
+        time.sleep(0.01)
     raise AssertionError("timed out waiting for {}".format(predicate))
 
 
@@ -124,11 +143,12 @@ class HeldRun:
         self.started = test.root / (name + ".started")
         self.release_file = test.root / (name + ".release")
         self.stderr_path = test.root / (name + ".stderr")
+        target_env = env or test.env
         with open(self.stderr_path, "w") as stderr:
             self.process = subprocess.Popen(
-                [sys.executable, str(SCRIPT), "run", *flags, profile, "--", sys.executable, "-c", HOLD,
-                 str(self.started), str(self.release_file), variable],
-                cwd=str(test.repo), env=env or test.env, stdout=subprocess.DEVNULL, stderr=stderr)
+                jobgate_command("run", *flags, profile, "--", sys.executable, "-S", "-c", HOLD,
+                                str(self.started), str(self.release_file), variable, env=target_env),
+                cwd=str(test.repo), env=target_env, stdout=subprocess.DEVNULL, stderr=stderr)
 
     @property
     def pid(self):
@@ -151,6 +171,20 @@ class HeldRun:
 
 
 class JobgateTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._systemctl_tmp = tempfile.TemporaryDirectory(prefix="jobgate-systemctl-")
+        cls._systemctl_bin = Path(cls._systemctl_tmp.name)
+        systemctl = cls._systemctl_bin / "systemctl"
+        systemctl.write_text("#!/bin/sh\necho 'Failed to connect to bus: No such file or directory' >&2\nexit 1\n")
+        systemctl.chmod(0o755)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._systemctl_tmp.cleanup()
+        super().tearDownClass()
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="jobgate test ")
         self.addCleanup(temporary.cleanup)
@@ -160,9 +194,6 @@ class JobgateTest(unittest.TestCase):
         self.repo.mkdir()
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
-        systemctl = fake_bin / "systemctl"
-        systemctl.write_text("#!/bin/sh\necho 'Failed to connect to bus: No such file or directory' >&2\nexit 1\n")
-        systemctl.chmod(0o755)
         self.machine_file = self.root / "machine.json"
         self.set_machine(memory=64 * GIB, cores=8, psi=CALM)
         self.queue_dir = self.root / "home/.cache/jobgate"
@@ -173,7 +204,8 @@ class JobgateTest(unittest.TestCase):
         self.env.update(
             HOME=str(self.root / "home"), XDG_CACHE_HOME=str(self.root / "xdg cache"),
             XDG_CONFIG_HOME=str(self.root / "xdg config"), XDG_RUNTIME_DIR=str(self.root / "runtime"),
-            PATH=os.pathsep.join([str(fake_bin), *path]), JOBGATE_MACHINE_FILE=str(self.machine_file),
+            PATH=os.pathsep.join([str(fake_bin), str(self._systemctl_bin), *path]),
+            JOBGATE_MACHINE_FILE=str(self.machine_file),
             JOBGATE_HOME=str(self.root / "home"),
             GIT_CEILING_DIRECTORIES=str(self.root), GIT_CONFIG_NOSYSTEM="1")
         self.held = []
@@ -211,11 +243,12 @@ class JobgateTest(unittest.TestCase):
         os.replace(str(temporary), str(config / "jobgate.toml"))
 
     def gate(self, *arguments, env=None, timeout=60):
-        return subprocess.run([sys.executable, str(SCRIPT), *arguments], cwd=str(self.repo), env=env or self.env,
+        target_env = env or self.env
+        return subprocess.run(jobgate_command(*arguments, env=target_env), cwd=str(self.repo), env=target_env,
                               capture_output=True, text=True, timeout=timeout)
 
     def workers_of(self, *flags, profile="test"):
-        result = self.gate("run", *flags, profile, "--", sys.executable, "-c", PRINT_WORKERS)
+        result = self.gate("run", *flags, profile, "--", sys.executable, "-S", "-c", PRINT_WORKERS)
         self.assertEqual(result.returncode, 0, result.stderr)
         return int(result.stdout)
 
@@ -315,7 +348,7 @@ class AdmissionTests(JobgateTest):
         self.share(0.4)
         read_end, write_end = os.pipe()
         self.addCleanup(os.close, read_end)
-        waiter = subprocess.Popen([sys.executable, str(SCRIPT), "run", "test", "--", sys.executable, "-c", "pass"],
+        waiter = subprocess.Popen(jobgate_command("run", "test", "--", sys.executable, "-c", "pass", env=self.env),
                                   cwd=str(self.repo), env=self.env, stdout=subprocess.DEVNULL, stderr=write_end)
         self.addCleanup(waiter.wait)
         self.addCleanup(waiter.kill)
@@ -335,7 +368,7 @@ class AdmissionTests(JobgateTest):
         os.set_blocking(write_end, True)
         os.close(write_end)
         self.share(2)
-        time.sleep(2.5)
+        time.sleep(0.25)
         lock = os.open(str(self.queue_dir / "queue.lock"), os.O_RDWR)
         try:
             deadline = time.monotonic() + 10
@@ -345,7 +378,7 @@ class AdmissionTests(JobgateTest):
                     break
                 except BlockingIOError:
                     self.assertLess(time.monotonic(), deadline, "the waiter holds the queue lock while its warning blocks")
-                    time.sleep(0.1)
+                    time.sleep(0.02)
         finally:
             os.close(lock)
         self.assertIsNone(waiter.poll())
@@ -364,7 +397,7 @@ class AdmissionTests(JobgateTest):
         lock = os.open(str(self.queue_dir / "queue.lock"), os.O_RDWR)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            time.sleep(2.5)
+            time.sleep(0.25)
             self.share(0.2)
             self.set_machine(memory=8 * GIB, cores=16, psi=CALM)
         finally:
@@ -383,7 +416,7 @@ class AdmissionTests(JobgateTest):
         second.wait_message("waits for memory")
         self.share(2)
         second.wait_message("keeping memory_share 0.4 ")
-        time.sleep(2.5)
+        time.sleep(0.25)
         self.assertIsNone(second.process.poll())
         self.assertEqual(second.stderr().count("keeping memory_share"), 1)
         arriving = self.gate("run", "test", "--", sys.executable, "-c", "pass")
@@ -392,9 +425,9 @@ class AdmissionTests(JobgateTest):
         while second.stderr().count("keeping memory_share") < 2:
             self.assertLess(time.monotonic(), deadline, second.stderr())
             self.share(0.45)
-            time.sleep(1.5)
+            time.sleep(0.15)
             self.share(2)
-            time.sleep(1.5)
+            time.sleep(0.15)
         self.assertIn("keeping memory_share 0.45 ", second.stderr())
         self.assertEqual(first.release(), 0)
         self.assertEqual(second.workers(), 2)
@@ -436,8 +469,9 @@ class AdmissionTests(JobgateTest):
         self.set_machine(memory=64 * GIB, cores=16, psi=CALM, meminfo=meminfo(500 * 2**20))
         self.profiles(big=("200M", "100M", 1, "BIG_WORKERS"), small=("200M", "100M", 1, "SMALL_WORKERS"))
         go, allocated, release = (self.root / name for name in ("go", "allocated", "release"))
-        first = subprocess.Popen([sys.executable, str(SCRIPT), "run", "big", "--", sys.executable, "-c",
-                                  ALLOCATE_ON_SIGNAL, str(go), "250", str(allocated), str(release)],
+        first = subprocess.Popen(jobgate_command("run", "big", "--", sys.executable, "-c",
+                                                 ALLOCATE_ON_SIGNAL, str(go), "250", str(allocated), str(release),
+                                                 env=self.env),
                                  cwd=str(self.repo), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(first.wait, timeout=30)
         self.addCleanup(release.touch)
@@ -459,15 +493,15 @@ class AdmissionTests(JobgateTest):
         self.set_machine(memory=64 * GIB, cores=16, psi=CALM, meminfo=meminfo(1100 * 2**20))
         self.profiles(big=("900M", "100M", 1, "BIG_WORKERS"), small=("400M", "100M", 1, "SMALL_WORKERS"))
         ready, release = self.root / "ready", self.root / "release"
-        first = subprocess.Popen([sys.executable, str(SCRIPT), "run", "big", "--", sys.executable, "-c",
-                                  ALLOCATE_AND_FORK, "200", str(ready), str(release)],
+        first = subprocess.Popen(jobgate_command("run", "big", "--", sys.executable, "-c",
+                                                 ALLOCATE_AND_FORK, "200", str(ready), str(release), env=self.env),
                                  cwd=str(self.repo), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(first.wait, timeout=30)
         self.addCleanup(release.touch)
         wait_for(ready.exists)
         second = self.hold("second", profile="small", variable="SMALL_WORKERS")
         self.assertIn("waits for free memory", second.wait_message("waits"))
-        time.sleep(2.5)
+        time.sleep(0.25)
         self.assertFalse(second.started.exists())
         release.touch()
         self.assertEqual(second.workers(), 1)
@@ -779,7 +813,7 @@ class ResultTests(JobgateTest):
         feeder.start()
         second = self.hold("second", profile="small", variable="SMALL_WORKERS", env=env)
         self.assertIn("waits for free memory", second.wait_message("waits"))
-        time.sleep(2.5)
+        time.sleep(0.25)
         self.assertFalse(second.started.exists())
         self.assertEqual(first.release(), 0)
         self.assertEqual(second.workers(), 1)
@@ -787,7 +821,7 @@ class ResultTests(JobgateTest):
 
     def test_peak_above_the_stated_memory_names_the_number_to_raise(self):
         self.profiles(test=("1M", "1M", 1, "TEST_WORKERS"))
-        allocate = "import time; block = bytearray(96 << 20); block[::4096] = b'x' * len(block[::4096]); time.sleep(3)"
+        allocate = "import time; block = bytearray(96 << 20); block[::4096] = b'x' * len(block[::4096]); time.sleep(0.3)"
         result = self.gate("run", "test", "--", sys.executable, "-c", allocate)
         self.assertEqual(result.returncode, 0, result.stderr)
         _, fields = self.result_line(result.stderr)
@@ -922,7 +956,7 @@ class ExitCodeTests(JobgateTest):
         self.assertEqual(self.gate("run", "test", "--", *touch).returncode, 0)
         self.assertTrue(ran.exists())
         ran.unlink()
-        process = subprocess.Popen([sys.executable, str(SCRIPT), "run", "test", "--", *touch],
+        process = subprocess.Popen(jobgate_command("run", "test", "--", *touch, env=env),
                                    cwd=str(self.repo), env=env, stderr=subprocess.PIPE, text=True,
                                    start_new_session=True)
         wait_for(starting.exists)
@@ -941,9 +975,9 @@ class ExitCodeTests(JobgateTest):
                 "pathlib.Path(sys.argv[2]).touch()\n"
                 "time.sleep(60)\n")
         ready = self.root / "ready"
-        process = subprocess.Popen([sys.executable, str(SCRIPT), "run", "test", "--", sys.executable, "-c", trap,
-                                    str(marker), str(ready)], cwd=str(self.repo), env=self.env,
-                                   stderr=subprocess.DEVNULL)
+        process = subprocess.Popen(jobgate_command("run", "test", "--", sys.executable, "-c", trap,
+                                                   str(marker), str(ready), env=self.env), cwd=str(self.repo),
+                                   env=self.env, stderr=subprocess.DEVNULL)
         wait_for(ready.exists)
         process.send_signal(signal.SIGTERM)
         self.assertEqual(process.wait(timeout=30), 7)
