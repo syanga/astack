@@ -120,17 +120,22 @@ def apply_migrations(connection, files):
 
 
 def save_copy(path, before):
-    """A copy that fails leaves no part of itself behind, so a full disk gets its room back."""
+    """The write lock is held, so any leftover partial file belongs to a run that did not finish. Remove it before
+    backing up, and leave no part behind if the copy fails."""
     folder = path.parent / "copies"
     private_folder(folder)
     partial = folder / ".partial"
+    parts = (partial, *(partial.with_name(partial.name + suffix) for suffix in ("-journal", "-wal", "-shm")))
+    for part in parts:
+        part.unlink(missing_ok=True)
     try:
+        os.close(os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         with closing(connect(path, "ro")) as source, closing(sqlite3.connect(partial)) as copy:
             source.backup(copy)
         saved = folder / "{:%Y%m%dT%H%M%S%f}-before-{}.sqlite".format(datetime.now(timezone.utc), before)
         os.replace(partial, saved)
     except BaseException:
-        for part in (partial, partial.with_name(partial.name + "-journal")):
+        for part in parts:
             part.unlink(missing_ok=True)
         raise
     return saved

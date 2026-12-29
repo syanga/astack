@@ -107,17 +107,17 @@ class ReaderFixture(IntakeFixture):
         self.assertEqual((result.returncode, result.stderr), (code, ""), result.stdout + result.stderr)
         return json.loads(result.stdout)
 
-    def library_file(self):
-        return Path(self.synth("library", "show", "Studio")["path"])
+    def library_file(self, library="Studio"):
+        return Path(self.synth("library", "show", library)["path"])
 
-    def make_older(self):
+    def make_older(self, library="Studio"):
         """Take the assignment tables out, which leaves a library from before them. Return its file."""
-        path = self.library_file()
-        with closing(sqlite3.connect(path)) as library, library:
+        path = self.library_file(library)
+        with closing(sqlite3.connect(path)) as connection, connection:
             for kind, name in (("VIEW", "open_holds"), ("VIEW", "assignment_states"), ("TABLE", "assignment_steps"),
                                ("TABLE", "held_packets"), ("TABLE", "assignments")):
-                library.execute("DROP {} {}".format(kind, name))
-            library.execute("DELETE FROM migrations WHERE name = '0002_assignments.sql'")
+                connection.execute("DROP {} {}".format(kind, name))
+            connection.execute("DELETE FROM migrations WHERE name = '0002_assignments.sql'")
         return path
 
     def copies(self, path):
@@ -760,6 +760,123 @@ class StatusTests(ReaderFixture):
         self.assertEqual((status["counts"]["assigned"], spans(status["assigned"])),
                          (3, [("text", 1, 20), ("text", 21, 40), ("text", 41, 60)]))
         self.assertEqual(status, self.status())
+
+    def test_an_abandoned_partial_backup_does_not_stop_the_first_command_or_contaminate_the_saved_copy(self):
+        cases = (
+            ("status-malformed", "status", b"broken unfinished backup" * 9, False),
+            ("assign-malformed", "assign", b"broken unfinished backup" * 9, False),
+            ("status-stale-db", "status", None, True),
+            ("assign-stale-db", "assign", None, True),
+        )
+        for name, command, raw, with_sidecars in cases:
+            with self.subTest(name):
+                self.synth("library", "create", name)
+                source = self.add(self.write(name + ".md", REPORT), "--locator", "https://example.com/" + name,
+                                  library=name)
+                self.accept(packet(source, 1, 20), library=name)
+                path = self.make_older(name)
+                copies = path.parent / "copies"
+                copies.mkdir(mode=0o700, exist_ok=True)
+                earlier = copies / "20260101T000000000000-before-0001_library.sqlite"
+                unrelated = copies / "user-note.txt"
+                nearby = copies / ".partial-keep"
+                earlier.write_bytes(b"earlier completed backup")
+                unrelated.write_text("unrelated note", encoding="utf-8")
+                nearby.write_text("keep unrelated dotfile", encoding="utf-8")
+                partial = copies / ".partial"
+                if raw is not None:
+                    partial.write_bytes(raw)
+                else:
+                    with closing(sqlite3.connect(partial)) as stale, stale:
+                        stale.execute("CREATE TABLE poison (note TEXT)")
+                        stale.execute("INSERT INTO poison VALUES ('stale')")
+                if with_sidecars:
+                    for suffix in ("-journal", "-wal", "-shm"):
+                        (copies / (".partial" + suffix)).write_bytes(b"stale sidecar" * 6)
+
+                result = self.synth(command, "--library", name)
+                if command == "status":
+                    self.assertEqual(spans(result["unread"]), [("text", 21, 60)])
+                else:
+                    self.assertTrue(result["assigned"])
+                self.assertEqual(earlier.read_bytes(), b"earlier completed backup")
+                self.assertEqual(unrelated.read_text(encoding="utf-8"), "unrelated note")
+                self.assertEqual(nearby.read_text(encoding="utf-8"), "keep unrelated dotfile")
+                for suffix in ("", "-journal", "-wal", "-shm"):
+                    self.assertFalse((copies / (".partial" + suffix)).exists(), suffix)
+                saved, = copies.glob("*-before-0002_assignments.sqlite")
+                with closing(sqlite3.connect(saved)) as backup:
+                    self.assertEqual(backup.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+                    tables = {row[0] for row in backup.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                    self.assertNotIn("poison", tables)
+                    self.assertEqual([row[0] for row in backup.execute("SELECT name FROM migrations")],
+                                     ["0001_library.sql"])
+
+    def test_an_abandoned_partial_backup_respects_locks_and_permissions_and_never_masks_real_errors(self):
+        source = self.add_article()
+        self.accept(packet(source, 1, 8))
+        revision = self.revision()
+        path = self.make_older()
+        copies = path.parent / "copies"
+        copies.mkdir(mode=0o700, exist_ok=True)
+        earlier = copies / "20260101T000000000000-before-0001_library.sqlite"
+        earlier.write_bytes(b"earlier completed backup")
+        partial = copies / ".partial"
+        garbage = b"broken unfinished backup" * 9
+        partial.write_bytes(garbage)
+
+        with self.another_writer(path):
+            status = self.faulty(NO_WAIT, "status", "--library", "Studio")
+            self.assertEqual((status["revision"], spans(status["unread"])), (revision, [("text", 9, 11)]))
+            self.assertEqual(partial.read_bytes(), garbage)
+            self.assertEqual(list(copies.glob("*-before-0002_assignments.sqlite")), [])
+
+        before = path.read_bytes()
+        copies.chmod(0o500)
+        try:
+            status = self.status()
+            self.assertEqual(spans(status["unread"]), [("text", 9, 11)])
+            self.assign(code=6)
+            self.assertEqual((partial.read_bytes(), path.read_bytes()), (garbage, before))
+        finally:
+            copies.chmod(0o700)
+
+        refused = self.faulty(COPY_FAILS.format("OperationalError('disk I/O error')"), "status", "--library", "Studio",
+                              code=6)
+        self.assertIn(str(path), refused["error"])
+        self.assertEqual((earlier.read_bytes(), path.read_bytes()), (b"earlier completed backup", before))
+        self.assertFalse(partial.exists())
+
+        partial.write_bytes(garbage)
+        damaged = b"not a database" * 30
+        path.write_bytes(damaged)
+        for command in (("status",), ("assign",)):
+            refused = self.synth(command[0], "--library", "Studio", code=6)
+            self.assertIn(str(path), refused["error"])
+        self.assertEqual(path.read_bytes(), damaged)
+
+    def test_concurrent_first_commands_recover_from_an_abandoned_partial_backup_once(self):
+        self.add_article()
+        path = self.make_older()
+        copies = path.parent / "copies"
+        copies.mkdir(mode=0o700, exist_ok=True)
+        earlier = copies / "20260101T000000000000-before-0001_library.sqlite"
+        earlier.write_bytes(b"earlier completed backup")
+        (copies / ".partial").write_bytes(b"broken unfinished backup" * 9)
+        (copies / ".partial-journal").write_bytes(b"broken journal" * 9)
+        commands = ("status", "assign", "status", "assign")
+        procs = [subprocess.Popen([sys.executable, "-B", str(SYNTH), command, "--library", "Studio"],
+                                  cwd=self.work, env=self.environment(), stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) for command in commands]
+        for command, proc in zip(commands, procs):
+            stdout, stderr = proc.communicate(timeout=20)
+            self.assertEqual((proc.returncode, stderr), (0, ""), command + ": " + stdout + stderr)
+        self.assertEqual(earlier.read_bytes(), b"earlier completed backup")
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            self.assertFalse((copies / (".partial" + suffix)).exists(), suffix)
+        saved, = copies.glob("*-before-0002_assignments.sqlite")
+        with closing(sqlite3.connect(saved)) as backup:
+            self.assertEqual(backup.execute("PRAGMA integrity_check").fetchone(), ("ok",))
 
     def test_an_assignment_and_a_held_packet_open_like_any_record(self):
         entry, first, held = self.hold_one()
