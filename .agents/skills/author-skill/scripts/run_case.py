@@ -6,7 +6,7 @@ configuration and the instructions and skills that manage.py would install.
 
 Codex uses the read-only sandbox with approvals, apps, plugins, hooks, and
 web search disabled. It uses your Codex sign-in via an auth.json link when
-available. Inspect the commands and JSONL for skill reads and denied actions.
+available. Inspect run-*-tools.jsonl for tool inputs and denied actions.
 Codex does not report Claude's Skill events or API prices.
 
 For Claude Code the helper copies apiKeyHelper, env, model, and autoMemoryEnabled from your
@@ -286,8 +286,6 @@ def command(prompt, args, session):
             cmd += ["resume", session]
         else:
             cmd.append("--no-subagents")
-            if not args.then:
-                cmd.append("--ephemeral")
         return [*cmd, "--", prompt]
     result = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
               "--permission-mode", "dontAsk", "--setting-sources", "user,project",
@@ -310,6 +308,9 @@ def read_codex_events(events, turn):
             item = event["item"]
             if item["type"] == "agent_message" and item.get("phase") != "commentary":
                 answer = item["text"]
+            elif item["type"] == "tool_call":
+                turn.calls.append({"id": item["id"], "name": item["tool"],
+                                   "input": {"description": "see tool transcript"}})
             elif item["type"] == "command_execution":
                 turn.calls.append({"id": item.get("id"), "name": "Shell", "input": item})
                 if item.get("exit_code"):
@@ -398,6 +399,18 @@ def run(index, prompts, config, project, args):
             turn.problem = "cannot resume without a session ID"
         if turn.problem:
             break
+    if args.agent == "codex":
+        tools = args.out / f"run-{index}-tools.jsonl"
+        with tools.open("x", encoding="utf-8") as output:
+            for path in (config / "sessions").rglob("*.jsonl"):
+                for event in events(path.read_text(encoding="utf-8", errors="replace")):
+                    item = event.get("payload") or {}
+                    if event.get("type") == "response_item" and item.get("type") in {
+                        "custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"
+                    }:
+                        output.write(json.dumps(item) + "\n")
+        if not tools.stat().st_size and any(t.calls for t in turns) and not turns[-1].problem:
+            turns[-1].problem = "missing Codex tool transcript"
     return turns
 
 
@@ -476,7 +489,7 @@ def report(results, out, project, agent):
         print("  Skills: {}".format(tally(skill_runs, runs)))
         print("  Denied: {}".format(tally(denied_runs, runs)))
     else:
-        print("  Check commands and transcripts for skill reads and denied actions.")
+        print("  Check run-*-tools.jsonl for skill reads and denied actions.")
     print("  Unfinished runs: {}".format(", ".join(unfinished) or "none"))
     if claude:
         print("  Cost: ${:.2f} at API prices".format(total))

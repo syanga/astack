@@ -220,6 +220,12 @@ def emit(kind, **data):
     print(json.dumps(dict(type=kind, **data)))
 emit("thread.started", thread_id=session)
 emit("turn.started")
+emit("item.completed", item=dict(id="opaque", type="tool_call", tool="exec"))
+(config/"sessions").mkdir(exist_ok=True)
+with (config/"sessions"/"rollout-test.jsonl").open("a") as f:
+    for data in [dict(type="custom_tool_call", name="exec", input="tools.apply_patch('example')"),
+                 dict(type="custom_tool_call_output", output="patch rejected")]:
+        f.write(json.dumps(dict(type="response_item", payload=data))+"\n")
 emit("item.completed", item=dict(type="command_execution", command="cat skills/tdd/SKILL.md"))
 emit("item.completed", item=dict(type="agent_message", text="Answer to "+args[-1]))
 if os.environ["FAKE_MODE"]=="failed":
@@ -254,6 +260,10 @@ elif os.environ["FAKE_MODE"]!="incomplete":
             self.assertEqual(pair[0]["session"], pair[1]["session"])
         self.assertEqual(json.loads((self.temp / "out/case.json").read_text())["agent"], "codex")
         self.assertIn("Answer to Next", result.stdout)
+        self.assertIn("exec", result.stdout)
+        evidence = (self.temp / "out/run-1-tools.jsonl").read_text()
+        self.assertIn("tools.apply_patch", evidence)
+        self.assertIn("patch rejected", evidence)
         self.assertIn("cat skills/tdd/SKILL.md", result.stdout)
         for mode in ("failed", "incomplete"):
             result, _ = self.run_case("--agent", "codex", "--runs", "1", "Try", mode=mode, out=self.temp / mode)
