@@ -279,15 +279,17 @@ RELIED_ON = """WITH RECURSIVE relied_on (record) AS (
         OR to_id = record AND kind = 'supports')
     SELECT links.rowid AS position, links.*, {} AS standing FROM relied_on CROSS JOIN links ON to_id = record
     WHERE kind IN ('challenges', 'qualifies')""".format(STANDING)
-LEADING_FINDINGS = """WITH RECURSIVE contested (record) AS (
-      SELECT to_id FROM links WHERE kind IN ('challenges', 'qualifies') AND {} = ? UNION
+CONTESTED = """WITH RECURSIVE contested (record) AS (
+      {} UNION
       SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM contested CROSS JOIN links
       ON to_id = record AND kind IN ('derives', 'reports') AND substr(from_id, 1, 3) IN ('clm', 'fnd')
-        OR from_id = record AND kind = 'supports')
+        OR from_id = record AND kind = 'supports')"""
+LEADING_FINDINGS = CONTESTED.format(
+    "SELECT to_id FROM links WHERE kind IN ('challenges', 'qualifies') AND {} = ?".format(STANDING)) + """
     SELECT record AS finding FROM contested WHERE substr(record, 1, 3) = 'fnd' UNION
     SELECT from_id FROM contested CROSS JOIN links ON to_id = record
     WHERE substr(record, 1, 3) = 'clm' AND substr(from_id, 1, 3) = 'fnd'
-      AND kind IN ('supports', 'challenges', 'qualifies')""".format(STANDING)
+      AND kind IN ('supports', 'challenges', 'qualifies')"""
 LEADS_TO_OPPOSITION = """WITH leading AS ({})
     SELECT passage_no FROM leading CROSS JOIN passages ON passage_id = finding UNION
     SELECT other.passage_no FROM leading CROSS JOIN passages AS found ON found.passage_id = finding
@@ -509,6 +511,14 @@ def strongest(opposing, touched):
         row["standing"], place.get(row["to_id"], len(place)), row["position"]))
 
 
+def claims_against(connection, row, touched):
+    """Return the claims that an opposing row counts against, among those that the matches behind it bear on."""
+    contested = {record for record, in connection.execute(
+        CONTESTED.format("VALUES (?)") + " SELECT record FROM contested", (row["to_id"],))}.intersection(touched)
+    bearing = links_at(connection, "from_id", of_type(contested, "fnd"), BEARS_ON)
+    return of_type({row["to_id"]} | contested | {link["to_id"] for link in bearing}, "clm")
+
+
 def expand_segments(connection, lead_nos, lead_spans):
     """Return sorted finding and overlapping segment passage numbers for one standing."""
     candidates = set(lead_nos)
@@ -532,12 +542,13 @@ def expand_segments(connection, lead_nos, lead_spans):
 
 
 def find_stronger(connection, best, source_id, nearby_nos, search_rest):
-    """Return opposition that another match leads to and that is stronger than the best behind the hits, or None. Try
-    the next matches first. For sparse opposition, walk once from the recorded opposing links and reuse the candidate
-    set without repeating full-text scans."""
+    """Return opposition that another match leads to and that is stronger than the best behind the hits, or None. The
+    row holds the records that the match touches. Try the next matches first. For sparse opposition, walk once from the
+    recorded opposing links and reuse the candidate set without repeating full-text scans."""
     def behind(passages):
         touched = borne_on(connection, passages)
-        return strongest(opposition_to(connection, touched, source_id), touched)
+        row = strongest(opposition_to(connection, touched, source_id), touched)
+        return row and {**row, "touched": touched}
 
     def behind_number(passage_no):
         row = connection.execute("SELECT passage_id FROM passages WHERE passage_no = ?", (passage_no,)).fetchone()
@@ -663,7 +674,7 @@ def connect_hits(connection, library, revision, hits, limit, source_id, nearby_n
     if stronger:
         best = stronger
         opposing.append(best)
-        touched.setdefault(best["to_id"])
+        touched.update(dict.fromkeys(claims_against(connection, best, best["touched"])))
     if limit > 1 and best and best["standing"] < UNLISTABLE and not any(
             row["from_id"] in shown for row in opposing if row["standing"] == best["standing"]):
         hits = hits[:limit - 1] + [search.describe_hit(connection, library, revision, best["from_id"], "linked")]

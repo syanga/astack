@@ -530,6 +530,42 @@ class LinkedSearchTests(LinkFixture):
                 self.assertNotIn(self.contrary, [hit["id"] for hit in found["hits"]])
                 self.assertEqual((found["opposition"]["challenges"], found["opposition"].get("note")), (1, None))
 
+    def test_a_buried_challenge_to_a_finding_names_only_the_questions_that_rest_on_it(self):
+        remark = "A long remark about tripods, lenses, benches, cables, lamps, and tape: the {} crew had a kit."
+        _, (low,) = self.save("remark", remark.format("first"))
+        _, (bystander,) = self.save("aside", remark.format("second"))
+        self.link(link(low, "supports", "cheap"), link(low, "qualifies", "tough"),
+                  link(bystander, "supports", "quiet"), link(self.contrary, "challenges", low),
+                  link("later", "derives", "cheap"),
+                  questions=[{"name": name, "text": name} for name in ("cost", "wear", "noise")],
+                  claims=[{**CLAIM, "name": claim, "question": question} for claim, question in (
+                      ("cheap", "cost"), ("tough", "wear"), ("quiet", "noise"), ("later", "noise"))])
+        expected = {"questions": ["cost", "wear"], "challenges": 1, "qualifies": 0}
+        scan = self.environment(PYTHONPATH=python_path_without_fts5(self.folder))
+
+        def check(case):
+            for limit, env in ((1, None), (2, None), (2, scan)):
+                with self.subTest(case, limit=limit, scan=env is scan):
+                    found = self.search("kit spanner", "--limit", limit, env=env)
+                    self.assertTrue({low, bystander}.isdisjoint(hit["id"] for hit in found["hits"]))
+                    self.assertEqual(found["opposition"], expected)
+
+        self.save("kits", *["A kit. Kit {}.".format(number) for number in range(6)])
+        self.assertEqual(self.search(low)["opposition"], {**expected, "qualifies": 1})
+        check("near the hits")
+        others = ["other-{}".format(number) for number in range(201)]
+        self.link(*(link(self.contrary, "challenges", name) for name in others),
+                  claims=[{**CLAIM, "name": name, "question": "noise"} for name in others])
+        check("near the hits, among many challenges")
+        self.save("more-kits", *["A kit. Kit {}.".format(number) for number in range(6, 90)])
+        check("far from the hits, among many challenges")
+
+    def test_a_buried_challenge_to_a_claim_does_not_name_the_other_questions_of_the_match(self):
+        low = self.bury()
+        self.link(link(low, "supports", "quiet"), questions=[{"name": "noise", "text": "Is it quiet?"}],
+                  claims=[{**CLAIM, "name": "quiet", "question": "noise"}])
+        self.assertEqual(self.search("kit spanner", "--limit", 2)["opposition"]["questions"], ["one-pass"])
+
     def test_a_buried_challenge_comes_before_a_qualification_of_a_listed_match(self):
         _, (caveat,) = self.save("caveat", "It holds only while the camera stays fixed.")
         self.bury()
