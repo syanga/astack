@@ -32,19 +32,26 @@ and thread state unchanged.
    chart shows every task at once. Add short group names from the plan's
    phases or workstreams only when the full graph is too large to follow,
    such as a plan with several dozen tasks, or when the user asks for a
-   summary. Each group then collapses into one box. Use this shape.
-   Optional fields are `group`, `owner`, `thread`, `gate`, and `note`.
-   Supply `thread` only for a verified owner. Use "Unassigned" for known
-   vacancies.
+   summary. Each group then collapses into one box. Give each task and gate a
+   `purpose`, one short sentence that says what the task builds or what the
+   gate decides, drawn from the plan's text for it. Each card shows its
+   purpose under the title. Leave `purpose` out when the plan says no more
+   than the title. Use this shape. Optional fields are `purpose`, `group`,
+   `owner`, `thread`, `gate`, and `note`. A `note` holds status detail, such
+   as a blocker or PR head, and shows when the reader opens the task. Supply
+   `thread` only for a verified owner. Use "Unassigned" for known vacancies.
 
    ```json
    {
      "title": "Project search",
      "as_of": "Dec 28, 8:24 PM PST",
      "nodes": [
-       {"id":"U1","title":"Query API","state":"done","needs":[],"owner":"Backend"},
-       {"id":"G1","title":"Result layout","state":"open","gate":true,"needs":[]},
-       {"id":"U2","title":"Results panel","state":"blocked","needs":["U1","G1"],"note":"Choose a layout."}
+       {"id":"U1","title":"Query API","state":"done","needs":[],"owner":"Backend",
+        "purpose":"Returns the top 50 matches for a query, with highlighted snippets."},
+       {"id":"G1","title":"Result layout","state":"open","gate":true,"needs":[],
+        "purpose":"Picks a grouped list by project or one ranked list."},
+       {"id":"U2","title":"Results panel","state":"blocked","needs":["U1","G1"],"note":"Choose a layout.",
+        "purpose":"Shows results under the search box as the user types."}
      ]
    }
    ```
