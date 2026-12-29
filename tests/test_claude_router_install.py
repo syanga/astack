@@ -21,36 +21,52 @@ from unittest.mock import patch
 
 from test_install import InstallerFixture
 
-FAKE_GO = r'''#!/usr/bin/env python3
-import os, sys
-args = sys.argv[1:]
-if args[0] == "env":
-    machine = {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine.lower(), os.uname().machine.lower())
-    host = (sys.platform, machine)
-    print(os.environ.get("FAKE_GOVERSION", "go1.26.8"))
-    print(os.environ.get("FAKE_GOOS", host[0]))
-    print(os.environ.get("FAKE_GOARCH", host[1]))
-    print(host[0])
-    print(host[1])
-elif args[0] == "build":
-    if os.environ.get("FAKE_BUILD_FAIL"):
-        sys.stderr.write("cmd/claude-router/main.go:1:1: injected build error\n")
-        sys.exit(1)
-    out = args[args.index("-o") + 1]
-    workspace = os.environ.get("GOWORK")
-    if workspace is None:
-        here = os.getcwd()
-        while workspace is None and here != os.path.dirname(here):
-            if os.path.exists(os.path.join(here, "go.work")):
-                workspace = os.path.join(here, "go.work")
-            here = os.path.dirname(here)
-    with open(out, "w") as stream:
-        stream.write("#!/bin/sh\n# build {}\n".format(os.environ.get("FAKE_BUILD", "1")))
-        if workspace not in (None, "", "off"):
-            stream.write("# workspace {}\n".format(workspace))
-        stream.write("printf '%s\\n' \"$*\" >> \"$FAKE_ROUTER_LOG\"\n")
-    os.chmod(out, 0o755)
-'''
+_HOST_MACHINE = os.uname().machine.lower()
+_HOST_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(_HOST_MACHINE, _HOST_MACHINE)
+FAKE_GO = r'''#!/bin/sh
+if [ "$1" = env ]; then
+    printf '%s\n' "${FAKE_GOVERSION:-go1.26.8}" "${FAKE_GOOS:-HOST_OS}" "${FAKE_GOARCH:-HOST_ARCH}" "HOST_OS" "HOST_ARCH"
+    exit 0
+fi
+if [ "$1" = build ]; then
+    if [ -n "$FAKE_BUILD_FAIL" ]; then
+        printf 'cmd/claude-router/main.go:1:1: injected build error\n' >&2
+        exit 1
+    fi
+    out=""
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = -o ]; then
+            out="$2"
+            shift 2
+        else
+            shift
+        fi
+    done
+    workspace=""
+    if [ "${GOWORK+set}" = set ]; then
+        workspace="$GOWORK"
+    else
+        here="$PWD"
+        while [ -z "$workspace" ]; do
+            if [ -e "$here/go.work" ]; then
+                workspace="$here/go.work"
+                break
+            fi
+            parent=$(dirname "$here")
+            [ "$parent" = "$here" ] && break
+            here="$parent"
+        done
+    fi
+    {
+        printf '#!/bin/sh\n# build %s\n' "${FAKE_BUILD:-1}"
+        if [ -n "$workspace" ] && [ "$workspace" != off ]; then
+            printf '# workspace %s\n' "$workspace"
+        fi
+        printf 'printf '\''%%s\\n'\'' "$*" >> "$FAKE_ROUTER_LOG"\n'
+    } > "$out"
+    chmod 0755 "$out"
+fi
+'''.replace("HOST_OS", sys.platform).replace("HOST_ARCH", _HOST_ARCH)
 
 KILLED_AT_TOKEN_RENAME = r'''
 import os, runpy, sys
@@ -65,6 +81,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 '''
 
 class ComponentFixture(InstallerFixture):
+    FIXTURE_DIRS = ("instructions", "scripts", "hooks", "settings", "components/claude-router")
+
     def setUp(self):
         super().setUp()
         bin_dir = self.root / "fake bin"
@@ -102,11 +120,16 @@ class ComponentFixture(InstallerFixture):
                 for p in self.home.rglob("*") if p.is_file() and p.name not in ("manifest.json", "activation.lock")}
 
     def module(self):
-        sys.modules.pop("claude_router", None)
-        spec = importlib.util.spec_from_file_location("astack_manager", self.repo / "scripts/manage.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+        for name in ("claude_router", "astack_reminders"):
+            sys.modules.pop(name, None)
+        previous_path = list(sys.path)
+        try:
+            spec = importlib.util.spec_from_file_location("astack_manager", self.repo / "scripts/manage.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+        finally:
+            sys.path[:] = previous_path
 
     def run_module(self, module, env, *arguments):
         with patch.object(module.Path, "home", return_value=self.home), \
@@ -114,6 +137,9 @@ class ComponentFixture(InstallerFixture):
                 patch.object(module.sys, "argv", ["manage.py", *arguments]), \
                 redirect_stdout(io.StringIO()):
             module.main()
+
+    def install_component(self, *arguments, **env):
+        self.run_module(self.module(), env, "install", "--home", str(self.home), "--component", "claude-router", *arguments)
 
     def router(self):
         spec = importlib.util.spec_from_file_location("router_helper", self.repo / "scripts/claude_router.py")

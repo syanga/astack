@@ -20,8 +20,8 @@ class CheckFixture(ActivationFixture):
         self.fake_router.account = "alumni"
         self.accept(platform="darwin/arm64")
         (self.repo / "components/claude-router/accepted.json").write_text(self.acceptance.read_text())
-        self.component()
-        self.assertEqual(self.run_activate().returncode, 0)
+        self.install_component()
+        self.assertEqual(self.run_activate(verify=()).returncode, 0)
         (self.root / "claude.log").write_text("")
 
     def check(self, *arguments, **env):
