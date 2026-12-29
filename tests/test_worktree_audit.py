@@ -423,6 +423,289 @@ class WorktreeAuditTests(unittest.TestCase):
         self.assertEqual(sizes, sorted(sizes, reverse=True))
         self.assertGreater(self.entry_for(parsed, big)['size_kib'], self.entry_for(parsed, small)['size_kib'])
 
+    def test_fetch_prs_targeted_graphql_branches_detached_commits_and_cross_repo_filter(self):
+        detached_head = 'a' * 40
+        unpushed_head = 'b' * 40
+        captured_cmds = []
+
+        def fake_run(cmd, **kwargs):
+            captured_cmds.append(cmd)
+            payload = {
+                'data': {
+                    'repository': {
+                        'nameWithOwner': 'Owner/Repo',
+                        'b0': {
+                            'pageInfo': {'hasNextPage': False},
+                            'nodes': [
+                                {
+                                    'number': 42,
+                                    'state': 'MERGED',
+                                    'headRefName': 'feat/alpha',
+                                    'headRefOid': 'c' * 40,
+                                    'baseRefName': 'main',
+                                    'url': 'https://github.com/Owner/Repo/pull/42',
+                                    'isCrossRepository': False,
+                                },
+                            ],
+                        },
+                        'c1': {
+                            'associatedPullRequests': {
+                                'pageInfo': {'hasNextPage': False},
+                                'nodes': [
+                                    {
+                                        'number': 42,
+                                        'state': 'MERGED',
+                                        'headRefName': 'feat/alpha',
+                                        'headRefOid': 'c' * 40,
+                                        'baseRefName': 'main',
+                                        'url': 'https://github.com/Owner/Repo/pull/42',
+                                        'isCrossRepository': False,
+                                        'repository': {'nameWithOwner': 'owner/repo'},
+                                    },
+                                    {
+                                        'number': 77,
+                                        'state': 'MERGED',
+                                        'headRefName': 'feat/detached',
+                                        'headRefOid': detached_head,
+                                        'baseRefName': 'main',
+                                        'url': 'https://github.com/Owner/Repo/pull/77',
+                                        'isCrossRepository': False,
+                                        'repository': {'nameWithOwner': 'owner/repo'},
+                                    },
+                                    {
+                                        'number': 99,
+                                        'state': 'MERGED',
+                                        'headRefName': 'feat/detached',
+                                        'headRefOid': detached_head,
+                                        'baseRefName': 'main',
+                                        'url': 'https://github.com/other/fork/pull/99',
+                                        'isCrossRepository': False,
+                                        'repository': {'nameWithOwner': 'other/fork'},
+                                    },
+                                ],
+                            },
+                        },
+                        'c2': None,
+                    },
+                },
+            }
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), '')
+
+        with patch.object(audit.subprocess, 'run', side_effect=fake_run):
+            status, prs, error = audit.fetch_prs(
+                self.repo,
+                500,
+                branches=['feat/alpha'],
+                commits=[detached_head, unpushed_head],
+            )
+
+        self.assertEqual(status, 'ok')
+        self.assertIsNone(error)
+        self.assertEqual(len(captured_cmds), 1)
+        cmd = captured_cmds[0]
+        self.assertEqual(cmd[:3], ['gh', 'api', 'graphql'])
+        self.assertIn('owner=:owner', cmd)
+        self.assertIn('name=:repo', cmd)
+        self.assertIn('b0=feat/alpha', cmd)
+        self.assertIn('c1=' + detached_head, cmd)
+        self.assertIn('c2=' + unpushed_head, cmd)
+        self.assertEqual(sorted(pr['number'] for pr in prs), [42, 77])
+        for pr in prs:
+            self.assertNotIn('repository', pr)
+            self.assertEqual(set(pr.keys()), set(audit.PR_FIELD_NAMES))
+
+    def test_fetch_prs_graphql_batching_and_truncation(self):
+        branches = [f'feat/b{i:02d}' for i in range(45)]
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            batch_size = sum(1 for tok in cmd if tok.startswith('b') and '=' in tok)
+            repo_obj = {'nameWithOwner': 'o/r'}
+            for idx in range(batch_size):
+                pr_num = len(calls) * 100 + idx
+                repo_obj[f'b{idx}'] = {
+                    'pageInfo': {'hasNextPage': len(calls) == 2 and idx == 0},
+                    'nodes': [{
+                        'number': pr_num,
+                        'state': 'OPEN',
+                        'headRefName': f'feat/b{idx:02d}',
+                        'headRefOid': '1' * 40,
+                        'baseRefName': 'main',
+                        'url': f'https://github.com/o/r/pull/{pr_num}',
+                        'isCrossRepository': False,
+                    }],
+                }
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {'repository': repo_obj}}), '')
+
+        with patch.object(audit.subprocess, 'run', side_effect=fake_run):
+            status, prs, error = audit.fetch_prs(self.repo, 500, branches=branches, commits=[])
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(status, 'truncated')
+        self.assertIsNone(error)
+        self.assertEqual(len(prs), 45)
+
+    def test_fetch_prs_graphql_fallback_and_unavailable_errors(self):
+        fallback_prs = [{
+            'number': 5,
+            'state': 'OPEN',
+            'headRefName': 'feat/old-ghe',
+            'headRefOid': 'd' * 40,
+            'baseRefName': 'main',
+            'url': 'https://ghe.example/o/r/pull/5',
+            'isCrossRepository': False,
+        }]
+
+        seen = []
+
+        def fail_gql_then_list(cmd, **kwargs):
+            seen.append(cmd[:3])
+            if cmd[:3] == ['gh', 'api', 'graphql']:
+                return subprocess.CompletedProcess(cmd, 1, '', 'field not found')
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(fallback_prs), '')
+
+        with patch.object(audit.subprocess, 'run', side_effect=fail_gql_then_list):
+            status, prs, error = audit.fetch_prs(self.repo, 500, branches=['feat/old-ghe'])
+        self.assertEqual(seen, [['gh', 'api', 'graphql'], ['gh', 'pr', 'list']])
+        self.assertEqual(status, 'ok')
+        self.assertEqual(prs, fallback_prs)
+        self.assertIsNone(error)
+
+        seen.clear()
+
+        def gql_errors_then_list(cmd, **kwargs):
+            seen.append(cmd[:3])
+            if cmd[:3] == ['gh', 'api', 'graphql']:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({'errors': [{'message': 'unsupported'}]}), ''
+                )
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(fallback_prs), '')
+
+        with patch.object(audit.subprocess, 'run', side_effect=gql_errors_then_list):
+            status, prs, error = audit.fetch_prs(self.repo, 500, branches=['feat/old-ghe'])
+        self.assertEqual(seen, [['gh', 'api', 'graphql'], ['gh', 'pr', 'list']])
+        self.assertEqual(status, 'ok')
+        self.assertEqual(prs, fallback_prs)
+
+        seen.clear()
+        with patch.object(audit.subprocess, 'run', side_effect=fail_gql_then_list):
+            status, prs, error = audit.fetch_prs(self.repo, 500)
+        self.assertEqual(seen, [['gh', 'pr', 'list']])
+        self.assertEqual(status, 'ok')
+
+        seen.clear()
+
+        def missing_gh(cmd, **kwargs):
+            seen.append(cmd[:3])
+            raise FileNotFoundError('gh')
+
+        with patch.object(audit.subprocess, 'run', side_effect=missing_gh):
+            status, prs, error = audit.fetch_prs(self.repo, 500, branches=['feat/x'])
+        self.assertEqual(seen, [['gh', 'api', 'graphql']])
+        self.assertEqual(status, 'unavailable')
+        self.assertEqual(prs, [])
+        self.assertEqual(error, 'gh not installed')
+
+        def both_fail(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 1, '', 'not logged in')
+
+        with patch.object(audit.subprocess, 'run', side_effect=both_fail):
+            status, prs, error = audit.fetch_prs(self.repo, 500, branches=['feat/x'])
+        self.assertEqual(status, 'unavailable')
+        self.assertEqual(prs, [])
+        self.assertEqual(error, 'not logged in')
+
+    def test_concurrent_audit_parity_detached_retained_and_unborn_worktree(self):
+        branch_wt = self.add_worktree('branch-lane', 'feat/branch-lane')
+        branch_head = self.commit_file(branch_wt, 'b.txt', 'branch work\n')
+
+        detached_retained = self.add_worktree('detached-retained', detach=True, start=branch_head)
+
+        detached_orphan = self.add_worktree('detached-orphan', detach=True)
+        orphan_head = self.commit_file(detached_orphan, 'o.txt', 'orphan work\n')
+
+        unborn_wt = self.root / 'unborn-lane'
+        self.git(self.repo, 'worktree', 'add', '--orphan', '-b', 'feat/unborn', str(unborn_wt))
+
+        captured_targets = {}
+
+        def fake_fetch_prs(repo_dir, limit, *, branches=None, commits=None):
+            captured_targets['branches'] = list(branches or [])
+            captured_targets['commits'] = list(commits or [])
+            return 'ok', [
+                {
+                    'number': 101,
+                    'state': 'MERGED',
+                    'headRefName': 'feat/branch-lane',
+                    'headRefOid': branch_head,
+                    'baseRefName': 'main',
+                    'url': 'https://github.com/o/r/pull/101',
+                    'isCrossRepository': False,
+                },
+                {
+                    'number': 102,
+                    'state': 'OPEN',
+                    'headRefName': 'feat/detached',
+                    'headRefOid': orphan_head,
+                    'baseRefName': 'main',
+                    'url': 'https://github.com/o/r/pull/102',
+                    'isCrossRepository': False,
+                },
+            ], None
+
+        fixed_now = 1_800_000_000
+        with patch.object(audit, 'fetch_prs', side_effect=fake_fetch_prs):
+            report_a = audit.audit_repository(
+                self.repo, state_dir=self.state, measure_size=True, now_ts=fixed_now
+            )
+            report_b = audit.audit_repository(
+                self.repo, state_dir=self.state, measure_size=True, now_ts=fixed_now
+            )
+
+        self.assertEqual(report_a, report_b)
+        self.assertEqual(captured_targets['branches'], ['feat/branch-lane', 'feat/unborn'])
+        self.assertEqual(sorted(captured_targets['commits']), sorted([branch_head, orphan_head]))
+
+        branch_row = self.entry_for(report_a, branch_wt)
+        self.assertTrue(branch_row['retained_by_branch'])
+        self.assertEqual(branch_row['merged'], 'pr_merged')
+        self.assertEqual(branch_row['holds'], [])
+
+        det_ret_row = self.entry_for(report_a, detached_retained)
+        self.assertTrue(det_ret_row['retained_by_branch'])
+        self.assertNotIn('detached_unretained', det_ret_row['holds'])
+        self.assertEqual(det_ret_row['pr']['number'], 101)
+
+        det_orph_row = self.entry_for(report_a, detached_orphan)
+        self.assertFalse(det_orph_row['retained_by_branch'])
+        self.assertIn('detached_unretained', det_orph_row['holds'])
+        self.assertIn('open_pr', det_orph_row['holds'])
+        self.assertEqual(det_orph_row['pr']['number'], 102)
+
+        unborn_row = self.entry_for(report_a, unborn_wt)
+        self.assertEqual(unborn_row['branch'], 'refs/heads/feat/unborn')
+        self.assertIsNone(unborn_row['head'])
+        self.assertIn('unborn_head', unborn_row['holds'])
+
+    def test_parallel_measure_size_kib_matches_single_du(self):
+        tree = self.root / 'deep-tree'
+        tree.mkdir()
+        (tree / 'top file.bin').write_bytes(b'a' * 12000)
+        os.link(tree / 'top file.bin', tree / 'hardlink.bin')
+        os.symlink(tree / 'top file.bin', tree / 'symlink.bin')
+        parent = tree / 'a' / 'b' / 'c'
+        parent.mkdir(parents=True)
+        for idx in range(72):
+            sub = parent / f'-sub {idx}'
+            sub.mkdir()
+            (sub / 'data.bin').write_bytes(b'z' * (4096 * (idx % 4 + 1)))
+
+        expected = audit._single_du_kib(tree)
+        actual = audit.measure_size_kib(tree, max_workers=4)
+        self.assertIsNotNone(expected)
+        self.assertEqual(actual, expected)
+
 
 if __name__ == '__main__':
     unittest.main()
