@@ -1,6 +1,7 @@
 """Back up, restore, and check one library. Only the text index is rebuilt, because the records can remake it."""
 
 from contextlib import closing
+import errno
 import hashlib
 import json
 import os
@@ -152,36 +153,51 @@ def copy_file(source, target):
     return digest.hexdigest()
 
 
+def refuse_populated(folder):
+    raise Refusal(5, "{} already holds files, and a backup never replaces anything. Name a new folder.".format(folder))
+
+
 def run_backup(arguments):
     library, folder = root.find(arguments.library), arguments.folder.resolve()
     if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
-        raise Refusal(5, "{} already holds files, and a backup never replaces anything. Name a new folder.".format(
-            folder))
+        refuse_populated(folder)
+    staged = None
     try:
-        store.private_folder(folder)
-        store.private_folder(folder / "sources")
         with store.reading(library) as (connection, revision):
             refuse_damage(connection, library.path, USE_A_BACKUP)
             kept = kept_files(connection)
-            with closing(sqlite3.connect(folder / "library.sqlite")) as copy:
+            folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            staged = Path(tempfile.mkdtemp(prefix=".partial-backup-", dir=folder.parent))
+            store.private_folder(staged / "sources")
+            with closing(sqlite3.connect(staged / "library.sqlite")) as copy:
                 connection.backup(copy)
+        with open(staged / "library.sqlite", "r+b") as database:
+            os.fsync(database.fileno())
         found = {}
         for name in kept:
             try:
-                found[name] = copy_file(library.sources / name, folder / "sources" / name)
+                found[name] = copy_file(library.sources / name, staged / "sources" / name)
             except FileNotFoundError:
                 continue
         manifest = {"format": FORMAT, **library.describe(revision), "created_at": store.now(),
-                    "content_sha256": content_digest(folder / "library.sqlite"), "sources": found}
-        sync_folder(folder / "sources")
-        with open(folder / ("partial-" + MANIFEST), "x", encoding="utf-8") as file:
+                    "content_sha256": content_digest(staged / "library.sqlite"), "sources": found}
+        sync_folder(staged / "sources")
+        with open(staged / MANIFEST, "x", encoding="utf-8") as file:
             json.dump(manifest, file, ensure_ascii=False, indent=1, sort_keys=True)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(folder / ("partial-" + MANIFEST), folder / MANIFEST)
-        sync_folder(folder)
+        sync_folder(staged)
+        try:
+            os.rename(staged, folder)
+        except OSError as error:
+            if error.errno in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOTDIR):
+                refuse_populated(folder)
+            raise
+        staged = None
+        sync_folder(folder.parent)
     except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)
+        if staged is not None:
+            shutil.rmtree(staged, ignore_errors=True)
         raise
     return {**library.describe(revision), "backup": str(folder), "content_sha256": manifest["content_sha256"],
             "sources": compare_sources(library.sources, kept, found)}

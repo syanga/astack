@@ -111,9 +111,9 @@ class UpkeepFixture(IntakeFixture):
 
     def patched(self, patch, *arguments, env=None):
         driver = "import builtins, os, runpy, signal, sqlite3, sys\n" \
+                 "sys.argv = sys.argv[1:]\nsys.path[0] = os.path.dirname(sys.argv[0])\n" \
                  "def die(*_, **__): os.kill(os.getpid(), signal.SIGKILL)\n" + patch + \
-                 "\nsys.argv = sys.argv[1:]\nsys.path[0] = os.path.dirname(sys.argv[0])\n" \
-                 "runpy.run_path(sys.argv[0], run_name='__main__')"
+                 "\nrunpy.run_path(sys.argv[0], run_name='__main__')"
         return subprocess.run([sys.executable, "-B", "-c", driver, str(SYNTH), *map(str, arguments)], cwd=self.work,
                               env=env or self.environment(), capture_output=True, text=True)
 
@@ -180,14 +180,260 @@ class BackupTests(UpkeepFixture):
         self.assertEqual(self.restore()["revision"], revision)
         self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
 
-    def test_a_backup_killed_before_its_digest_list_is_not_complete_and_is_refused(self):
+    def test_a_backup_killed_before_publication_leaves_the_destination_clean_and_can_be_retried(self):
         self.fill()
-        self.killed("os.replace = die", "backup", self.backup, "--library", "Studio")
-        self.assertTrue((self.backup / "library.sqlite").is_file())
-        self.assertEqual(len(list((self.backup / "sources").iterdir())), 3)
-        self.assertIn("manifest.json", self.restore(code=6)["error"])
+        parent = self.folder / "interrupted"
+        parent.mkdir()
+        target = parent / "backup"
+        self.killed("os.rename = die", "backup", target, "--library", "Studio")
+        self.assertFalse(target.exists())
+        self.restore(target, code=2)
         self.assertFalse(self.new_root.exists())
-        self.save_backup(code=5)
+        self.assertEqual(self.save_backup(target)["revision"], self.revision())
+        self.assertEqual(self.restore(target)["revision"], self.revision())
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+
+        shutil.rmtree(self.new_root)
+        empty = parent / "empty"
+        empty.mkdir()
+        self.killed("os.rename = die", "backup", empty, "--library", "Studio")
+        self.assertTrue(empty.is_dir())
+        self.assertEqual(list(empty.iterdir()), [])
+        self.assertIn("manifest.json", self.restore(empty, code=6)["error"])
+        self.assertFalse(self.new_root.exists())
+        self.assertEqual(self.save_backup(empty)["revision"], self.revision())
+        self.assertEqual(self.restore(empty)["revision"], self.revision())
+
+        shutil.rmtree(self.new_root)
+        midcopy = parent / "midcopy"
+        midcopy.mkdir()
+        late = midcopy / "backup"
+        self.killed("os.fsync = die", "backup", late, "--library", "Studio")
+        self.assertFalse(late.exists())
+        abandoned = [entry for entry in midcopy.iterdir() if entry.is_dir()]
+        self.assertEqual(len(abandoned), 1)
+        self.assertIn("manifest.json", self.restore(abandoned[0], code=6)["error"])
+        self.assertFalse(self.new_root.exists())
+        self.save_backup(abandoned[0], code=5)
+        self.assertEqual(self.save_backup(late)["revision"], self.revision())
+        self.assertEqual(self.restore(late)["revision"], self.revision())
+
+    def test_a_partial_backup_without_a_digest_list_is_refused(self):
+        self.fill()
+        self.save_backup()
+        partial = self.copy_of_backup()
+        (partial / "manifest.json").unlink()
+        self.assertTrue((partial / "library.sqlite").is_file())
+        self.assertEqual(len(list((partial / "sources").iterdir())), 3)
+        self.assertIn("manifest.json", self.restore(partial, code=6)["error"])
+        self.assertFalse(self.new_root.exists())
+        self.save_backup(partial, code=5)
+
+    def test_a_backup_publishes_into_an_existing_empty_folder(self):
+        self.fill()
+        parent = self.folder / "empty-dest"
+        parent.mkdir()
+        dest = parent / "backup"
+        dest.mkdir(mode=0o755)
+        dest.chmod(0o755)
+        saved = self.save_backup(dest)
+        self.assertEqual([entry.name for entry in parent.iterdir()], ["backup"])
+        for entry in [dest, *dest.rglob("*")]:
+            self.assertEqual(stat.S_IMODE(entry.stat().st_mode), 0o700 if entry.is_dir() else 0o600, entry)
+        self.assertEqual(self.restore(dest)["revision"], saved["revision"])
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+
+    def test_two_backups_to_the_same_destination_keep_the_winner_intact(self):
+        self.fill()
+        with self.subTest("existing empty folder claimed during startup"):
+            parent = self.folder / "race-empty"
+            parent.mkdir()
+            dest = parent / "target"
+            dest.mkdir()
+            patch = (
+                "from pathlib import Path\n"
+                "import subprocess\n"
+                "dest = Path({!r})\n"
+                "original = Path.iterdir\n"
+                "def listing(self):\n"
+                "    yield from original(self)\n"
+                "    if self == dest:\n"
+                "        Path.iterdir = original\n"
+                "        done = subprocess.run([sys.executable, '-B', *sys.argv], check=True, capture_output=True)\n"
+                "        (dest.parent / 'won').write_bytes(done.stdout)\n"
+                "Path.iterdir = listing\n"
+            ).format(str(dest.resolve()))
+            late = self.patched(patch, "backup", dest, "--library", "Studio")
+            self.assertEqual(late.returncode, 5, late.stdout + late.stderr)
+            self.assertTrue((parent / "won").is_file())
+            self.assertEqual(sorted(entry.name for entry in parent.iterdir()), ["target", "won"])
+            self.assertEqual(self.restore(dest)["revision"], self.revision())
+            self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+
+        with self.subTest("new folder claimed before publication"):
+            shutil.rmtree(self.new_root, ignore_errors=True)
+            parent = self.folder / "race-new"
+            parent.mkdir()
+            dest = parent / "target"
+            patch = (
+                "from pathlib import Path\n"
+                "import subprocess\n"
+                "dest = Path({!r})\n"
+                "real_rename = os.rename\n"
+                "def raced(source, target):\n"
+                "    if Path(target) == dest:\n"
+                "        os.rename = real_rename\n"
+                "        done = subprocess.run([sys.executable, '-B', *sys.argv], check=True, capture_output=True)\n"
+                "        (dest.parent / 'won').write_bytes(done.stdout)\n"
+                "    return real_rename(source, target)\n"
+                "os.rename = raced\n"
+            ).format(str(dest.resolve()))
+            late = self.patched(patch, "backup", dest, "--library", "Studio")
+            self.assertEqual(late.returncode, 5, late.stdout + late.stderr)
+            self.assertTrue((parent / "won").is_file())
+            self.assertEqual(sorted(entry.name for entry in parent.iterdir()), ["target", "won"])
+            self.assertEqual(self.restore(dest)["revision"], self.revision())
+            self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+
+        with self.subTest("natural concurrent race for a new folder"):
+            parent = self.folder / "race-natural"
+            parent.mkdir()
+            for trial in range(5):
+                shutil.rmtree(self.new_root, ignore_errors=True)
+                dest = parent / "trial-{}".format(trial)
+                runs = [subprocess.Popen([sys.executable, "-B", str(SYNTH), "backup", str(dest), "--library", "Studio"],
+                                         cwd=self.work, env=self.environment(), stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True) for _ in range(2)]
+                outputs = [run.communicate() for run in runs]
+                self.assertEqual(sorted(run.returncode for run in runs), [0, 5], outputs)
+                self.assertEqual(self.restore(dest)["revision"], self.revision())
+                self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+            self.assertEqual(sorted(entry.name for entry in parent.iterdir()),
+                             ["trial-{}".format(trial) for trial in range(5)])
+
+    def test_a_concurrent_user_file_is_never_deleted_or_mixed_into_a_backup(self):
+        self.fill()
+        with self.subTest("note added to empty destination during startup"):
+            parent = self.folder / "note-startup"
+            parent.mkdir()
+            dest = parent / "target"
+            dest.mkdir()
+            patch = (
+                "from pathlib import Path\n"
+                "dest = Path({!r})\n"
+                "original = Path.iterdir\n"
+                "def listing(self):\n"
+                "    yield from original(self)\n"
+                "    if self == dest:\n"
+                "        Path.iterdir = original\n"
+                "        (dest / 'notes.txt').write_text('mine')\n"
+                "Path.iterdir = listing\n"
+            ).format(str(dest.resolve()))
+            result = self.patched(patch, "backup", dest, "--library", "Studio")
+            self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
+            self.assertEqual((dest / "notes.txt").read_text(), "mine")
+            self.assertEqual([entry.name for entry in dest.iterdir()], ["notes.txt"])
+            self.assertEqual([entry.name for entry in parent.iterdir()], ["target"])
+
+        with self.subTest("note added to empty destination while backup fails"):
+            parent = self.folder / "note-failure"
+            parent.mkdir()
+            dest = parent / "target"
+            dest.mkdir()
+            patch = (
+                "from pathlib import Path\n"
+                "from synthlib import upkeep\n"
+                "dest = Path({!r})\n"
+                "def failing(source, target):\n"
+                "    (dest / 'notes.txt').write_text('mine')\n"
+                "    raise PermissionError(13, 'Permission denied', str(source))\n"
+                "upkeep.copy_file = failing\n"
+            ).format(str(dest.resolve()))
+            result = self.patched(patch, "backup", dest, "--library", "Studio")
+            self.assertEqual(result.returncode, 6, result.stdout + result.stderr)
+            self.assertEqual((dest / "notes.txt").read_text(), "mine")
+            self.assertEqual([entry.name for entry in dest.iterdir()], ["notes.txt"])
+            self.assertEqual([entry.name for entry in parent.iterdir()], ["target"])
+
+        with self.subTest("file created at a new destination before publication"):
+            parent = self.folder / "file-before-publish"
+            parent.mkdir()
+            dest = parent / "target"
+            patch = (
+                "from pathlib import Path\n"
+                "dest = Path({!r})\n"
+                "real_rename = os.rename\n"
+                "def raced(source, target):\n"
+                "    if Path(target) == dest:\n"
+                "        os.rename = real_rename\n"
+                "        dest.write_text('mine')\n"
+                "    return real_rename(source, target)\n"
+                "os.rename = raced\n"
+            ).format(str(dest.resolve()))
+            result = self.patched(patch, "backup", dest, "--library", "Studio")
+            self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
+            self.assertTrue(dest.is_file())
+            self.assertEqual(dest.read_text(), "mine")
+            self.assertEqual([entry.name for entry in parent.iterdir()], ["target"])
+
+    def test_a_cancelled_or_failed_backup_cleans_only_its_own_staging_folder(self):
+        self.fill()
+        with self.subTest("cancelled backup leaves new destination absent and cleans staging"):
+            parent = self.folder / "cancel-new"
+            parent.mkdir()
+            dest = parent / "target"
+            patch = (
+                "from synthlib import upkeep\n"
+                "def cancel(source, target):\n"
+                "    raise KeyboardInterrupt()\n"
+                "upkeep.copy_file = cancel\n"
+            )
+            result = self.patched(patch, "backup", dest, "--library", "Studio")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(parent.iterdir()), [])
+            self.assertEqual(self.save_backup(dest)["revision"], self.revision())
+
+        with self.subTest("cancelled backup preserves existing empty destination and cleans staging"):
+            parent = self.folder / "cancel-empty"
+            parent.mkdir()
+            dest = parent / "target"
+            dest.mkdir()
+            patch = (
+                "from synthlib import upkeep\n"
+                "def cancel(source, target):\n"
+                "    raise KeyboardInterrupt()\n"
+                "upkeep.copy_file = cancel\n"
+            )
+            result = self.patched(patch, "backup", dest, "--library", "Studio")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual([entry.name for entry in parent.iterdir()], ["target"])
+            self.assertEqual(list(dest.iterdir()), [])
+            self.assertEqual(self.save_backup(dest)["revision"], self.revision())
+
+        with self.subTest("read-only parent and unreadable source fail cleanly"):
+            ro = self.folder / "ro-parent"
+            ro.mkdir()
+            ro.chmod(0o500)
+            self.addCleanup(ro.chmod, 0o700)
+            denied = self.save_backup(ro / "bk", code=6)
+            self.assertIn(str(ro), denied["error"])
+            self.assertEqual(list(ro.iterdir()), [])
+
+            parent = self.folder / "unreadable-source"
+            parent.mkdir()
+            empty = parent / "empty"
+            empty.mkdir()
+            source = next((self.library_file().parent / "sources").iterdir())
+            source.chmod(0)
+            self.addCleanup(source.chmod, 0o600)
+            failed = self.save_backup(parent / "new-bk", code=6)
+            self.assertIn(str(source), failed["error"])
+            self.assertEqual([entry.name for entry in parent.iterdir()], ["empty"])
+            failed_empty = self.save_backup(empty, code=6)
+            self.assertIn(str(source), failed_empty["error"])
+            self.assertEqual([entry.name for entry in parent.iterdir()], ["empty"])
+            self.assertEqual(list(empty.iterdir()), [])
+            source.chmod(0o600)
 
     def test_a_backup_names_the_originals_that_the_library_had_already_lost(self):
         first, corrected = self.fill()
