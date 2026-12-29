@@ -1,0 +1,630 @@
+"""Back up, restore, audit, and reindex a library the way an agent does. Each library is in a temporary directory."""
+
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import signal
+import sqlite3
+import stat
+import subprocess
+import sys
+
+from synthesize_scale import python_path_without_fts5
+from test_synthesize_library import ARTICLE, SYNTH, IntakeFixture, finding, packet
+
+WRITER = """import sqlite3, sys
+connection = sqlite3.connect(sys.argv[1], isolation_level=None)
+connection.execute("BEGIN IMMEDIATE")
+connection.execute("INSERT INTO revisions VALUES (99, 'half done', 'now')")
+print("writing", flush=True)
+sys.stdin.readline()
+connection.execute("COMMIT")
+"""
+
+
+def tree(folder):
+    """Every entry under a folder with its bytes and the time of its last write."""
+    return {str(path.relative_to(folder)): (path.stat().st_mtime_ns,
+                                            hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+            for path in sorted(folder.rglob("*"))}
+
+
+def records(path):
+    """Every row of every table, apart from the text index and its counter."""
+    with closing(sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)) as connection:
+        tables = [name for name, in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'text_index' "
+            "AND name NOT LIKE 'passage_index%' ORDER BY name")]
+        return {table: connection.execute("SELECT rowid, * FROM {} ORDER BY rowid".format(table)).fetchall()
+                for table in tables}
+
+
+def edit(path, *statements):
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        for statement in statements:
+            connection.execute(statement)
+
+
+class UpkeepFixture(IntakeFixture):
+    def setUp(self):
+        super().setUp()
+        self.backup = self.folder / "backup"
+        self.new_root = self.folder / "new home/astack/synthesize"
+        self.new_home = self.environment(XDG_DATA_HOME=str(self.folder / "new home"))
+
+    def without_fts5(self, **extra):
+        return self.environment(PYTHONPATH=python_path_without_fts5(self.folder), **extra)
+
+    def library_file(self, env=None):
+        return Path(self.synth("library", "show", "Studio", env=env)["path"])
+
+    def fill(self):
+        """Save one of each thing a person or a reader writes: a source and its corrected revision, findings with
+        conditions and limits, a gap, a source that is not kept, an answer, and an alias."""
+        first = self.add_article()
+        self.accept(packet(first, 1, 7, [finding("The whole kit cost $630.", 7, conditions="Prices from March.",
+                                                 limits="Without the tripod.")],
+                           gaps=[{"channel": "text", "first": 9, "last": 11, "reason": "Not read yet.",
+                                  "affects": "Whether one clap is enough."}]))
+        corrected = self.add(self.write("article.md", ARTICLE.replace("$630", "$680")),
+                             "--locator", "https://example.com/bench", "--source-revision", "corrected")
+        self.accept(packet(corrected, 1, 11, [
+            finding("The whole kit cost $680.", 7, limits="Corrects the first report."),
+            finding("One clap failed in the damp hall.", 11, kind="reported result")]))
+        self.add("--locator", "https://example.com/clip", "--extent", "picture:second:0-", "--access", "Sign-in.")
+        self.add(self.write("answer.md", "Buy the $680 kit.\n"), "--role", "synthesis")
+        self.synth("library", "alias", "Studio", "Film Room")
+        self.article = first["source_id"]
+        return first, corrected
+
+    def save_backup(self, folder=None, **options):
+        return self.synth("backup", folder or self.backup, "--library", "Studio", **options)
+
+    def restore(self, folder=None, *flags, env=None, **options):
+        return self.synth("restore", folder or self.backup, *flags, env=env or self.new_home, **options)
+
+    def copy_of_backup(self, *statements):
+        """A second folder to damage, so that the first backup stays as it was written."""
+        copy = self.folder / "copy of backup {}".format(len(list(self.folder.glob("copy of backup *"))))
+        shutil.copytree(self.backup, copy)
+        edit(copy / "library.sqlite", *statements)
+        return copy
+
+    def search(self, query, env=None, **options):
+        return self.synth("search", "--library", "Studio", query, env=env, **options)
+
+    def views(self, env=None):
+        """What a reader gets back: the coverage, both revisions of the article, the hits for words that only a
+        condition, a limit, or a correction holds, and every record those name. Paths are written from the data root."""
+        seen = {"coverage": self.synth("coverage", "--library", "Studio", env=env),
+                "article": self.synth("coverage", "--library", "Studio", "--source", self.article, env=env)}
+        for query in ("kit", "tripod", "March", "damp", '"$680"'):
+            seen[query] = self.search(query, env=env)
+        ids = {hit["id"] for query in ("kit", "tripod", "damp") for hit in seen[query]["hits"]}
+        ids |= {source["source_revision_id"] for name in ("coverage", "article") for source in seen[name]["sources"]}
+        for record in sorted(ids):
+            seen[record] = self.synth("open", "--library", "Studio", record, env=env)
+        roots = (self.root, self.new_root)
+        return json.loads(json.dumps(seen).replace(json.dumps(str(roots[env is not None]))[1:-1], "ROOT"))
+
+    def patched(self, patch, *arguments, env=None):
+        driver = "import builtins, os, runpy, signal, sqlite3, sys\n" \
+                 "def die(*_, **__): os.kill(os.getpid(), signal.SIGKILL)\n" + patch + \
+                 "\nsys.argv = sys.argv[1:]\nsys.path[0] = os.path.dirname(sys.argv[0])\n" \
+                 "runpy.run_path(sys.argv[0], run_name='__main__')"
+        return subprocess.run([sys.executable, "-B", "-c", driver, str(SYNTH), *map(str, arguments)], cwd=self.work,
+                              env=env or self.environment(), capture_output=True, text=True)
+
+    def killed(self, patch, *arguments, env=None):
+        result = self.patched(patch, *arguments, env=env)
+        self.assertEqual(result.returncode, -signal.SIGKILL, result.stdout + result.stderr)
+
+    def assert_nothing_was_restored(self):
+        self.assertEqual(self.synth("library", "list", env=self.new_home, code=3)["libraries"], [])
+        self.assertEqual(list((self.new_root / "libraries").glob("*")), [])
+
+    def newer_skill(self):
+        scripts = self.folder / "newer/scripts"
+        shutil.copytree(SYNTH.parent, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        (scripts / "synthlib/migrations/0099_later.sql").write_text("CREATE TABLE later_feature (note TEXT);")
+        return scripts / "synth.py"
+
+
+class BackupTests(UpkeepFixture):
+    def test_a_backup_holds_the_library_every_kept_file_and_their_digests(self):
+        self.fill()
+        saved = self.save_backup()
+        shown = self.synth("library", "show", "Studio")
+        self.assertEqual((saved["library_id"], saved["revision"]), (shown["library_id"], shown["revision"]))
+        manifest = json.loads((self.backup / "manifest.json").read_text())
+        kept = sorted(path.name for path in (Path(shown["path"]).parent / "sources").iterdir())
+        self.assertEqual(len(kept), 3)
+        self.assertEqual(sorted(manifest["sources"]), kept)
+        for name, digest in manifest["sources"].items():
+            self.assertEqual(hashlib.sha256((self.backup / "sources" / name).read_bytes()).hexdigest(), digest)
+        self.assertEqual((manifest["library_id"], manifest["revision"]), (shown["library_id"], shown["revision"]))
+        self.assertEqual(sorted(path.name for path in self.backup.iterdir()),
+                         ["library.sqlite", "manifest.json", "sources"])
+        self.assertEqual(records(self.backup / "library.sqlite"), records(shown["path"]))
+        for entry in [self.backup, *self.backup.rglob("*")]:
+            self.assertEqual(stat.S_IMODE(entry.stat().st_mode), 0o700 if entry.is_dir() else 0o600, entry)
+
+    def test_a_backup_never_writes_into_a_folder_that_holds_files(self):
+        self.add_article()
+        self.save_backup()
+        before = tree(self.backup)
+        self.add(self.write("later.md", "A later note.\n"))
+        self.assertIn(str(self.backup), self.save_backup(code=5)["error"])
+        self.save_backup(self.write("a file", "text"), code=5)
+        self.assertEqual(tree(self.backup), before)
+        self.assertEqual(self.save_backup("second")["backup"], str(self.work / "second"))
+        self.assertEqual(self.synth("restore", "second", env=self.new_home)["revision"], 2)
+
+    def test_a_backup_during_a_write_holds_the_last_revision_that_was_saved(self):
+        self.fill()
+        path = self.library_file()
+        revision = self.revision()
+        (path.parent / "sources/not-named-yet.md").write_text("A writer put this here before its record.")
+        writer = subprocess.Popen([sys.executable, "-c", WRITER, str(path)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(writer.kill)
+        self.assertEqual(writer.stdout and writer.stdout.readline(), "writing\n")
+        self.assertTrue(path.with_name("library.sqlite-journal").exists())
+        saved = self.save_backup()
+        writer.communicate("\n")
+        self.assertEqual(self.revision(), 99)
+        self.assertEqual(saved["revision"], revision)
+        self.assertEqual(len(list((self.backup / "sources").iterdir())), 3)
+        self.assertEqual(self.restore()["revision"], revision)
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+
+    def test_a_backup_killed_before_its_digest_list_is_not_complete_and_is_refused(self):
+        self.fill()
+        self.killed("os.replace = die", "backup", self.backup, "--library", "Studio")
+        self.assertTrue((self.backup / "library.sqlite").is_file())
+        self.assertEqual(len(list((self.backup / "sources").iterdir())), 3)
+        self.assertIn("manifest.json", self.restore(code=6)["error"])
+        self.assertFalse(self.new_root.exists())
+        self.save_backup(code=5)
+
+    def test_a_backup_names_the_originals_that_the_library_had_already_lost(self):
+        first, corrected = self.fill()
+        files = {key: Path(self.open(source["source_revision_id"])["source"]["original"]["path"])
+                 for key, source in (("first", first), ("corrected", corrected))}
+        files["first"].write_text("Tampered")
+        files["corrected"].unlink()
+        sources = self.save_backup()["sources"]
+        self.assertEqual(sources["kept"], 1)
+        self.assertEqual([entry["file"] for entry in sources["changed"]], [str(files["first"])])
+        self.assertEqual(sources["missing"],
+                         [{"file": str(files["corrected"]), "source_revisions": [corrected["source_revision_id"]]}])
+        restored = self.restore()["sources"]
+        self.assertEqual([Path(entry["file"]).name for entry in restored["changed"] + restored["missing"]],
+                         [files["first"].name, files["corrected"].name])
+        audit = self.synth("audit", "--library", "Studio", env=self.new_home, code=6)
+        self.assertEqual(audit["sources"], restored)
+
+
+class RestoreTests(UpkeepFixture):
+    def test_a_restore_into_an_empty_root_brings_back_the_same_library(self):
+        self.fill()
+        shown, seen = self.synth("library", "show", "Studio"), self.views()
+        self.save_backup()
+        before = tree(self.backup)
+        restored = self.restore()
+        self.assertEqual({name: restored[name] for name in ("library", "library_id", "revision")},
+                         {name: shown[name] for name in ("library", "library_id", "revision")})
+        self.assertEqual(restored["text_index"], "current")
+        self.assertEqual(restored["path"], str(self.new_root / "libraries" / shown["library_id"] / "library.sqlite"))
+        self.assertEqual(records(restored["path"]), records(shown["path"]))
+        self.assertEqual(self.views(env=self.new_home), seen)
+        self.assertEqual(self.search("kit", env=self.new_home)["method"], "fts5")
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["sources"]["kept"], 3)
+        self.assertEqual(tree(self.backup), before)
+        for entry in [self.new_root, *self.new_root.rglob("*")]:
+            self.assertEqual(stat.S_IMODE(entry.stat().st_mode), 0o700 if entry.is_dir() else 0o600, entry)
+
+    def test_a_restore_never_replaces_a_library_or_takes_a_name_in_use(self):
+        self.add_article()
+        self.save_backup()
+        before = tree(self.root)
+        for flags in ((), ("--name", "Another name")):
+            refused = self.restore(None, *flags, env=self.environment(), code=5)
+            self.assertIn("never replaces", refused["error"])
+        self.assertEqual(tree(self.root), before)
+
+        other = self.synth("library", "create", "STUDIO", env=self.new_home)
+        self.synth("library", "alias", "Studio", "Bench", env=self.new_home)
+        before = tree(self.new_root)
+        for flags in ((), ("--name", "bench")):
+            self.assertEqual(self.restore(None, *flags, code=5)["library_id"], other["library_id"])
+        self.restore(None, "--name", "lib-0123456789ab", code=2)
+        self.assertEqual(tree(self.new_root), before)
+        self.assertEqual(self.restore(None, "--name", "Studio from the old laptop")["revision"], 1)
+        listed = self.synth("library", "list", env=self.new_home)["libraries"]
+        self.assertEqual([entry["library"] for entry in listed], ["STUDIO", "Studio from the old laptop"])
+
+    def test_a_backup_that_does_not_match_its_digest_list_is_refused_and_nothing_is_listed(self):
+        self.fill()
+        self.save_backup()
+        source = sorted(path.name for path in (self.backup / "sources").iterdir())[0]
+        manifest = json.loads((self.backup / "manifest.json").read_text())
+
+        def flip_one_byte(copy):
+            content = bytearray((copy / "sources" / source).read_bytes())
+            content[5] ^= 1
+            (copy / "sources" / source).write_bytes(content)
+
+        def rewrite_manifest(**fields):
+            return lambda copy: (copy / "manifest.json").write_text(json.dumps({**manifest, **fields}))
+
+        def blank_a_page_that_holds_no_record(copy):
+            with closing(sqlite3.connect(copy / "library.sqlite")) as connection:
+                size, = connection.execute("PRAGMA page_size").fetchone()
+                page, = connection.execute(
+                    "SELECT rootpage FROM sqlite_master WHERE name = 'locators_by_key'").fetchone()
+            content = (copy / "library.sqlite").read_bytes()
+            (copy / "library.sqlite").write_bytes(content[:(page - 1) * size] + bytes(size) + content[page * size:])
+
+        def name_a_file_outside(copy):
+            (copy / "outside.md").write_text("Not a source.")
+            rewrite_manifest(sources={**manifest["sources"], "../outside.md": hashlib.sha256(
+                b"Not a source.").hexdigest()})(copy)
+
+        damages = {
+            "one byte of a source file changed": flip_one_byte,
+            "a source file is gone": lambda copy: (copy / "sources" / source).unlink(),
+            "a finding was reworded": lambda copy: edit(
+                copy / "library.sqlite", "UPDATE passages SET text = replace(text, '$680', '$68')"),
+            "a gap was removed": lambda copy: edit(
+                copy / "library.sqlite", "DELETE FROM coverage WHERE gap_reason IS NOT NULL"),
+            "a table was added": lambda copy: edit(copy / "library.sqlite", "CREATE TABLE extra (note TEXT)"),
+            "a page of the library file is blank": blank_a_page_that_holds_no_record,
+            "the library file is cut short": lambda copy: (copy / "library.sqlite").write_bytes(
+                (copy / "library.sqlite").read_bytes()[:10000]),
+            "the library file is not a database": lambda copy: (copy / "library.sqlite").write_bytes(b"junk" * 5000),
+            "the library file is gone": lambda copy: (copy / "library.sqlite").unlink(),
+            "the digest list is cut short": lambda copy: (copy / "manifest.json").write_text('{"format": 1, "sour'),
+            "the digest list names another revision": rewrite_manifest(revision=manifest["revision"] - 1),
+            "the digest list names a file outside the sources folder": name_a_file_outside,
+            "the digest list is from a later format": rewrite_manifest(format=2),
+        }
+        for name, damage in damages.items():
+            with self.subTest(name):
+                copy = self.copy_of_backup()
+                damage(copy)
+                before = tree(copy)
+                refused = self.restore(copy, code=6)
+                self.assertIn(str(copy), refused["error"])
+                self.assert_nothing_was_restored()
+                self.assertEqual(tree(copy), before)
+        self.assertEqual(self.restore()["revision"], manifest["revision"])
+
+    def test_a_copy_that_lost_its_text_index_is_restored_with_every_passage_searchable(self):
+        self.fill()
+        found, rows = self.search("kit"), records(self.library_file())
+        self.save_backup()
+        copy = self.copy_of_backup("DROP TABLE passage_index")
+        with closing(sqlite3.connect(copy / "library.sqlite")) as connection:
+            self.assertGreater(connection.execute("SELECT indexed_through FROM text_index").fetchone()[0], 0)
+        for path, mode in [(file, 0o400) for file in copy.rglob("*") if file.is_file()] + \
+                          [(copy / "sources", 0o500), (copy, 0o500)]:
+            path.chmod(mode)
+            self.addCleanup(path.chmod, 0o700)
+        before = tree(copy)
+        restored = self.restore(copy)
+        self.assertEqual(restored["text_index"], "current")
+        self.assertEqual(tree(copy), before)
+        self.assertEqual(records(restored["path"]), rows)
+        again = self.search("kit", env=self.new_home)
+        self.assertEqual((again["method"], again["counts"], [hit["id"] for hit in again["hits"]]),
+                         ("fts5", found["counts"], [hit["id"] for hit in found["hits"]]))
+        self.add(self.write("new.md", "The newquarry kit arrived.\n"), env=self.new_home)
+        self.assertEqual(self.search("newquarry", env=self.new_home)["counts"]["exact"], 1)
+        later = self.search("kit", env=self.new_home)
+        self.assertEqual((later["method"], later["counts"]["exact"]), ("fts5", found["counts"]["exact"] + 1))
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["text_index"], "current")
+
+    def test_a_restore_builds_its_own_index_and_does_not_trust_the_one_in_the_backup(self):
+        self.fill()
+        found = self.search("kit")
+        self.save_backup()
+        row = "(SELECT {} FROM searchable WHERE passage_no = 1)"
+        copy = self.copy_of_backup(
+            "INSERT INTO passage_index (rowid, heading, body) VALUES (900, 'ghost', 'ghost words')",
+            "INSERT INTO passage_index (passage_index, rowid, heading, body) VALUES ('delete', 1, {}, {})".format(
+                row.format("heading"), row.format("body")))
+        self.assertEqual(self.restore(copy)["text_index"], "current")
+        self.assertEqual(self.search("ghost", env=self.new_home)["counts"], {"exact": 0, "ranked": 0})
+        again = self.search("kit", env=self.new_home)
+        self.assertEqual((again["method"], again["counts"]), ("fts5", found["counts"]))
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+
+    def test_a_python_without_fts5_restores_a_copy_without_an_index_and_a_later_one_indexes_all_of_it(self):
+        self.fill()
+        found = self.search("kit")
+        self.save_backup()
+        copy = self.copy_of_backup("DROP TABLE passage_index")
+        old = self.without_fts5(XDG_DATA_HOME=self.new_home["XDG_DATA_HOME"])
+        self.assertEqual(self.restore(env=old, code=0)["text_index"], "not checkable")
+        shutil.rmtree(self.new_root)
+        self.assertEqual(self.restore(copy, env=old)["text_index"], "behind")
+        scanned = self.search("kit", env=old)
+        self.assertEqual((scanned["method"], scanned["counts"]), ("scan", found["counts"]))
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["text_index"], "behind")
+        self.add(self.write("new.md", "The newquarry kit arrived.\n"), env=self.new_home)
+        later = self.search("kit", env=self.new_home)
+        self.assertEqual((later["method"], later["counts"]["exact"]), ("fts5", found["counts"]["exact"] + 1))
+
+    def test_a_restore_killed_at_any_point_can_be_retried(self):
+        self.fill()
+        seen = self.views()
+        self.save_backup()
+        for name, patch in (
+                ("while the files are copied", "os.fsync = die"),
+                ("after the folder has its name and before the library is listed",
+                 "rename = os.rename\nos.rename = lambda *a: (rename(*a), die())")):
+            with self.subTest(name):
+                self.killed(patch, "restore", self.backup, env=self.new_home)
+                self.assertEqual(self.synth("library", "list", env=self.new_home, code=3)["libraries"], [])
+                self.synth("search", "--library", "Studio", "kit", env=self.new_home, code=3)
+        restored = self.restore()
+        self.assertEqual(restored["revision"], self.revision())
+        self.assertEqual(len(self.synth("library", "list", env=self.new_home)["libraries"]), 1)
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+        self.new_root = Path(restored["path"]).parent
+        seen = json.loads(json.dumps(seen).replace("ROOT/libraries/" + restored["library_id"], "ROOT"))
+        self.assertEqual(self.views(env=self.new_home), seen)
+
+    def test_a_restore_killed_before_any_of_its_commits_lists_nothing_and_can_be_retried(self):
+        self.fill()
+        self.save_backup()
+        for commit in range(1, 20):
+            shutil.rmtree(self.new_root, ignore_errors=True)
+            result = self.patched(
+                "connect, commits = sqlite3.connect, []\n"
+                "class Connection(sqlite3.Connection):\n"
+                "    def execute(self, sql, *values):\n"
+                "        commits.extend(['COMMIT'] * (sql == 'COMMIT'))\n"
+                "        return die() if len(commits) == {} else super().execute(sql, *values)\n"
+                "sqlite3.connect = lambda *a, **k: connect(*a, **{{'factory': Connection, **k}})".format(commit),
+                "restore", self.backup, env=self.new_home)
+            if result.returncode == 0:
+                break
+            with self.subTest(commit=commit):
+                self.assertEqual(result.returncode, -signal.SIGKILL, result.stdout + result.stderr)
+                self.assertEqual(self.synth("library", "list", env=self.new_home, code=3)["libraries"], [])
+                self.assertEqual(self.restore()["revision"], self.revision())
+                self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+        self.assertEqual(result.returncode, 0)
+        self.assertGreater(commit, 4)
+
+    def test_two_restores_at_once_list_the_library_once(self):
+        self.fill()
+        self.save_backup()
+        runs = [subprocess.Popen([sys.executable, "-B", str(SYNTH), "restore", str(self.backup)], env=self.new_home,
+                                 stdout=subprocess.PIPE, text=True) for _ in range(2)]
+        outputs = [json.loads(run.communicate()[0]) for run in runs]
+        self.assertEqual(sorted(run.returncode for run in runs), [0, 5])
+        self.assertEqual(len(self.synth("library", "list", env=self.new_home)["libraries"]), 1)
+        self.assertEqual(len(list((self.new_root / "libraries").iterdir())), 1)
+        self.assertEqual([output["revision"] for output in outputs if "error" not in output], [self.revision()])
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+
+    def test_an_older_backup_is_upgraded_and_one_from_a_newer_skill_is_refused(self):
+        self.fill()
+        newer = self.newer_skill()
+        self.save_backup()
+        restored = self.restore(script=newer)
+        self.assertEqual(restored["revision"], self.revision())
+        self.assertEqual(len(list((Path(restored["path"]).parent / "copies").glob("*.sqlite"))), 1)
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home, script=newer)["problems"], [])
+
+        later = self.folder / "later backup"
+        self.synth("backup", later, "--library", "Studio", script=newer)
+        shutil.rmtree(self.new_root)
+        refused = self.restore(later, code=6)
+        self.assertEqual(refused["unknown_migrations"], ["0099_later.sql"])
+        self.assert_nothing_was_restored()
+
+
+class AuditTests(UpkeepFixture):
+    def audit(self, code=0, **options):
+        return self.synth("audit", "--library", "Studio", code=code, **options)
+
+    def test_a_sound_library_passes_and_the_audit_changes_nothing(self):
+        self.fill()
+        before = tree(self.root)
+        report = self.audit()
+        self.assertEqual({name: report[name] for name in ("database", "references", "text_index", "problems")},
+                         {"database": "ok", "references": [], "text_index": "current", "problems": []})
+        self.assertEqual(report["sources"], {"kept": 3, "missing": [], "changed": []})
+        self.assertEqual(report["revision"], self.revision())
+        folder = self.library_file().parent
+        for path, mode in ((folder / "library.sqlite", 0o400), (folder, 0o500), (self.root, 0o500)):
+            restored = stat.S_IMODE(path.stat().st_mode)
+            path.chmod(mode)
+            self.addCleanup(path.chmod, restored)
+        self.assertEqual(self.audit()["problems"], [])
+        self.assertEqual(tree(self.root), before)
+        self.synth("audit", "--library", "Studoi", code=3)
+
+    def test_one_changed_byte_in_a_source_file_is_named(self):
+        first, _ = self.fill()
+        original = Path(self.open(first["source_revision_id"])["source"]["original"]["path"])
+        content = bytearray(original.read_bytes())
+        content[-2] ^= 1
+        original.write_bytes(content)
+        before = tree(self.root)
+        report = self.audit(code=6)
+        self.assertIn(str(original), report["error"])
+        self.assertEqual(report["sources"]["changed"],
+                         [{"file": str(original), "source_revisions": [first["source_revision_id"]]}])
+        self.assertEqual((report["sources"]["kept"], report["database"], report["text_index"]), (2, "ok", "current"))
+        self.assertEqual(tree(self.root), before)
+        original.unlink()
+        report = self.audit(code=6)
+        self.assertEqual([entry["file"] for entry in report["sources"]["missing"]], [str(original)])
+        self.assertEqual(len(report["problems"]), 1)
+
+    def test_an_audit_by_a_newer_skill_does_not_upgrade_the_library(self):
+        self.fill()
+        newer = self.newer_skill()
+        before = tree(self.root)
+        self.assertEqual(self.audit(script=newer)["problems"], [])
+        self.assertEqual(tree(self.root), before)
+        self.search("kit", script=newer)
+        self.assertNotEqual(tree(self.root), before)
+        self.assertEqual(self.audit(script=newer)["problems"], [])
+
+    def test_a_stale_index_is_told_apart_from_a_damaged_library_and_reindex_repairs_it(self):
+        self.fill()
+        path = self.library_file()
+        found, rows, revision = self.search("kit"), records(path), self.revision()
+        row = "SELECT {} FROM searchable WHERE passage_no = 1"
+        for name, statements in {
+                "the index is gone and its counter is kept": ["DROP TABLE passage_index"],
+                "the index lacks a passage": [
+                    "INSERT INTO passage_index (passage_index, rowid, heading, body) VALUES ('delete', 1, ({}), ({}))"
+                    .format(row.format("heading"), row.format("body"))],
+                "the index holds words that no passage has": [
+                    "INSERT INTO passage_index (rowid, heading, body) VALUES (900, 'ghost', 'ghost words')"],
+                "the pages of the index were emptied": ["DELETE FROM passage_index_data WHERE id > 10"],
+                "the counter runs ahead of the passages": ["UPDATE text_index SET indexed_through = 900"]}.items():
+            with self.subTest(name):
+                edit(path, *statements)
+                before = tree(self.root)
+                report = self.audit(code=6)
+                self.assertEqual((report["database"], report["text_index"]), ("ok", "stale"))
+                self.assertIn("reindex", report["error"])
+                self.assertEqual(tree(self.root), before)
+                rebuilt = self.synth("reindex", "--library", "Studio")
+                self.assertEqual((rebuilt["text_index"], rebuilt["revision"]), ("current", revision))
+                self.assertEqual(self.audit()["problems"], [])
+                again = self.search("kit")
+                self.assertEqual((again["method"], again["counts"], [hit["id"] for hit in again["hits"]]),
+                                 ("fts5", found["counts"], [hit["id"] for hit in found["hits"]]))
+                self.assertEqual(records(path), rows)
+
+    def test_a_library_written_without_fts5_is_behind_and_that_is_not_a_problem(self):
+        self.add(self.write("first.md", "A first note about the kit.\n"), env=self.without_fts5())
+        for env in (None, self.without_fts5()):
+            self.assertEqual((self.audit(env=env)["text_index"], self.search("kit", env=env)["method"]),
+                             ("behind", "scan"))
+        self.add_article()
+        self.assertEqual((self.audit()["text_index"], self.search("kit")["method"]), ("current", "fts5"))
+        self.add(self.write("later.md", "A later note about the kit.\n"), env=self.without_fts5())
+        self.assertEqual((self.audit()["text_index"], self.search("kit")["method"]), ("behind", "scan"))
+        self.assertEqual(self.audit(env=self.without_fts5())["text_index"], "not checkable")
+        self.assertEqual(self.search("kit", env=self.without_fts5())["counts"], self.search("kit")["counts"])
+
+    def test_a_record_that_points_at_a_missing_record_is_named(self):
+        self.fill()
+        edit(self.library_file(), "DELETE FROM packets WHERE rowid = 1")
+        report = self.audit(code=6)
+        self.assertEqual({(entry["table"], entry["refers_to"]) for entry in report["references"]},
+                         {("findings", "packets"), ("coverage", "packets")})
+        self.assertEqual((report["database"], report["text_index"]), ("ok", "current"))
+
+    def test_a_damaged_library_file_is_named_as_damaged_and_is_not_reindexed_or_backed_up(self):
+        for number in range(20):
+            self.add(self.write("{}.md".format(number), "The camera held in session {}.\n\n".format(number) * 60))
+        self.synth("library", "create", "Studio B")
+        path = self.library_file()
+        good = path.read_bytes()
+        other = Path(self.synth("library", "show", "Studio B")["path"]).read_bytes()
+        middle = len(good) // 2
+        with closing(sqlite3.connect(path)) as connection:
+            size, = connection.execute("PRAGMA page_size").fetchone()
+            page, = connection.execute("SELECT rootpage FROM sqlite_master WHERE name = 'locators_by_key'").fetchone()
+        for name, (content, database) in {
+                "some pages are overwritten": (good[:middle] + b"\xa5" * 8192 + good[middle + 8192:], "damaged"),
+                "a page that no audit query reads is blank": (
+                    good[:(page - 1) * size] + bytes(size) + good[page * size:], "damaged"),
+                "the file is cut short": (good[:middle], "damaged"),
+                "the file is not a database": (b"junk" * 5000, "damaged"),
+                "the file is another library": (other, None)}.items():
+            with self.subTest(name):
+                path.write_bytes(content)
+                before = tree(self.root)
+                report = self.audit(code=6)
+                self.assertIn(str(path), report["error"])
+                self.assertEqual(report.get("database"), database)
+                self.assertNotIn("text_index", report)
+                self.assertNotIn("reindex", report["error"])
+                self.synth("reindex", "--library", "Studio", code=6)
+                self.assertIn(str(path), self.save_backup(code=6)["error"])
+                self.assertFalse(self.backup.exists())
+                self.assertEqual(tree(self.root), before)
+        path.write_bytes(good)
+        self.assertEqual(self.audit()["problems"], [])
+
+
+class ReindexTests(UpkeepFixture):
+    def test_an_add_after_a_reindex_keeps_the_earlier_passages_in_the_index(self):
+        self.add(self.write("prior.md", "priorquarry\n"))
+        path = self.library_file()
+        edit(path, "DROP TABLE passage_index")
+        with closing(sqlite3.connect(path)) as connection:
+            self.assertEqual(connection.execute("SELECT indexed_through FROM text_index").fetchone(), (1,))
+        self.assertEqual(self.search("priorquarry")["method"], "scan")
+        self.assertEqual(self.synth("reindex", "--library", "Studio"), {
+            "library": "Studio", "library_id": self.synth("library", "show", "Studio")["library_id"], "revision": 1,
+            "text_index": "current", "passages": 1})
+        self.add(self.write("new.md", "newquarry\n"))
+        for word in ("newquarry", "priorquarry"):
+            found = self.search(word)
+            self.assertEqual((found["method"], found["counts"]["exact"]), ("fts5", 1), word)
+
+    def test_a_reindex_writes_the_index_and_nothing_else(self):
+        self.fill()
+        path = self.library_file()
+        rows, seen = records(path), self.views()
+        sources = tree(path.parent / "sources")
+        for _ in range(2):
+            self.assertEqual(self.synth("reindex", "--library", "Studio")["passages"], 3 + 3 + 3 + 1)
+        self.assertEqual((records(path), self.views(), tree(path.parent / "sources")), (rows, seen, sources))
+        self.assertEqual(sorted(entry.name for entry in path.parent.iterdir()), ["library.sqlite", "sources"])
+
+    def test_a_python_without_fts5_resets_a_lost_index_and_refuses_to_replace_one_it_cannot_read(self):
+        self.add(self.write("prior.md", "priorquarry\n"))
+        path = self.library_file()
+        before = path.read_bytes()
+        self.assertIn("FTS5", self.synth("reindex", "--library", "Studio", env=self.without_fts5(), code=6)["error"])
+        self.assertEqual(path.read_bytes(), before)
+        edit(path, "DROP TABLE passage_index")
+        audit = ("audit", "--library", "Studio")
+        self.assertEqual(self.synth(*audit, env=self.without_fts5(), code=6)["text_index"], "stale")
+        self.assertEqual(self.synth("reindex", "--library", "Studio", env=self.without_fts5())["text_index"], "behind")
+        self.assertEqual(self.synth(*audit, env=self.without_fts5())["text_index"], "behind")
+        self.add(self.write("new.md", "newquarry\n"))
+        for word in ("newquarry", "priorquarry"):
+            found = self.search(word)
+            self.assertEqual((found["method"], found["counts"]["exact"]), ("fts5", 1), word)
+
+
+class PreservationTests(UpkeepFixture):
+    def test_what_people_and_readers_wrote_survives_a_lost_index_a_rebuild_and_a_restore(self):
+        first, corrected = self.fill()
+        path = self.library_file()
+        rows, seen = records(path), self.views()
+        old, = [hit for hit in seen["kit"]["hits"] if hit.get("limits") == "Without the tripod."]
+        self.assertEqual((old["later_revision"], old["conditions"]),
+                         (corrected["source_revision_id"], "Prices from March."))
+        self.assertEqual([hit["limits"] for hit in seen["tripod"]["hits"]], ["Without the tripod."])
+        self.assertEqual([hit["text"] for hit in seen["damp"]["hits"]], ["One clap failed in the damp hall."])
+        self.assertEqual([gap["affects"] for source in seen["article"]["sources"] for gap in source["gaps"]],
+                         ["Whether one clap is enough."])
+        self.assertEqual(seen[first["source_revision_id"]]["source"]["later_revision"],
+                         corrected["source_revision_id"])
+
+        edit(path, "DROP TABLE passage_index")
+        self.synth("reindex", "--library", "Studio")
+        self.assertEqual((records(path), self.views()), (rows, seen))
+
+        self.save_backup()
+        restored = self.restore(self.copy_of_backup("DROP TABLE passage_index"))
+        self.assertEqual(records(restored["path"]), rows)
+        self.assertEqual(self.views(env=self.new_home), seen)
