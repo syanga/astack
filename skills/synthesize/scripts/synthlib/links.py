@@ -223,24 +223,30 @@ def join_overlapping(behind, passages):
     return list(groups.values())
 
 
-def group_by_study(connection, behind):
-    """Group the findings of a `studies_of` map. Let those that go back to the fewest original studies claim those
-    studies first, so that a review of several trials does not merge them. Overlapping findings that tie are one group,
-    so their order does not matter."""
+def basis_of(connection, behind):
+    """Map each passage of a `studies_of` map to its own dependence and its number of original studies. The other
+    passages do not change them. The dependence is known when at least one original study is."""
     named = set().union(*behind.values())
     unknown = {row["study_id"] for row in select(
         connection, "SELECT study_id FROM studies WHERE unknown_dependence IS NOT NULL AND study_id IN ({})", named)}
     copies = {row["from_id"] for row in links_at(connection, "from_id", named, ("derives",))}
     roots = named - copies - set(replacements(connection, named))
-    originals = roots - unknown
+    return {passage: ("known" if studies & roots - unknown else "unknown", len(studies & roots))
+            for passage, studies in behind.items()}
 
-    def breadth(passage):
-        return not behind[passage] & originals, len(behind[passage] & roots)
+
+def group_by_study(behind, basis):
+    """Group the findings of a `studies_of` map. Let those that go back to the fewest original studies claim those
+    studies first, so that a review of several trials does not merge them. Overlapping findings that tie are one group,
+    so their order does not matter."""
+    def rank(passage):
+        dependence, breadth = basis[passage]
+        return DEPENDENCE.index(dependence), breadth
 
     groups, owner, pooled = [], {}, {}
-    for (unproven, _), tied in groupby(sorted(behind, key=breadth), breadth):
+    for (place, _), tied in groupby(sorted(behind, key=rank), rank):
         for group in join_overlapping(behind, [found for found in tied if owner.keys().isdisjoint(behind[found])]):
-            group.dependence = "unknown" if unproven else "known"
+            group.dependence = DEPENDENCE[place]
             owner.update(dict.fromkeys(group.studies, group))
             groups.append(group)
     for passage in behind.keys() - {member for group in groups for member in group.members}:
@@ -351,8 +357,8 @@ def weigh(connection, library, revision, claim, limit):
 
     def gather(rows):
         origins = list(dict.fromkeys(row["from_id"] for row in rows))
-        groups = group_by_study(connection, studies_of(
-            connection, [origin for origin in origins if origin.startswith("fnd")]))
+        behind = studies_of(connection, [origin for origin in origins if origin.startswith("fnd")])
+        groups = group_by_study(behind, basis_of(connection, behind))
         groups.sort(key=lambda group: DEPENDENCE.index(group.dependence))
         return groups, [origin for origin in origins if origin.startswith("clm")]
 
@@ -678,15 +684,16 @@ def connect_hits(connection, library, revision, hits, limit, source_id, nearby_n
 
     evidence = [hit["id"] for hit in hits if hit["role"] != "synthesis"]
     behind = studies_of(connection, evidence)
+    basis = basis_of(connection, behind)
     named = describe_studies(connection, set().union(*behind.values()))
 
     def name_of(ids):
         return ", ".join(study["study"] for study in named if study["study_id"] in ids) or None
 
-    studies, own = [], {}
-    for group in group_by_study(connection, behind):
+    own = {hit: {"study": name_of(behind[hit]), "dependence": basis[hit][0]} for hit in evidence}
+    studies = []
+    for group in group_by_study(behind, basis):
         name = name_of(group.studies)
-        own.update({hit: {"study": name_of(behind[hit]), "dependence": group.dependence} for hit in group.members})
         if name:
             studies.append({"study": name, "dependence": group.dependence, "hits": group.members})
     without = [hit for hit in evidence if own[hit]["study"] is None]

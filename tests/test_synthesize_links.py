@@ -649,6 +649,33 @@ class LinkedSearchTests(LinkFixture):
         self.assertEqual((group["study"], group["dependence"], set(group["hits"])),
                          ("forty, hallam", "known", set(by_id)))
 
+    def test_a_hit_keeps_its_own_study_and_dependence_whatever_else_matches(self):
+        saved = {name: self.save(name, line) for name, line in (
+            ("trial", "The Oslo kit held."), ("talk", "The Bergen kit held."), ("review", "The kit held at both sites."))}
+        self.link(*(link(saved[name][0], "reports", study) for name, study in (
+            ("trial", "forty"), ("talk", "that-team"), ("review", "forty"), ("review", "that-team"))), studies=[
+                {"name": "that-team", "text": "A team.", "unknown_dependence": "It may be the forty sessions."}])
+        sources = {source: name for name, (source, _) in saved.items()}
+        own = {"trial": ("forty", "known"), "talk": ("that-team", "unknown"), "review": ("forty, that-team", "known")}
+        both = "forty, that-team"
+        for query, groups in {
+            "Oslo": [("forty", "known", {"trial"})],
+            "Bergen": [("that-team", "unknown", {"talk"})],
+            "sites": [(both, "known", {"review"})],
+            "Oslo sites": [(both, "known", {"trial", "review"})],
+            "Bergen sites": [(both, "known", {"talk", "review"})],
+            "kit": [("forty", "known", {"trial"}), ("that-team", "unknown", {"talk"}), (both, "pooled", {"review"})],
+        }.items():
+            with self.subTest(query):
+                found = self.search(query)
+                names = {hit["id"]: sources[hit["source_id"]] for hit in found["hits"]}
+                self.assertCountEqual(
+                    [(names[hit["id"]], hit["type"], hit["study"], hit["dependence"]) for hit in found["hits"]],
+                    [(name, kind, *own[name]) for _, _, members in groups for name in members
+                     for kind in ("segment", "finding")])
+                self.assertCountEqual([(group["study"], group["dependence"], {names[hit] for hit in group["hits"]})
+                                       for group in found["studies"]], groups)
+
     def test_an_earlier_answer_is_not_evidence_from_any_study(self):
         self.add(self.write("answer.md", "The locked pass is our answer."), "--role", "synthesis")
         hit = next(hit for hit in self.search("answer")["hits"] if hit["role"] == "synthesis")
