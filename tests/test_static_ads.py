@@ -729,6 +729,8 @@ class RenderTests(unittest.TestCase):
     def test_sigterm_stops_running_chrome_process_groups_and_leaves_no_failed_page_pngs(self):
         self.write_page("Alpha", SAFE)
         self.write_page("Beta", SAFE)
+        for placement in ["Feed", "Story"]:
+            (self.run_folder / "Beta {}.png".format(placement)).write_bytes(png_image(1440, 1800))
         pids_file = self.run_folder / "pids.txt"
         beta_file = self.run_folder / "beta.txt"
         self.chrome.write_text(

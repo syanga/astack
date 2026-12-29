@@ -30,6 +30,12 @@ os.umask(UMASK)
 ACTIVE_LOCK = threading.Lock()
 ACTIVE_PIDS = set()
 STOPPING = threading.Event()
+
+
+class InterruptedRender(RuntimeError):
+    pass
+
+
 CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 MAC_CHROMES = (Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
                Path("/Applications/Chromium.app/Contents/MacOS/Chromium"))
@@ -113,7 +119,7 @@ def find_chrome(path):
 
 def chrome(binary, scratch, width, height, *arguments, network=False):
     if STOPPING.is_set():
-        raise RuntimeError("interrupted")
+        raise InterruptedRender("interrupted")
     with tempfile.TemporaryDirectory(prefix="chrome-", dir=scratch, ignore_cleanup_errors=True) as isolated:
         run_dir = Path(isolated)
         command = [binary, "--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
@@ -131,7 +137,7 @@ def chrome(binary, scratch, width, height, *arguments, network=False):
             if STOPPING.is_set():
                 kill_process_group(process.pid)
                 process.communicate()
-                raise RuntimeError("interrupted")
+                raise InterruptedRender("interrupted")
             ACTIVE_PIDS.add(process.pid)
         try:
             stdout, stderr = process.communicate(timeout=TIMEOUT_SECONDS)
@@ -145,6 +151,8 @@ def chrome(binary, scratch, width, height, *arguments, network=False):
             with ACTIVE_LOCK:
                 ACTIVE_PIDS.discard(process.pid)
         if process.returncode != 0:
+            if STOPPING.is_set() and process.returncode == -signal.SIGKILL:
+                raise InterruptedRender("interrupted")
             lines = stderr.strip().splitlines() or [""]
             raise RuntimeError("Chrome exited {}: {}".format(process.returncode, lines[-1]))
         return stdout
@@ -268,6 +276,24 @@ def publish_file(source, target):
         source.unlink(missing_ok=True)
 
 
+def page_failure(capture_results, checked, dom_error):
+    for placement, _, _ in PLACEMENTS:
+        _, capture_error = capture_results[placement]
+        if capture_error is not None:
+            return placement, capture_error
+        if dom_error is not None:
+            return placement, dom_error
+        placement_data = checked.get(placement) if isinstance(checked, dict) else None
+        if not isinstance(placement_data, dict) or "error" in placement_data:
+            message = (placement_data["error"]
+                       if isinstance(placement_data, dict) and "error" in placement_data
+                       else "the page did not finish loading")
+            return placement, RuntimeError(message)
+        if "text" not in placement_data or "broken" not in placement_data:
+            return placement, RuntimeError("the page did not finish loading")
+    return None
+
+
 def render_pages(pages, folder, binary, scratch):
     entries = []
     for page in pages:
@@ -285,8 +311,9 @@ def render_pages(pages, folder, binary, scratch):
     staging_dir.mkdir(parents=True, exist_ok=True)
     pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
     results = []
+    submitted = []
+    handled = set()
     try:
-        submitted = []
         for index, entry in enumerate(entries):
             if entry[0] != "render":
                 submitted.append(entry)
@@ -306,50 +333,42 @@ def render_pages(pages, folder, binary, scratch):
             if item[0] == "long_name":
                 name = item[1]
                 print("{}: FAILED (the name is {} characters, over {})".format(name, len(name), MAX_NAME))
+                handled.add(id(item))
                 results.append(False)
                 continue
             if item[0] == "resolve_error":
                 _, name, error = item
                 print("{} {}: FAILED ({})".format(name, PLACEMENTS[0][0], error))
                 cleanup_page(folder, name)
+                handled.add(id(item))
                 results.append(False)
                 continue
             _, name, staged, captures, dom_future = item
             capture_results = {placement: future_result(fut) for placement, fut in captures.items()}
             checked, dom_error = future_result(dom_future)
-            failed = None
-            for placement, _, _ in PLACEMENTS:
-                _, capture_error = capture_results[placement]
-                if capture_error is not None:
-                    failed = (placement, capture_error)
-                    break
-                if dom_error is not None:
-                    failed = (placement, dom_error)
-                    break
-                placement_data = checked.get(placement) if isinstance(checked, dict) else None
-                if not isinstance(placement_data, dict) or "error" in placement_data:
-                    message = (placement_data["error"]
-                               if isinstance(placement_data, dict) and "error" in placement_data
-                               else "the page did not finish loading")
-                    failed = (placement, RuntimeError(message))
-                    break
-                if "text" not in placement_data or "broken" not in placement_data:
-                    failed = (placement, RuntimeError("the page did not finish loading"))
-                    break
+            failed = page_failure(capture_results, checked, dom_error)
             if failed is not None:
                 placement, error = failed
                 print("{} {}: FAILED ({})".format(name, placement, error))
                 cleanup_page(folder, name)
+                handled.add(id(item))
                 results.append(False)
                 continue
+            failed_placement = PLACEMENTS[0][0]
             try:
                 for placement, _, _ in PLACEMENTS:
+                    failed_placement = placement
                     publish_file(staged[placement], folder / "{} {}.png".format(name, placement))
             except OSError as error:
-                print("{} {}: FAILED ({})".format(name, PLACEMENTS[0][0], error))
+                print("{} {}: FAILED ({})".format(name, failed_placement, error))
                 cleanup_page(folder, name)
+                handled.add(id(item))
                 results.append(False)
                 continue
+            except BaseException:
+                cleanup_page(folder, name)
+                raise
+            handled.add(id(item))
             sizes, found = [], []
             for placement, width, height in PLACEMENTS:
                 placement_data = checked[placement]
@@ -365,6 +384,22 @@ def render_pages(pages, folder, binary, scratch):
     except BaseException:
         stop_active_processes()
         pool.shutdown(wait=True, cancel_futures=True)
+        for item in submitted:
+            if id(item) in handled or item[0] != "render":
+                continue
+            _, name, _, captures, dom_future = item
+            all_futures = [*captures.values(), dom_future]
+            if not all(fut.done() and not fut.cancelled() for fut in all_futures):
+                continue
+            capture_results = {placement: future_result(fut) for placement, fut in captures.items()}
+            checked, dom_error = future_result(dom_future)
+            errors = [err for _, err in capture_results.values() if err is not None]
+            if dom_error is not None:
+                errors.append(dom_error)
+            if any(isinstance(err, InterruptedRender) for err in errors):
+                continue
+            if page_failure(capture_results, checked, dom_error) is not None:
+                cleanup_page(folder, name)
         raise
     else:
         pool.shutdown(wait=True)
