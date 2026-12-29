@@ -294,6 +294,30 @@ class DossierTests(LinkFixture):
         self.assertEqual(claim["independent_studies"], 13)
         self.assertEqual(self.evidence(claim["challenges"]), [contrary])
 
+    def test_every_opposing_finding_of_one_study_is_listed_when_support_is_cut(self):
+        retold, more = self.save("retold", *["Session {} held.".format(number) for number in range(6)])
+        lines = ["Case {} lost the part.".format(number) for number in range(14)]
+        source = self.add(self.write("hallam.md", "\n".join(lines) + "\n"), "--locator", "hallam.md")
+        cases = self.accept(packet(source, 1, 14, [
+            finding(line, number, kind="reported result", conditions="view {}".format(number))
+            for number, line in enumerate(lines, 1)]))["receipts"][0]["findings"]
+        kinds = {"challenges": cases[:7], "qualifies": cases[7:]}
+        self.link(link(retold, "reports", "forty"), link(source["source_id"], "reports", "hallam"),
+                  *(link(found, "supports", "one-pass-is-enough") for found in more),
+                  *(link(found, kind, "one-pass-is-enough", "Reason {}.".format(cases.index(found) + 1))
+                    for kind, members in kinds.items() for found in members))
+        claim = self.dossier("one-pass", "--limit", 1)["claims"][0]
+        support, = claim["supports"]
+        self.assertEqual((self.evidence([support]), support["evidence_not_listed"]), ([self.held, *more[:4]], 2))
+        for kind, members in kinds.items():
+            with self.subTest(kind):
+                group, = claim[kind]
+                self.assertEqual(
+                    [(item["id"], item["conditions"], item["links"][0]["reason"]) for item in group["evidence"]],
+                    [(found, "view {}".format(cases.index(found) + 1), "Reason {}.".format(cases.index(found) + 1))
+                     for found in members])
+                self.assertEqual(group["evidence_not_listed"], 0)
+
     def test_a_challenge_to_a_premise_or_to_the_evidence_reaches_the_conclusion(self):
         for target in ("premise", self.held):
             with self.subTest(target):

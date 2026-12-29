@@ -353,7 +353,7 @@ def weigh(connection, library, revision, claim, limit):
         groups.sort(key=lambda group: DEPENDENCE.index(group.dependence))
         return groups, [origin for origin in origins if origin.startswith("clm")]
 
-    def show(rows, groups, arguments):
+    def show(rows, groups, arguments, most=None):
         reasons = {}
         for row in rows:
             against = {} if row["kind"] == "supports" else {"against": row["to_id"]}
@@ -363,7 +363,7 @@ def weigh(connection, library, revision, claim, limit):
                  for group in groups] + [([], "argument", [argument]) for argument in arguments]
         return [{"studies": studies, "dependence": dependence, "evidence": [
             {**describe(connection, library, revision, member), "links": reasons[member]}
-            for member in members[:EVIDENCE_LIMIT]], "evidence_not_listed": max(0, len(members) - EVIDENCE_LIMIT)}
+            for member in members[:most]], "evidence_not_listed": len(members) - len(members[:most])}
             for studies, dependence, members in shown]
 
     groups, arguments = gather(supports)
@@ -373,7 +373,7 @@ def weigh(connection, library, revision, claim, limit):
             "superseded_by": later.get(claim["claim_id"], []),
             "independent_studies": sum(group.dependence == "known" for group in counted),
             "unknown_dependence": sum(group.dependence == "unknown" for group in counted),
-            "supports": show(supports, groups[:limit], arguments[:max(0, limit - len(groups))]),
+            "supports": show(supports, groups[:limit], arguments[:max(0, limit - len(groups))], EVIDENCE_LIMIT),
             "supports_not_listed": max(0, len(groups) + len(arguments) - limit),
             **{kind: show(rows, *gather(rows)) for kind in OPPOSES
                for rows in [[row for row in opposing if row["kind"] == kind]]},
