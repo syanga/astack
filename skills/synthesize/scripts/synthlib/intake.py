@@ -453,6 +453,13 @@ def run_accept(arguments):
             packets = [(held["file_name"], json.loads(held["packet"]))]
         receipts = [save_alone(change, name, packet, review, alone) for name, packet in packets]
         search.index_new_passages(change.connection)
+    stale = next((entry for entry in receipts if entry["status"] == "stale"), None)
+    if stale:
+        raise Refusal(5, "since assignment {0!r} was held, {1}. No packet is settled. The assignment is now at "
+                         "version {2}. Read its held packets again, then retry with --assignment-version {2}.".format(
+                             stale["assignment"], "; ".join(stale["changed"]), stale["assignment_version"]),
+                      **library.describe(change.revision), assignment=stale["assignment"],
+                      assignment_version=stale["assignment_version"], changed=stale["changed"])
     output = {**library.describe(change.revision), **settled, "receipts": receipts}
     counts = {status: sum(entry["status"] == status for entry in receipts)
               for status in ("refused", "held", "dismissed")}
@@ -507,9 +514,13 @@ def save_packet(change, name, packet, review=None):
     if owner:
         check_scope(owner, packet, name)
     checks = [check_quote(connection, source, item, name) for item in packet["findings"]]
-    conflicts = [] if known else assign.conflicts(connection, assignment, owner)
+    found = assign.conflicts(connection, assignment, owner)
+    conflicts = [] if known else found
     if conflicts and not review:
         return assign.hold(change, name, packet, digest, conflicts)
+    news = review and assign.unseen(connection, assignment, found)
+    if news:
+        return assign.review_again(change, assignment, news)
 
     change.begin("settle" if review else "accept")
     packet_id = known["packet_id"] if known else store.new_id("pkt")

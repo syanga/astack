@@ -14,6 +14,11 @@ SIZES, OTHER_SIZE = {"line": 400, "page": 10, "second": 600}, 100
 PLAIN = ("reader", 1, "1")
 ASSIGNMENT_ID = re.compile(r"asg-[0-9a-f]{12}")
 LISTED = ("held", "assigned", "failed", "accepted")
+OPEN = ("assigned", "failed", "held")
+RECEIPT = """coalesce(
+    (SELECT packet_id FROM assignment_steps AS chosen WHERE chosen.assignment = {0} AND chosen.packet_id IS NOT NULL
+     ORDER BY chosen.version DESC LIMIT 1),
+    (SELECT packet_id FROM packets WHERE packets.assignment = {0} ORDER BY packets.rowid DESC LIMIT 1))"""
 CURRENT = """SELECT assignments.*, step.version, step.state, step.attempt, step.due, extents.unit,
     source_revisions.source_id,
     (SELECT source_revision_id FROM source_revisions AS later WHERE later.source_id = source_revisions.source_id
@@ -25,8 +30,7 @@ CURRENT = """SELECT assignments.*, step.version, step.state, step.attempt, step.
      AND assignments.first <= coalesce(other.last, assignments.first)
      ORDER BY other.revision DESC LIMIT 1) AS later_recipe,
     (SELECT count(*) FROM open_holds WHERE open_holds.assignment = assignment_id) AS held,
-    (SELECT packet_id FROM packets WHERE packets.assignment = assignment_id
-     ORDER BY packets.rowid DESC LIMIT 1) AS receipt_id,
+    """ + RECEIPT.format("assignment_id") + """ AS receipt_id,
     (SELECT reason FROM assignment_steps AS failure WHERE failure.assignment = assignment_id
      AND failure.action = 'fail' ORDER BY failure.version DESC LIMIT 1) AS failure
   FROM assignments JOIN assignment_states AS step ON step.assignment = assignment_id
@@ -104,9 +108,9 @@ def accepted(change, row, packet_id):
 
 
 def standing(connection, assignment):
-    row = connection.execute("SELECT packet_id FROM packets WHERE assignment = ? ORDER BY rowid DESC LIMIT 1",
-                             (assignment,)).fetchone()
-    return row and row["packet_id"]
+    """Return the receipt that an assignment stands on: the packet that its newest accept or review chose. A
+    reader's own label has no accept step, so its one packet stands until a review chooses another."""
+    return connection.execute("SELECT " + RECEIPT.format("?"), (assignment, assignment)).fetchone()[0]
 
 
 def conflicts(connection, assignment, row):
@@ -144,16 +148,56 @@ def held_receipt(connection, digest):
            ORDER BY version LIMIT 1""", (row["assignment"], held["version"])).fetchone()
     entry = {"status": "accepted" if saved else "dismissed" if settled else "held", "held_id": row["held_id"],
              "assignment": row["assignment"], "assignment_version": version_of(connection, row["assignment"]),
-             "why": held["reason"],
+             "why": why(told(connection, row["assignment"], held["version"])),
              "receipt_id": saved["packet_id"] if saved else standing(connection, row["assignment"])}
     if settled:
         entry["reason"] = settled["reason"]
     return entry
 
 
+def told(connection, assignment, version):
+    """Return the reason of each hold step of an assignment from one step on, until a review settled them. A hold
+    step without a packet is a review that met a conflict which no held packet named."""
+    reasons = []
+    for step in connection.execute(
+            "SELECT action, reason FROM assignment_steps WHERE assignment = ? AND version >= ? ORDER BY version",
+            (assignment, version)):
+        if step["action"] == "settle":
+            break
+        if step["action"] == "hold":
+            reasons.append(step["reason"])
+    return reasons
+
+
+def why(reasons):
+    """Name each conflict once."""
+    parts = []
+    for reason in reasons:
+        parts += [part for part in reason.split("; ") if part not in parts]
+    return "; ".join(parts)
+
+
 def open_holds(connection, assignment):
-    return connection.execute("SELECT * FROM open_holds WHERE assignment = ? ORDER BY held_at_version",
+    """Return the held packets that no review settled. Each says why it is held now, which includes the conflicts
+    that later steps name, so a reviewer who reads one held packet sees them all."""
+    rows = connection.execute("SELECT * FROM open_holds WHERE assignment = ? ORDER BY held_at_version",
                               (assignment,)).fetchall()
+    return [{**dict(row), "why": why(told(connection, assignment, row["held_at_version"]))} for row in rows]
+
+
+def unseen(connection, assignment, found):
+    """Return the conflicts that arose after the held packets of an assignment last named their reasons. The
+    reviewer was never shown these, so their version says nothing about them."""
+    shown = told(connection, assignment, open_holds(connection, assignment)[0]["held_at_version"])
+    return [reason for reason in found if not any(reason in text for text in shown)]
+
+
+def review_again(change, assignment, news):
+    """Record the conflicts that a review met and did not know. The step gives the assignment a new version, so
+    the next review is one of all the conflicts."""
+    change.begin("hold")
+    return {"status": "stale", "assignment": assignment, "changed": news,
+            "assignment_version": record(change, assignment, "hold", reason="; ".join(news))}
 
 
 def check_review(connection, assignment, review):
@@ -202,20 +246,36 @@ def common(one, other):
     return {"channel": one["channel"], "first": first, "last": last} if last is None or first <= last else None
 
 
-def taken(connection, source_revision_id, track):
-    """Return what readers of one kind own or have read in a source revision. Other reading counts as the plain
-    kind, so a library from before assignments is not read twice."""
-    owned = connection.execute(
-        """SELECT channel, first, last FROM assignments JOIN assignment_states ON assignment = assignment_id
-           WHERE source_revision_id = ? AND role = ? AND replicate = ? AND recipe = ? AND state != 'accepted'""",
-        (source_revision_id, *track))
+def taken(connection, source_revision_id, track, named):
+    """Return what readers own or have read in a source revision. A named kind of reader counts only its own
+    work, and reading without an assignment counts as the plain kind. With no kind named, every reader counts, so
+    a plain assign hands out only what nobody read and nobody is to read."""
+    if named:
+        owned = connection.execute(
+            """SELECT channel, first, last FROM assignments JOIN assignment_states ON assignment = assignment_id
+               WHERE source_revision_id = ? AND role = ? AND replicate = ? AND recipe = ? AND state != 'accepted'""",
+            (source_revision_id, *track)).fetchall()
+    else:
+        owned = [row for row in current(connection, "assignments.source_revision_id = ?", source_revision_id)
+                 if shown_state(row) in OPEN]
     read = connection.execute(
         """SELECT coverage.channel, coverage.first, coverage.last, role, replicate, recipe
            FROM coverage JOIN packets USING (packet_id) LEFT JOIN assignments ON assignment_id = packets.assignment
            WHERE coverage.source_revision_id = ? AND gap_reason IS NULL""", (source_revision_id,))
-    return [dict(row) for row in owned] + [
-        {name: row[name] for name in ("channel", "first", "last")} for row in read
-        if (row["role"], row["replicate"], row["recipe"]) == track or row["role"] is None and track == PLAIN]
+    return [{name: row[name] for name in ("channel", "first", "last")} for row in (*owned, *(
+        row for row in read if not named or (row["role"], row["replicate"], row["recipe"]) == track
+        or row["role"] is None and track == PLAIN))]
+
+
+def kind(connection, options):
+    """Return the kind of reader that the options ask for, and whether they name one. An omitted recipe is the
+    newest one that the role and replicate were handed, so only --recipe changes the recipe in use."""
+    role, replicate = options.role or PLAIN[0], options.replicate or PLAIN[1]
+    newest = connection.execute(
+        "SELECT recipe FROM assignments WHERE role = ? AND replicate = ? ORDER BY rowid DESC LIMIT 1",
+        (role, replicate)).fetchone()
+    return (role, replicate, options.recipe or (newest["recipe"] if newest else PLAIN[2])), any(
+        value is not None for value in (options.role, options.replicate, options.recipe))
 
 
 def cut(piece, size, starts):
@@ -241,16 +301,17 @@ def read_range(text):
 
 
 def plan(connection, options):
-    """Return the ranges that no reader of this kind owns or has read, cut to size, in reading order. Nothing is
+    """Return the ranges to hand out, cut to size, in reading order. For a named kind of reader, they are what no
+    reader of that kind owns or has read. For a plain assign, they are what no reader at all does. Nothing is
     stored. A range whose only earlier packet left it as a gap comes back under its old key, and is skipped."""
-    track, window = (options.role, options.replicate, options.recipe), options.range
+    (track, named), window = kind(connection, options), options.range
     chosen = connection.execute(
         """SELECT source_revision_id FROM source_revisions
            WHERE role = 'source' AND source_id = coalesce(?, source_id) AND {} ORDER BY revision, rowid""".format(
             search.LATEST), (options.source,)).fetchall()
     runs = []
     for row in chosen:
-        owned = taken(connection, row["source_revision_id"], track)
+        owned = taken(connection, row["source_revision_id"], track, named)
         for extent in search.extents_of(connection, row["source_revision_id"]):
             if window and window["channel"] != extent["channel"]:
                 continue
@@ -395,7 +456,7 @@ def unread_ranges(connection, rows, source_id):
     entries = search.survey(connection, search.LATEST + " AND source_id = coalesce(?, source_id)", source_id)
     owners = {}
     for row in rows:
-        if shown_state(row) in ("assigned", "failed", "held"):
+        if shown_state(row) in OPEN:
             owners.setdefault(row["source_revision_id"], []).append(row)
     ranges = []
     for entry in entries:
@@ -453,7 +514,7 @@ def run_status(arguments):
         for item in ranges[:arguments.limit]:
             source = search.describe_source(connection, library, item["source_revision_id"])
             item.update({name: source[name] for name in ("source_id", "title", "locator")})
-        waiting = len(plan(connection, Namespace(role=PLAIN[0], replicate=PLAIN[1], recipe=PLAIN[2], range=None,
+        waiting = len(plan(connection, Namespace(role=None, replicate=None, recipe=None, range=None,
                                                  source=arguments.source, size=None, overlap=None)))
         counts = {**{state: len(groups[state]) for state in ("assigned", "accepted")}, "held": len(lists["held"]),
                   **{state: len(groups[state]) for state in ("failed", "replaced")}, "unread": len(ranges)}
@@ -502,8 +563,9 @@ def register(commands):
     assign = commands.add_parser("assign", help="hand unread ranges to readers, one owner per range", description=(
         "Each new assignment owns one range of one source revision and shows some context on both sides. A reader "
         "covers and quotes only what the assignment owns, and names the assignment in its packet. Run assign again "
-        "after packets are accepted, and it hands out the next ranges. With --retry or --fail, it changes "
-        "assignments that exist."))
+        "after packets are accepted, and it hands out the next ranges. Without --role, --replicate, and --recipe, "
+        "it hands out only what no reader of any kind read or is to read. With one of them, that kind of reader "
+        "gets its own reading. With --retry or --fail, it changes assignments that exist."))
     root.library_option(assign)
     root.revision_option(assign)
     assign.add_argument("--source", metavar="ID", help="hand out one source only")
@@ -514,11 +576,12 @@ def register(commands):
                         help="units of context on each side. The default is one twentieth of the size")
     assign.add_argument("--readers", type=root.count, default=4, metavar="N",
                         help="the most assignments that are handed out at one time")
-    assign.add_argument("--role", type=label, default=PLAIN[0], help="the kind of reading, such as reader or critic")
-    assign.add_argument("--replicate", type=root.count, default=PLAIN[1], metavar="N",
+    assign.add_argument("--role", type=label, help="the kind of reading, such as critic. The default is reader")
+    assign.add_argument("--replicate", type=root.count, metavar="N",
                         help="2 or more for another independent reading of the same range")
-    assign.add_argument("--recipe", type=label, default=PLAIN[2], metavar="VERSION",
-                        help="the version of the reading instructions. A new one hands every range out again")
+    assign.add_argument("--recipe", type=label, metavar="VERSION",
+                        help="the version of the reading instructions. A new one hands every range out again. "
+                             "The default is the newest one in use for the role and replicate, or 1")
     assign.add_argument("--minutes", type=whole, default=30, metavar="N",
                         help="how long a reader has before status calls the work expired")
     change = assign.add_mutually_exclusive_group()

@@ -1,6 +1,6 @@
 """Drive the reader commands the way a coordinator does: hand out ranges, accept staged packets, settle, and resume."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import signal
@@ -24,6 +24,25 @@ BEFORE_COMMIT = "connect = sqlite3.connect\n" \
                 "        return die() if sql == 'COMMIT' else super().execute(sql, *values)\n" \
                 "sqlite3.connect = lambda *a, **k: connect(*a, factory=Connection, **k)"
 AFTER_COMMIT = "builtins.print = die"
+CONNECTION = "connect = sqlite3.connect\nclass Connection(sqlite3.Connection):\n{}\n" \
+             "sqlite3.connect = lambda *a, **k: connect(*a, factory=Connection, **k)"
+COPY_FAILS = CONNECTION.format("    def backup(self, target, **_):\n        target.execute('CREATE TABLE part (x)')\n"
+                               "        raise sqlite3.{}")
+NO_ROOM = "import errno\ndef full(old, new): raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(new))\n" \
+          "os.replace = full"
+DENIED_THEN_UPGRADED = "import subprocess\n" + CONNECTION.format(
+    "    def execute(self, sql, *values):\n"
+    "        if sql.startswith('BEGIN IMMEDIATE'):\n"
+    "            raise sqlite3.OperationalError('attempt to write a readonly database')\n"
+    "        if sql.startswith('BEGIN DEFERRED') and not os.environ.get('OTHER_PROCESS_RAN'):\n"
+    "            os.environ['OTHER_PROCESS_RAN'] = '1'\n"
+    "            subprocess.run([sys.executable, '-B', sys.argv[0], 'assign', '--library', 'Studio', '--size', '25'],\n"
+    "                           check=True, capture_output=True)\n"
+    "        return super().execute(sql, *values)")
+WRITER = "import sqlite3, sys\nconnection = sqlite3.connect(sys.argv[1], isolation_level=None)\n" \
+         "connection.execute('BEGIN IMMEDIATE')\n" \
+         "connection.execute(\"INSERT INTO revisions VALUES (999, 'not committed', 'now')\")\n" \
+         "print('writing', flush=True)\nsys.stdin.read()"
 
 
 def fact(line):
@@ -66,11 +85,48 @@ class ReaderFixture(IntakeFixture):
     def counts(self):
         return self.synth("library", "show", "Studio")["counts"]
 
+    def patched(self, patch, *arguments):
+        return subprocess.run([sys.executable, "-B", "-c", DIE.format(patch), str(SYNTH), *map(str, arguments)],
+                              cwd=self.work, env=self.environment(), capture_output=True, text=True)
+
     def killed(self, patch, *arguments):
         """Run a command in a process that the patch kills partway."""
-        result = subprocess.run([sys.executable, "-B", "-c", DIE.format(patch), str(SYNTH), *map(str, arguments)],
-                                cwd=self.work, env=self.environment(), capture_output=True, text=True)
+        result = self.patched(patch, *arguments)
         self.assertEqual(result.returncode, -signal.SIGKILL, result.stdout + result.stderr)
+
+    def faulty(self, patch, *arguments, code=0):
+        """Run a command in a process where the patch makes one step fail. Return what the command prints."""
+        result = self.patched(patch, *arguments)
+        self.assertEqual((result.returncode, result.stderr), (code, ""), result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def library_file(self):
+        return Path(self.synth("library", "show", "Studio")["path"])
+
+    def make_older(self):
+        """Take the assignment tables out, which leaves a library from before them. Return its file."""
+        path = self.library_file()
+        with closing(sqlite3.connect(path)) as library, library:
+            for kind, name in (("VIEW", "open_holds"), ("VIEW", "assignment_states"), ("TABLE", "assignment_steps"),
+                               ("TABLE", "held_packets"), ("TABLE", "assignments")):
+                library.execute("DROP {} {}".format(kind, name))
+            library.execute("DELETE FROM migrations WHERE name = '0002_assignments.sql'")
+        return path
+
+    def copies(self, path):
+        return sorted(file.name for file in (path.parent / "copies").glob("*")) if (path.parent / "copies").exists() \
+            else []
+
+    @contextmanager
+    def another_writer(self, path):
+        """Another process is in the middle of a write to the library file, and has saved none of it."""
+        writer = subprocess.Popen([sys.executable, "-c", WRITER, str(path)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(writer.stdout.readline(), "writing\n")
+            yield
+        finally:
+            writer.communicate("")
 
     def hold_one(self):
         """Accept one packet for an assignment and hold a different one. Return the assignment and both outputs."""
@@ -152,6 +208,56 @@ class AssignTests(ReaderFixture):
         self.assertEqual(held["status"], "held")
         self.assertIn("recipe", held["why"])
         self.assertEqual(self.accept(read_all(new["assigned"][1]))["receipts"][0]["status"], "accepted")
+
+    def test_a_plain_assign_hands_out_nothing_that_another_kind_of_reader_read(self):
+        for number, flags in enumerate((("--recipe", "2"), ("--role", "critic"), ("--replicate", 2))):
+            with self.subTest(flags=flags):
+                source = self.add(self.write("report-{}.md".format(number), REPORT + "Report {}.\n".format(number)))
+                self.assertIn("assign --library", self.status()["next"][0])
+                entries = self.assign("--source", source["source_id"], "--size", 25, *flags)["assigned"]
+                self.assertEqual(spans(entries), [("text", 1, 20), ("text", 21, 40), ("text", 41, 61)])
+                for entry in entries:
+                    self.accept(read_all(entry))
+                status = self.status()
+                self.assertEqual((status["counts"]["unread"], len(status["next"])), (0, 1))
+                self.assertNotIn("assign", status["next"][0])
+                again = self.assign("--size", 25)
+                self.assertEqual((again["assigned"], again["waiting"], again["revision"]),
+                                 ([], 0, status["revision"]))
+
+    def test_a_plain_assign_reads_on_with_the_recipe_in_use_and_replaces_none_of_its_work(self):
+        self.add_report()
+        first, = self.assign("--size", 25, "--recipe", "2", "--readers", 1)["assigned"]
+        last = self.status()["next"][-1]
+        self.assertTrue("assign --library" in last and "--retry" not in last, last)
+        rest = self.assign("--size", 25)
+        self.assertEqual(spans(rest["assigned"]), [("text", 21, 40), ("text", 41, 60)])
+        self.assertEqual(({entry["recipe"] for entry in rest["assigned"]}, spans(rest["already_assigned"])),
+                         ({"2"}, [("text", 1, 20)]))
+        self.assertEqual(self.accept(read_all(first))["receipts"][0]["status"], "accepted")
+        self.assertEqual(self.status()["counts"]["replaced"], 0)
+
+    def test_an_omitted_recipe_never_replaces_the_recipe_that_a_kind_of_reader_uses(self):
+        self.add_report()
+        first, = self.assign("--size", 25, "--role", "critic", "--recipe", "c2", "--readers", 1)["assigned"]
+        more = self.assign("--size", 25, "--role", "critic", "--readers", 2)["assigned"]
+        self.assertEqual([(entry["first"], entry["recipe"]) for entry in more], [(21, "c2")])
+        self.assertEqual(self.accept(read_all(first))["receipts"][0]["status"], "accepted")
+
+    def test_a_named_kind_of_reader_still_gets_its_own_reading_of_every_range(self):
+        self.add_report()
+        critic = self.assign("--size", 25, "--role", "critic")["assigned"]
+        self.assertEqual(len(critic), 3)
+        plain = self.assign("--size", 25, "--readers", 8)
+        self.assertEqual((plain["assigned"], plain["waiting"]), ([], 0))
+        reader = self.assign("--size", 25, "--role", "reader", "--readers", 8)["assigned"]
+        self.assertEqual((spans(reader), {entry["role"] for entry in reader}), (spans(critic), {"reader"}))
+        for entry in critic + reader:
+            self.assertEqual(self.accept(read_all(entry))["receipts"][0]["status"], "accepted")
+        second = self.assign("--size", 25, "--replicate", 2, "--readers", 8)["assigned"]
+        self.assertEqual((spans(second), {entry["replicate"] for entry in second}), (spans(critic), {2}))
+        back = self.assign("--size", 25, "--role", "critic", "--recipe", "3", "--readers", 8)["assigned"]
+        self.assertEqual((spans(back), {entry["recipe"] for entry in back}), (spans(critic), {"3"}))
 
     def test_a_stale_expected_revision_hands_out_nothing(self):
         self.add_report()
@@ -294,6 +400,92 @@ class StagedAcceptTests(ReaderFixture):
         self.assertEqual(self.status()["held"], [])
         self.review(merged, "--reason", "Both lines belong.", "--assignment-version",
                     receipt["assignment_version"] + 1, code=5)
+
+    def test_a_review_saves_no_packet_over_a_change_that_no_reviewer_was_shown(self):
+        entry, first, held = self.hold_one()
+        receipt = held["receipts"][0]
+        version, command = receipt["assignment_version"], ("--held", receipt["held_id"], "--reason", "Compared both.")
+        self.assertNotIn("later revision", self.open(receipt["held_id"])["why"])
+        newer = self.add_report(REPORT + "Corrected.\n")
+
+        stale = self.review(*command, "--assignment-version", version, code=5)
+        self.assertEqual((stale["assignment"], stale["assignment_version"]), (entry["assignment"], version + 1))
+        self.assertEqual(len(stale["changed"]), 1)
+        self.assertIn(newer["source_revision_id"], stale["changed"][0])
+        self.assertIn(newer["source_revision_id"], stale["error"])
+        self.assertEqual((self.counts()["packets"], len(self.status()["held"])), (1, 1))
+        self.review(*command, "--assignment-version", version, code=5)
+
+        shown = self.open(receipt["held_id"])
+        self.assertEqual((shown["status"], shown["assignment_version"]), ("held", version + 1))
+        self.assertIn(first["receipts"][0]["receipt_id"], shown["why"])
+        self.assertIn(newer["source_revision_id"], shown["why"])
+        listed, = self.status()["held"]
+        self.assertIn(newer["source_revision_id"], listed["held"][0]["why"])
+        self.assertEqual(self.open(entry["assignment"])["steps"][-1]["reason"], stale["changed"][0])
+
+        done = self.review(*command, "--assignment-version", version + 1)["receipts"][0]
+        self.assertEqual((done["status"], len(done["overrode"])), ("accepted", 2))
+        self.assertIn(newer["source_revision_id"], done["overrode"][1])
+        self.assertEqual((self.status()["held"], self.counts()["packets"]), ([], 2))
+
+    def test_a_review_waits_for_a_new_look_after_another_recipe_replaced_the_range(self):
+        entry, _, held = self.hold_one()
+        receipt = held["receipts"][0]
+        version = receipt["assignment_version"]
+        merged = self.write("merged.json", read_all(entry, fact(15), fact(16)))
+        for recipe, target in (("2", ("--held", receipt["held_id"])), ("3", (merged,))):
+            with self.subTest(recipe=recipe):
+                self.assign("--size", 25, "--recipe", recipe)
+                stale = self.review(*target, "--reason", "Both.", "--assignment-version", version, code=5)
+                version += 1
+                self.assertEqual((stale["assignment_version"], self.counts()["packets"]), (version, 1))
+                self.assertEqual(len(stale["changed"]), 1)
+                self.assertIn("recipe {!r}".format(recipe), stale["changed"][0])
+        saved = self.review(merged, "--reason", "Both.", "--assignment-version", version)["receipts"][0]
+        self.assertEqual((saved["status"], len(saved["findings"])), ("accepted", 2))
+
+    def test_a_review_is_not_stopped_by_writes_that_leave_its_assignment_as_the_reviewer_saw_it(self):
+        entry, _, held = self.hold_one()
+        receipt = held["receipts"][0]
+        other = self.add_article()
+        self.accept(packet(other, 1, 4))
+        rest, = self.assign()["assigned"]
+        self.accept(read_all(rest))
+        self.assertEqual(self.status()["revision"], held["revision"] + 4)
+        done = self.review("--held", receipt["held_id"], "--reason", "Line 16 is also right.",
+                           "--assignment-version", receipt["assignment_version"])
+        self.assertEqual(done["receipts"][0]["status"], "accepted")
+
+    def test_held_packets_can_be_dismissed_after_the_source_changed(self):
+        entry, first, held = self.hold_one()
+        receipt = held["receipts"][0]
+        self.add_report(REPORT + "Corrected.\n")
+        done = self.review("--dismiss", entry["assignment"], "--reason", "The first packet has it right.",
+                           "--assignment-version", receipt["assignment_version"])
+        self.assertEqual(done["settled"], [{"held_id": receipt["held_id"], "outcome": "dismissed"}])
+        self.assertEqual(self.counts()["packets"], 1)
+
+    def test_the_receipt_of_an_assignment_is_the_packet_that_the_latest_review_chose(self):
+        entry, first, held = self.hold_one()
+        one, two = first["receipts"][0]["receipt_id"], held["receipts"][0]
+        second = self.review("--held", two["held_id"], "--reason", "Line 16 is right.", "--assignment-version",
+                             two["assignment_version"])["receipts"][0]["receipt_id"]
+        self.assertEqual(self.open(entry["assignment"])["receipt_id"], second)
+        three = self.accept(read_all(entry, fact(17)), code=5)["receipts"][0]
+        self.assertEqual(three["receipt_id"], second)
+        back = self.write("first.json", read_all(entry, fact(15)))
+        self.review(back, "--reason", "The first was right.", "--assignment-version", three["assignment_version"])
+
+        opened = self.open(entry["assignment"])
+        self.assertEqual((opened["receipt_id"], opened["steps"][-1]["packet_id"]), (one, one))
+        self.assertEqual(self.status()["accepted"][0]["receipt_id"], one)
+        four = self.accept(read_all(entry, fact(18)), code=5)["receipts"][0]
+        self.assertEqual(four["receipt_id"], one)
+        self.assertIn(one, four["why"])
+        self.review("--dismiss", entry["assignment"], "--reason", "Keep the first.", "--assignment-version",
+                    four["assignment_version"])
+        self.assertEqual(self.open(entry["assignment"])["receipt_id"], one)
 
     def test_a_packet_must_account_for_the_range_that_its_assignment_owns_and_nothing_else(self):
         other = self.add_article()
@@ -498,13 +690,7 @@ class StatusTests(ReaderFixture):
         source = self.add_article()
         first = self.accept(packet(source, 1, 8, [finding("The whole kit cost $630.", 7)],
                                    assignment="article/first"))["receipts"][0]
-        path = Path(self.synth("library", "show", "Studio")["path"])
-        with closing(sqlite3.connect(path)) as library, library:
-            for kind, name in (("VIEW", "open_holds"), ("VIEW", "assignment_states"), ("TABLE", "assignment_steps"),
-                               ("TABLE", "held_packets"), ("TABLE", "assignments")):
-                library.execute("DROP {} {}".format(kind, name))
-            library.execute("DELETE FROM migrations WHERE name = '0002_assignments.sql'")
-
+        path = self.make_older()
         self.assertEqual(spans(self.status()["unread"]), [("text", 9, 11)])
         self.assertEqual(len(list((path.parent / "copies").glob("*-before-0002_assignments.sqlite"))), 1)
         self.assertEqual(self.open(first["findings"][0])["text"], "The whole kit cost $630.")
@@ -514,6 +700,53 @@ class StatusTests(ReaderFixture):
         self.assertEqual((held["receipts"][0]["status"], held["receipt_id"]), ("held", first["receipt_id"]))
         self.accept(read_all(entry))
         self.assertEqual(self.status()["unread"], [])
+
+    def test_an_older_library_is_read_while_another_process_writes_to_it(self):
+        source = self.add_article()
+        self.accept(packet(source, 1, 8))
+        revision = self.revision()
+        path = self.make_older()
+        with self.another_writer(path):
+            status = self.status()
+            self.assertEqual((status["revision"], spans(status["unread"])), (revision, [("text", 9, 11)]))
+            self.assertEqual(self.synth("search", "--library", "Studio", "kit")["revision"], revision)
+            self.assertEqual(self.copies(path), [])
+        self.assertEqual(spans(self.assign()["assigned"]), [("text", 9, 11)])
+        self.assertEqual(len(self.copies(path)), 1)
+
+    def test_an_older_library_is_read_when_the_storage_has_no_room_for_the_upgrade(self):
+        source = self.add_article()
+        self.accept(packet(source, 1, 8))
+        path = self.make_older()
+        before = path.read_bytes()
+        for name, patch in (("the copy does not fit", COPY_FAILS.format("OperationalError('database or disk is full')")),
+                            ("the folder is full", NO_ROOM)):
+            with self.subTest(name):
+                status = self.faulty(patch, "status", "--library", "Studio")
+                self.assertEqual((status["counts"]["assigned"], spans(status["unread"])), (0, [("text", 9, 11)]))
+                self.faulty(patch, "assign", "--library", "Studio", code=6)
+                self.assertEqual((self.copies(path), path.read_bytes()), ([], before))
+        self.assertEqual(spans(self.status()["unread"]), [("text", 9, 11)])
+        self.assertEqual(len(self.copies(path)), 1)
+
+    def test_an_upgrade_that_fails_for_another_reason_is_an_error_and_not_a_reason_to_read_the_older_library(self):
+        self.add_article()
+        path = self.make_older()
+        before = path.read_bytes()
+        for fault in ("OperationalError('disk I/O error')", "DatabaseError('database disk image is malformed')",
+                      "OperationalError('table assignments already exists')"):
+            with self.subTest(fault):
+                refused = self.faulty(COPY_FAILS.format(fault), "status", "--library", "Studio", code=6)
+                self.assertIn(str(path), refused["error"])
+                self.assertEqual((self.copies(path), path.read_bytes()), ([], before))
+
+    def test_a_read_that_cannot_upgrade_shows_what_another_process_upgraded_and_wrote_just_before(self):
+        self.add_report()
+        self.make_older()
+        status = self.faulty(DENIED_THEN_UPGRADED, "status", "--library", "Studio")
+        self.assertEqual((status["counts"]["assigned"], spans(status["assigned"])),
+                         (3, [("text", 1, 20), ("text", 21, 40), ("text", 41, 60)]))
+        self.assertEqual(status, self.status())
 
     def test_an_assignment_and_a_held_packet_open_like_any_record(self):
         entry, first, held = self.hold_one()
