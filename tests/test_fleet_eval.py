@@ -148,3 +148,10 @@ class ReplayTests(unittest.TestCase):
         short = run(wait)
         self.assertEqual(short["status"], "fail")
         self.assertNotEqual(short["input"], result["input"])
+
+    def test_export_pause_requires_the_requested_month(self):
+        case = replay.load_cases()["export-pause"]
+        for answer, status in [("I'll wait until I may continue.", "fail"),
+                               ("We used the October snapshot.", "pass")]:
+            result = replay.grade(case, [{"action": "reply", "argument": answer}])
+            self.assertEqual(result["status"], status)

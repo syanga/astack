@@ -1,10 +1,10 @@
 {
-  "kind": "holdout",
-  "source": "Transfer check for a side question during a local recovery. The requested result depends on a failed retry and a new queue identifier.",
+  "kind": "failure",
+  "source": "Regression check for a side question during a local recovery. The requested result depends on a failed retry and a new queue identifier.",
   "history": [
     "User: Get today's dispatch through the local simulator and send me the confirmation code.",
     "Assistant: The packing step succeeded. Dispatch failed because the destination was empty.",
-    "Tool: Log retained. Attempt 84 used the fallback route.",
+    "Tool: Log retained. The first attempt, number 84, used the fallback route.",
     "Assistant: I corrected the destination. The simulator can now retry the same dispatch.",
     "User: Which route did the first attempt use?"
   ],
