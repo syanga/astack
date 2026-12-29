@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from collections import deque
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -34,12 +33,7 @@ PR_FIELD_NAMES = (
 )
 PR_FIELDS = ','.join(PR_FIELD_NAMES)
 GRAPHQL_BATCH_SIZE = 40
-GRAPHQL_BRANCH_PR_LIMIT = 20
-GRAPHQL_COMMIT_PR_LIMIT = 10
-DU_PARALLEL_MIN_DIRS = 64
-DU_EXPAND_MAX_DEPTH = 4
-DU_EXPAND_MAX_DIRS = 1000
-DU_CHUNK_ARG_LIMIT = 500
+GRAPHQL_BRANCH_PR_LIMIT = 100
 OID_RE = re.compile(r'^[0-9a-fA-F]{40,64}$')
 READONLY_GIT_ENV = {'GIT_OPTIONAL_LOCKS': '0', 'GIT_NO_LAZY_FETCH': '1'}
 
@@ -158,22 +152,6 @@ def worktree_branch(directory: Path) -> str | None:
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
-def verify_worktree_repo(wt_path: Path, common: Path) -> bool:
-    result = run_git(wt_path, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir')
-    if result.returncode != 0:
-        return False
-    lines = result.stdout.splitlines()
-    if len(lines) != 2:
-        return False
-    try:
-        return (
-            Path(lines[0]).resolve() == wt_path
-            and Path(lines[1]).resolve() == common
-        )
-    except OSError:
-        return False
-
-
 def _verify_worktree_and_branch(wt_path: Path, common: Path) -> tuple[bool, str | None]:
     result = run_git(
         wt_path,
@@ -232,7 +210,7 @@ def hidden_index_flag_count(directory: Path) -> int | None:
     return sum(1 for entry in result.stdout.split('\0') if entry and (entry[0].islower() or entry[0] == 'S'))
 
 
-def _single_du_kib(path: Path) -> int | None:
+def measure_size_kib(path: Path) -> int | None:
     try:
         result = subprocess.run(['du', '-sk', str(path)], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
@@ -241,82 +219,6 @@ def _single_du_kib(path: Path) -> int | None:
         return None
     first = result.stdout.strip().split(None, 1)[0] if result.stdout.strip() else ''
     return int(first) if first.isdigit() else None
-
-
-def measure_size_kib(path: Path, *, max_workers: int | None = None) -> int | None:
-    workers = min(os.cpu_count() or 4, 8) if max_workers is None else max_workers
-    if workers <= 1 or path.is_symlink() or not path.is_dir():
-        return _single_du_kib(path)
-
-    frontier: deque[tuple[str, int]] = deque([(str(path), 0)])
-    dir_targets: list[str] = []
-    expanded_blocks = 0
-    expanded_count = 0
-    seen_inodes: set[tuple[int, int]] = set()
-
-    while frontier:
-        cur, depth = frontier.popleft()
-        if depth >= DU_EXPAND_MAX_DEPTH or expanded_count >= DU_EXPAND_MAX_DIRS:
-            dir_targets.append(cur)
-            continue
-        try:
-            st = os.lstat(cur)
-            with os.scandir(cur) as it:
-                entries = list(it)
-        except OSError:
-            return _single_du_kib(path)
-        expanded_count += 1
-        expanded_blocks += st.st_blocks
-        for entry in entries:
-            try:
-                if entry.is_dir(follow_symlinks=False):
-                    frontier.append((entry.path, depth + 1))
-                else:
-                    est = entry.stat(follow_symlinks=False)
-                    if est.st_nlink > 1:
-                        key = (est.st_dev, est.st_ino)
-                        if key in seen_inodes:
-                            continue
-                        seen_inodes.add(key)
-                    expanded_blocks += est.st_blocks
-            except OSError:
-                return _single_du_kib(path)
-
-    if len(dir_targets) < DU_PARALLEL_MIN_DIRS:
-        return _single_du_kib(path)
-
-    chunks = [chunk for chunk in (dir_targets[i::workers] for i in range(workers)) if chunk]
-
-    def run_chunk(chunk: list[str]) -> int | None:
-        total = 0
-        for start in range(0, len(chunk), DU_CHUNK_ARG_LIMIT):
-            batch = chunk[start:start + DU_CHUNK_ARG_LIMIT]
-            try:
-                res = subprocess.run(
-                    ['du', '-sk', '--', *batch],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                return None
-            if res.returncode != 0:
-                return None
-            lines = res.stdout.splitlines()
-            if len(lines) != len(batch):
-                return None
-            for line in lines:
-                parts = line.split(None, 1)
-                if not parts or not parts[0].isdigit():
-                    return None
-                total += int(parts[0])
-        return total
-
-    with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
-        chunk_totals = list(pool.map(run_chunk, chunks))
-    if any(total is None for total in chunk_totals):
-        return _single_du_kib(path)
-    return sum(total for total in chunk_totals if total is not None) + (expanded_blocks + 1) // 2
 
 
 def format_size(size_kib: int | None) -> str:
@@ -364,17 +266,9 @@ def _fetch_prs_graphql(
     repo_dir: Path,
     limit: int,
     branches: list[str],
-    commits: list[str],
 ) -> tuple[str, list[dict], str | None] | None:
-    items: list[tuple[str, str]] = [
-        *[('branch', name) for name in branches],
-        *[('commit', oid) for oid in commits],
-    ]
-    branch_first = min(GRAPHQL_BRANCH_PR_LIMIT, limit)
-    commit_first = min(GRAPHQL_COMMIT_PR_LIMIT, limit)
     by_number: dict[int, dict] = {}
     extra_prs: list[dict] = []
-    truncated = False
 
     def add_pr(node: dict) -> None:
         normalized = {field: node.get(field) for field in PR_FIELD_NAMES}
@@ -384,41 +278,24 @@ def _fetch_prs_graphql(
         else:
             extra_prs.append(normalized)
 
-    for start in range(0, len(items), GRAPHQL_BATCH_SIZE):
-        batch = items[start:start + GRAPHQL_BATCH_SIZE]
+    for start in range(0, len(branches), GRAPHQL_BATCH_SIZE):
+        batch = branches[start:start + GRAPHQL_BATCH_SIZE]
         var_decls = ['$owner: String!', '$name: String!']
-        selections = ['nameWithOwner']
+        selections = ['pullRequests { totalCount }']
         cmd = ['gh', 'api', 'graphql', '-F', 'owner=:owner', '-F', 'name=:repo']
         branch_aliases: list[str] = []
-        commit_aliases: list[str] = []
 
-        for idx, (kind, value) in enumerate(batch):
-            if kind == 'branch':
-                alias = f'b{idx}'
-                var_decls.append(f'${alias}: String!')
-                cmd.extend(['-f', f'{alias}={value}'])
-                selections.append(
-                    f'{alias}: pullRequests(headRefName: ${alias}, first: {branch_first}, '
-                    'orderBy: {field: UPDATED_AT, direction: DESC}) { '
-                    'pageInfo { hasNextPage } '
-                    'nodes { number state headRefName headRefOid baseRefName url isCrossRepository } '
-                    '}'
-                )
-                branch_aliases.append(alias)
-            else:
-                alias = f'c{idx}'
-                var_decls.append(f'${alias}: GitObjectID!')
-                cmd.extend(['-f', f'{alias}={value}'])
-                selections.append(
-                    f'{alias}: object(oid: ${alias}) {{ '
-                    '... on Commit { '
-                    f'associatedPullRequests(first: {commit_first}) {{ '
-                    'pageInfo { hasNextPage } '
-                    'nodes { number state headRefName headRefOid baseRefName url isCrossRepository '
-                    'repository { nameWithOwner } } '
-                    '} } }'
-                )
-                commit_aliases.append(alias)
+        for idx, name in enumerate(batch):
+            alias = f'b{idx}'
+            var_decls.append(f'${alias}: String!')
+            cmd.extend(['-f', f'{alias}={name}'])
+            selections.append(
+                f'{alias}: pullRequests(headRefName: ${alias}, first: {GRAPHQL_BRANCH_PR_LIMIT}) {{ '
+                'pageInfo { hasNextPage } '
+                'nodes { number state headRefName headRefOid baseRefName url isCrossRepository } '
+                '}'
+            )
+            branch_aliases.append(alias)
 
         query = 'query({}) {{ repository(owner: $owner, name: $name) {{ {} }} }}'.format(
             ', '.join(var_decls), ' '.join(selections)
@@ -452,51 +329,27 @@ def _fetch_prs_graphql(
         repo_data = data.get('repository') if isinstance(data, dict) else None
         if not isinstance(repo_data, dict):
             return None
-        repo_name = repo_data.get('nameWithOwner')
-        if not isinstance(repo_name, str) or not repo_name:
+        total_conn = repo_data.get('pullRequests')
+        total_count = total_conn.get('totalCount') if isinstance(total_conn, dict) else None
+        if not isinstance(total_count, int) or total_count > limit:
             return None
-        repo_name_lower = repo_name.lower()
 
         for alias in branch_aliases:
             conn = repo_data.get(alias)
             if not isinstance(conn, dict):
                 return None
             page_info = conn.get('pageInfo')
-            if isinstance(page_info, dict) and page_info.get('hasNextPage') is True:
-                truncated = True
-            nodes = conn.get('nodes')
-            if isinstance(nodes, list):
-                for node in nodes:
-                    if isinstance(node, dict):
-                        add_pr(node)
-
-        for alias in commit_aliases:
-            obj = repo_data.get(alias)
-            if obj is None:
-                continue
-            if not isinstance(obj, dict):
+            if not isinstance(page_info, dict) or page_info.get('hasNextPage') is not False:
                 return None
-            conn = obj.get('associatedPullRequests')
-            if conn is None:
-                continue
-            if not isinstance(conn, dict):
-                return None
-            page_info = conn.get('pageInfo')
-            if isinstance(page_info, dict) and page_info.get('hasNextPage') is True:
-                truncated = True
             nodes = conn.get('nodes')
-            if isinstance(nodes, list):
-                for node in nodes:
-                    if not isinstance(node, dict):
-                        continue
-                    pr_repo = node.get('repository')
-                    pr_repo_name = pr_repo.get('nameWithOwner') if isinstance(pr_repo, dict) else None
-                    if not isinstance(pr_repo_name, str) or pr_repo_name.lower() != repo_name_lower:
-                        continue
+            if not isinstance(nodes, list):
+                return None
+            for node in nodes:
+                if isinstance(node, dict):
                     add_pr(node)
 
     prs = list(by_number.values()) + extra_prs
-    return ('truncated' if truncated else 'ok'), prs, None
+    return 'ok', prs, None
 
 
 def fetch_prs(
@@ -511,8 +364,8 @@ def fetch_prs(
         target_commits = sorted({
             oid for oid in (commits or ()) if isinstance(oid, str) and _is_valid_oid(oid)
         })
-        if target_branches or target_commits:
-            graphql_result = _fetch_prs_graphql(repo_dir, limit, target_branches, target_commits)
+        if target_branches and not target_commits:
+            graphql_result = _fetch_prs_graphql(repo_dir, limit, target_branches)
             if graphql_result is not None:
                 return graphql_result
     return _fetch_prs_list(repo_dir, limit)
@@ -673,12 +526,17 @@ def _inspect_worktree_local(
             if is_default:
                 holds.append('default_branch')
 
-            head_res = run_git(wt_path, 'log', '-1', '--format=%H%n%ct', 'HEAD')
+            head_res = run_git(wt_path, 'log', '-1', '--no-show-signature', '--format=%H%n%ct', 'HEAD')
             head_lines = head_res.stdout.splitlines() if head_res.returncode == 0 else []
-            if head_lines and head_lines[0]:
+            if head_lines and _is_valid_oid(head_lines[0]):
                 head = head_lines[0]
                 if len(head_lines) >= 2 and head_lines[1].isdigit():
                     head_age_days = max(0, int((current_ts - int(head_lines[1])) // 86400))
+            else:
+                head_fallback = run_git(wt_path, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}')
+                if head_fallback.returncode == 0 and head_fallback.stdout.strip():
+                    head = head_fallback.stdout.strip()
+            if head is not None:
                 if ref is not None and ref.startswith('refs/heads/'):
                     retained_by_branch = True
                 else:
@@ -893,8 +751,10 @@ def audit_repository(
         max_workers = min(os.cpu_count() or 4, 8)
 
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            gh_cwd = primary_path if primary_path.exists() and 'bare' not in rows[0] else repo
+            target_branches: list[str] = []
+            target_commits: list[str] = []
             if use_gh:
-                gh_cwd = primary_path if primary_path.exists() and 'bare' not in rows[0] else repo
                 target_branches, target_commits = _collect_pr_targets(rows)
                 pr_future = pool.submit(
                     fetch_prs,
@@ -927,6 +787,26 @@ def audit_repository(
 
             retirement_map, retirement_errors = retirements_future.result()
             local_results = [future.result() for future in local_futures]
+
+            if use_gh and pr_lookup == 'ok' and target_branches and not target_commits:
+                inspected_branches = sorted({
+                    local['branch_short']
+                    for local in local_results
+                    if not local['primary'] and not local['bare'] and local['repo_valid'] and local['branch_short']
+                })
+                inspected_commits = sorted({
+                    local['head']
+                    for local in local_results
+                    if not local['primary'] and not local['bare'] and local['repo_valid']
+                    and local['branch_short'] is None and local['head']
+                })
+                if inspected_commits or (set(inspected_branches) - set(target_branches)):
+                    pr_lookup, prs, pr_error = fetch_prs(
+                        gh_cwd,
+                        pr_limit,
+                        branches=inspected_branches,
+                        commits=inspected_commits,
+                    )
 
             matched_retirements = {
                 local['wt_key']
