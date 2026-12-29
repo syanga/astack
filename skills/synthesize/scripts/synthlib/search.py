@@ -22,7 +22,8 @@ def index_new_passages(connection):
         connection.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS passage_index
             USING fts5(heading, body, content='searchable', content_rowid='passage_no')""")
         connection.execute("""INSERT INTO passage_index (rowid, heading, body) SELECT passage_no, heading, body
-            FROM searchable WHERE ? OR passage_no > (SELECT indexed_through FROM text_index)""", (created,))
+            FROM searchable WHERE passage_no > CASE WHEN ? THEN 0 ELSE (SELECT indexed_through FROM text_index) END""",
+            (created,))
     except sqlite3.OperationalError as error:
         if "no such module" not in str(error):
             raise
