@@ -595,16 +595,18 @@ def register(commands):
         "findings: [{anchor: {channel, first, last, region}, kind, text, conditions, limits}], "
         "gaps: [{channel, first, last, reason, affects}], links: []}. The kind is one of: " + ", ".join(KINDS) +
         ". A gap's affects names the decision that the missing range could change. Ranges include both ends. "
-        "When one of the files that you name is refused, none is saved. When you name a folder, each .json file in "
-        "it stands alone, so a packet that is refused does not stop the others. A packet for an assignment covers or "
+        "When you name only files and one is refused, none is saved. When you name a folder, each .json file in it "
+        "and each file that you name beside it stands alone, so a packet that is refused does not stop the others. "
+        "A packet for an assignment covers or "
         "records as a gap all that the assignment owns, and nothing else. A second, different packet for one "
-        "assignment is held, the other valid packets are still saved, and the command exits 5. If a folder "
-        "also has a refused packet, it exits 4 instead. A plain retry of a held or dismissed packet leaves it held or "
+        "assignment is held, the other valid packets are still saved, and the command exits 5. If you name a folder "
+        "and any packet is refused, it exits 4 instead. A plain retry of a held or dismissed packet leaves it held or "
         "dismissed. To settle held packets, give --reason and --assignment-version with one of: --held to save that "
         "packet, --dismiss to save none, or one packet file to save it in their place. An earlier receipt "
-        "of the assignment stays in search and coverage until packets chosen after it, in the same source revision, "
-        "account for all of its ranges, as read or as gaps. After that, open still shows it."))
-    accept.add_argument("packet", nargs="*", type=Path, help="packet files, or a folder of them")
+        "of the assignment stays in text search and coverage until packets chosen after it, in the same source "
+        "revision, account for all of its ranges, as read or as gaps. After that, open still shows the receipt and its "
+        "findings by ID, and search still finds each finding by its exact ID. Both set replaced to true."))
+    accept.add_argument("packet", nargs="*", type=Path, help="packet files, folders of them, or both")
     root.library_option(accept)
     root.revision_option(accept)
     accept.add_argument("--held", metavar="ID", help="save this held packet and dismiss the others of its assignment")

@@ -313,6 +313,18 @@ class StagedAcceptTests(ReaderFixture):
         self.accept(read_all(one), read_all(two, finding("These words are not in the report.", 25)), code=4)
         self.assertEqual((self.status()["revision"], self.counts()["packets"]), (before, 0))
 
+    def test_a_file_named_beside_a_folder_stands_alone_too(self):
+        self.add_report()
+        one, two, _ = self.assign("--size", 25)["assigned"]
+        self.stage("a.json", read_all(one))
+        for name, body, status, code in (("bad.json", "{", "refused", 4), ("good.json", read_all(two), "accepted", 0)):
+            with self.subTest(name):
+                beside = self.write(name, body if isinstance(body, str) else json.dumps(body))
+                receipts = self.accept_staged(beside, code=code)["receipts"]
+                self.assertEqual([receipt["file"] for receipt in receipts], ["a.json", name])
+                self.assertEqual(receipts[1]["status"], status)
+                self.assertEqual(self.counts()["packets"], 1 if code else 2)
+
     def test_an_empty_folder_is_no_error(self):
         self.add_report()
         self.assertEqual(self.accept_staged()["receipts"], [])
@@ -409,6 +421,15 @@ class StagedAcceptTests(ReaderFixture):
         self.review(merged, "--reason", "Both lines belong.", "--assignment-version",
                     receipt["assignment_version"] + 1, code=5)
 
+    def marks(self, receipt):
+        """Look up a packet and its one finding by ID. Return the replaced mark of the hit and both opened records."""
+        finding_id, = receipt["findings"]
+        result = self.synth("search", "--library", "Studio", finding_id)
+        self.assertEqual((result["method"], result["counts"]), ("id", {"exact": 1, "ranked": 0}))
+        hit, = result["hits"]
+        self.assertEqual((hit["id"], hit["label"]), (finding_id, "exact"))
+        return [record.get("replaced") for record in (hit, self.open(finding_id), self.open(receipt["receipt_id"]))]
+
     def test_only_the_packet_that_the_latest_review_chose_counts_as_found_and_read(self):
         entry, first, held = self.hold_one()
         old = first["receipts"][0]
@@ -421,7 +442,7 @@ class StagedAcceptTests(ReaderFixture):
         def unread():
             coverage, = self.synth("coverage", "--library", "Studio")["sources"]
             return spans(coverage["unread"]), spans(self.status()["unread"])
-        self.assertEqual(found(), ("fts5", old["findings"]))
+        self.assertEqual((found(), self.marks(old)), (("fts5", old["findings"]), [None] * 3))
 
         gap = {"channel": "text", "first": 16, "last": 20, "reason": "The page was cut off."}
         corrected = self.write("corrected.json", read_all(
@@ -431,6 +452,7 @@ class StagedAcceptTests(ReaderFixture):
         self.assertEqual((found(), found(env=without_index)), (("fts5", new["findings"]), ("scan", new["findings"])))
         self.assertEqual(unread(), ([("text", 16, 60)], [("text", 16, 20), ("text", 21, 40), ("text", 41, 60)]))
         self.assertEqual(self.open(old["findings"][0])["text"], "Line 15 holds fact 15.")
+        self.assertEqual((self.marks(old), self.marks(new)), ([True] * 3, [None] * 3))
         self.assertEqual(self.accept(read_all(entry, fact(15)))["receipts"][0], {**old, "status": "unchanged"})
 
         again = self.accept(read_all(entry, fact(17)), code=5)["receipts"][0]
@@ -438,6 +460,11 @@ class StagedAcceptTests(ReaderFixture):
                     "--assignment-version", again["assignment_version"])
         self.assertEqual((found(), found(env=without_index)), (("fts5", old["findings"]), ("scan", old["findings"])))
         self.assertEqual(unread(), ([("text", 21, 60)], [("text", 21, 40), ("text", 41, 60)]))
+        self.assertEqual((self.marks(old), self.marks(new)), ([None] * 3, [True] * 3))
+
+        self.add_report(REPORT + "One more line.\n")
+        self.assertIsNotNone(self.open(old["findings"][0])["source"]["later_revision"])
+        self.assertEqual((self.marks(old), self.marks(new)), ([None] * 3, [True] * 3))
 
     def test_a_range_that_a_review_reopened_is_handed_out_again(self):
         entry, _, held = self.hold_one()

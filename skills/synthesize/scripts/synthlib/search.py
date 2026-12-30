@@ -109,7 +109,7 @@ def open_passage(connection, library, row):
     context = [{**outline(part), "text": part["text"]}
                for part in overlapping_segments(connection, row["source_revision_id"], around)
                if part["passage_id"] != row["passage_id"]]
-    return {**passage, "passages": context, "source": {
+    return {**passage, **history_mark(connection, passage.get("receipt_id")), "passages": context, "source": {
         **describe_source(connection, library, row["source_revision_id"]),
         "original": describe_original(library, revision)}}
 
@@ -139,7 +139,8 @@ def open_source(connection, library, row):
 def open_packet(connection, library, row):
     findings = connection.execute("SELECT finding_id FROM findings WHERE packet_id = ? ORDER BY rowid",
                                   (row["packet_id"],))
-    return {"packet": json.loads(row["packet"]), "findings": [finding["finding_id"] for finding in findings]}
+    return {**history_mark(connection, row["packet_id"]), "packet": json.loads(row["packet"]),
+            "findings": [finding["finding_id"] for finding in findings]}
 
 
 def words(text):
@@ -258,6 +259,8 @@ def run_search(arguments):
                       for number, label in ([(number, "exact") for number in first] +
                                             [(number, "ranked") for number in rest])[:arguments.limit]]
         hits = [describe_hit(connection, library, revision, passage_id, label) for passage_id, label in chosen]
+        if named:
+            hits[0].update(history_mark(connection, hits[0].get("receipt_id")))
         unfinished = describe_unfinished(connection, library, arguments.source)
     return {**library.describe(revision), "query": arguments.query, "method": method,
             "counts": {"exact": exact, "ranked": ranked}, "hits": hits, "unfinished": unfinished}
@@ -309,6 +312,11 @@ def replaced(connection):
             found.add(row["packet_id"])
         newer += ranges[row["packet_id"]]
     return found
+
+
+def history_mark(connection, packet_id):
+    """Return the field that marks a record looked up by ID when its packet no longer counts."""
+    return {"replaced": True} if packet_id and packet_id in replaced(connection) else {}
 
 
 def survey(connection, condition, *values):
@@ -403,7 +411,8 @@ def register(commands):
     searching = commands.add_parser("search", help="find passages by ID, quoted phrase, or words", description=(
         "Passages that hold a quoted phrase, or a query of one word or ID, come first and are labeled exact. Passages "
         "that share some of the words follow and are labeled ranked. The counts cover every match in the library. "
-        "The unfinished part names what nobody has read yet."))
+        "The unfinished part names what nobody has read yet. A search for text leaves out findings that later reviewed "
+        "work replaced. A search for the exact ID of such a finding still returns it, with replaced set to true."))
     searching.add_argument("query")
     root.library_option(searching)
     searching.add_argument("--source", metavar="ID", help="search one source")
