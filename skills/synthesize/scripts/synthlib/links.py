@@ -676,7 +676,7 @@ def expand_segments(connection, lead_nos, lead_spans):
     return sorted(candidates)
 
 
-def find_stronger(connection, best, source_id, nearby_nos, search_rest):
+def find_stronger(connection, best, source_id, nearby_nos, remaining):
     """Return opposition that another match leads to and that is stronger than the best behind the hits, or None. The
     row holds the passages that led to it and the records that they touch. Try the next matches first. For sparse opposition, walk once from the
     recorded opposing links and reuse the candidate set without repeating full-text scans."""
@@ -689,7 +689,7 @@ def find_stronger(connection, best, source_id, nearby_nos, search_rest):
         return behind([row["passage_id"]]) if row else None
 
     bound, stronger = best["standing"] if best else UNLISTABLE + 1, None
-    if not bound or not nearby_nos and not search_rest:
+    if not bound or not nearby_nos and not remaining:
         return None
     opposing_count = connection.execute(
         "SELECT count(*) FROM (SELECT 1 FROM current_links WHERE kind IN ('challenges', 'qualifies') LIMIT ?)",
@@ -757,8 +757,8 @@ def find_stronger(connection, best, source_id, nearby_nos, search_rest):
                     for number in rest_batch:
                         if matches_standing(info[number], lead_nos, lead_spans):
                             return behind([info[number]["passage_id"]])
-            if search_rest:
-                found = search_rest(expand_segments(connection, lead_nos, lead_spans), len(nearby_nos))
+            if remaining:
+                found = remaining.best(expand_segments(connection, lead_nos, lead_spans), len(nearby_nos))
                 if found is not None:
                     return behind_number(found)
         return None
@@ -772,7 +772,7 @@ def find_stronger(connection, best, source_id, nearby_nos, search_rest):
             bound, stronger = near["standing"], near
     if not bound:
         return stronger
-    if not search_rest and len(nearby_nos) > NEARBY_BATCH:
+    if not remaining and len(nearby_nos) > NEARBY_BATCH:
         rest_batch = nearby_nos[NEARBY_BATCH:]
         ids = {row["passage_no"]: row["passage_id"] for row in select(
             connection, "SELECT passage_no, passage_id FROM passages WHERE passage_no IN ({})", rest_batch)}
@@ -782,45 +782,44 @@ def find_stronger(connection, best, source_id, nearby_nos, search_rest):
                 bound, stronger = near["standing"], near
                 if not bound:
                     return stronger
-    if search_rest and bound:
+    if remaining and bound:
         recorded = connection.execute("SELECT DISTINCT {} AS standing FROM current_links AS links WHERE kind IN "
                                       "('challenges', 'qualifies') ORDER BY standing".format(STANDING), (source_id,)).fetchall()
         in_source = {row[0] for row in connection.execute(search.IN_SOURCE, (source_id,))} if source_id else None
         for standing in (row["standing"] for row in recorded if row["standing"] < bound):
             candidates = sorted(row[0] for row in connection.execute(LEADS_TO_OPPOSITION, (source_id, standing))
                                 if in_source is None or row[0] in in_source)
-            found = search_rest(candidates, len(first_batch))
+            found = remaining.best(candidates, len(first_batch))
             if found is not None:
                 return behind_number(found)
     return stronger
 
 
-def lost_opposition(connection, recorded, counted, source_id, nearby_nos, search_rest):
+def lost_opposition(connection, recorded, counted, nearby_nos, remaining):
     """Return the recorded rows of opposing records that oppose nothing now that a match leads to. A record that is not
     among the counted rows, because the search shows only the first of several challenges, is not lost."""
     counted, targets, reached = {(row["from_id"], row["kind"]) for row in counted}, {}, {}
     rows = [row for row in recorded if (row["from_id"], row["kind"]) not in counted]
     for row in links_at(connection, "from_id", {row["from_id"] for row in rows}, OPPOSES):
         targets.setdefault((row["from_id"], row["kind"]), []).append(row["to_id"])
-    in_source = {row[0] for row in connection.execute(search.IN_SOURCE, (source_id,))} if source_id else None
 
     def is_reached(target):
         if target not in reached:
             leading = {row[0] for row in connection.execute(LEADS_TO_RECORD, (target,))}
-            reached[target] = not leading.isdisjoint(nearby_nos) or bool(search_rest) and search_rest(
-                sorted(leading if in_source is None else leading & in_source), len(nearby_nos)) is not None
+            reached[target] = not leading.isdisjoint(nearby_nos) or (
+                remaining is not None and remaining.includes_any(leading))
         return reached[target]
     return [row for row in rows if not any(map(is_reached, targets.get((row["from_id"], row["kind"]), ())))]
 
 
-def connect_hits(connection, library, revision, hits, limit, source_id, nearby_nos, search_rest):
+def connect_hits(connection, library, revision, hits, limit, source_id, nearby_nos, remaining):
     """Say what each hit bears on and which study it is from. Make room for a challenge that is not among the hits."""
     shown = [hit["id"] for hit in hits]
 
     def find():
         touched, opposing, best = find_opposition(connection, shown, source_id)
         return touched, opposing, best, find_stronger(
-            connection, best[0] if best else None, source_id, nearby_nos, search_rest)
+            connection, best[0] if best else None, source_id, nearby_nos, remaining)
 
     def find_recorded():
         """Take all opposition to the passages behind both choices, because old links can change what is chosen."""
@@ -829,8 +828,8 @@ def connect_hits(connection, library, revision, hits, limit, source_id, nearby_n
 
     touched, opposing, best, stronger = find()
     opposing = opposing + [stronger] if stronger else opposing
-    lost = lost_opposition(connection, if_nothing_replaced(connection, find_recorded, []), opposing, source_id,
-                           nearby_nos, search_rest)
+    lost = lost_opposition(connection, if_nothing_replaced(connection, find_recorded, []), opposing,
+                           nearby_nos, remaining)
     if stronger:
         best = [stronger]
         touched.update(dict.fromkeys(claims_against(connection, stronger, stronger["touched"])))

@@ -1132,6 +1132,34 @@ class ReplacedReadingTests(LinkFixture):
         self.link(link(far, "supports", "first-holds"))
         self.assertEqual(self.buried(), (other, 1, None))
 
+    def test_only_the_challenge_that_no_far_match_leads_to_is_set_aside(self):
+        first, _, _, other = self.rivals(170)
+        _, (third,) = self.read("third", "Nobody signed the log.")
+        self.link(link(first, "supports", "third-holds"), link(third, "challenges", "third-holds"),
+                  claims=[{**CLAIM, "name": "third-holds"}])
+        new, = self.reread("first", "The crew was equipped.")
+        self.assertEqual(self.buried(), (other, 1, {"challenges": 2, "qualifies": 0}))
+        _, (far,) = self.read("far", LONG_REMARK + " " + LONG_REMARK.replace("kit", "bag") + " Nobody else said so.")
+        self.link(link(far, "supports", "first-holds"))
+        self.assertEqual(self.buried(), (other, 1, {"challenges": 1, "qualifies": 0}))
+        self.link(link(new, "supports", "third-holds"))
+        self.assertEqual(self.buried(), (third, 1, None))
+
+    def test_a_far_match_in_another_source_keeps_no_challenge_in_a_search_of_one_source(self):
+        lines = ["A kit. Kit {}.".format(number) for number in range(170)]
+        source, found = self.read("kits", *lines, LONG_REMARK, LONG_REMARK + " Conditions changed.")
+        _, (one, other) = self.read("doubts", "The log disagrees with that account.", "No record supports that number.")
+        _, (far,) = self.read("far", LONG_REMARK + " Nobody else said so.")
+        self.link(link(found[-2], "supports", "first-holds"), link(found[-1], "supports", "second-holds"),
+                  link(far, "supports", "first-holds"), link(one, "challenges", "first-holds"),
+                  link(other, "challenges", "second-holds"),
+                  claims=[{**CLAIM, "name": name} for name in ("first-holds", "second-holds")])
+        new = self.reread("kits", *lines, "The crew was equipped.", LONG_REMARK + " Conditions changed.")
+        self.link(link(new[-1], "supports", "second-holds"))
+        for flags, aside in (((), None), (("--source", source), {"challenges": 1, "qualifies": 0})):
+            for found in self.searches("kit", "--limit", 3, *flags):
+                self.assertEqual((found["opposition"]["challenges"], found["opposition"].get("set_aside")), (1, aside))
+
     def test_a_challenge_that_a_replaced_finding_had_superseded_does_not_set_another_aside(self):
         _, _, one, other = self.rivals(8)
         _, (late,) = self.read("late", "The log was corrected later.")

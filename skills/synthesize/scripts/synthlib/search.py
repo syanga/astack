@@ -1,5 +1,7 @@
 """Search the passages of one library, open any record by its ID, and report what is still unread."""
 
+from functools import cached_property
+import itertools
 import json
 import math
 import re
@@ -231,6 +233,16 @@ def best_candidate_in_index(connection, phrases, every, exact_count, ranked_coun
     return None
 
 
+def matching_numbers(connection, phrases, every, scopes, ranked_count):
+    """Return the number of every match in the index, in no useful order. A related match can share any word, so the
+    related query finds the exact matches too."""
+    exact_expr, ranked_expr = fts_tiers(phrases, every, exclude_exact=False)
+    condition, scoped = narrow("+rowid", scopes)
+    return (row["rowid"] for row in connection.execute(
+        "SELECT rowid FROM passage_index WHERE passage_index MATCH ?" + condition,
+        (ranked_expr if ranked_count else exact_expr, *scoped)))
+
+
 def scan(connection, phrases, every, scopes, limit):
     """Find the same matches as the index by reading every passage. Its order is a simpler ranking."""
     sought, tiers, found_in = set(every), ([], []), dict.fromkeys(every, 0)
@@ -294,6 +306,22 @@ def best_candidate_in_scan(first, rest, ids):
     return None
 
 
+class RemainingMatches:
+    """Every match of one query, for when some lie past the nearby ones. `best` takes candidates and the number of
+    nearby matches already checked, and returns the best candidate that matches."""
+
+    def __init__(self, best, load_numbers):
+        self.best, self.load_numbers = best, load_numbers
+
+    @cached_property
+    def numbers(self):
+        return frozenset(self.load_numbers())
+
+    def includes_any(self, candidates):
+        """Say whether a candidate matches. The matches are read once, when the first candidates come."""
+        return bool(candidates) and not self.numbers.isdisjoint(candidates)
+
+
 def run_search(arguments):
     phrases, every = read_query(arguments.query)
     library = root.find(arguments.library)
@@ -307,7 +335,7 @@ def run_search(arguments):
         links.set_replaced_apart(connection, named[0]["passage_id"] if named else None)
         if named:
             method, exact, ranked = "id", 1, 0
-            hit_pairs, nearby_nos, search_rest = [(named[0]["passage_id"], "exact")], [], None
+            hit_pairs, nearby_nos, remaining = [(named[0]["passage_id"], "exact")], [], None
         else:
             scopes = [(IN_SOURCE, (arguments.source,))] if arguments.source else []
             window = arguments.limit + NEARBY
@@ -321,16 +349,19 @@ def run_search(arguments):
             nearby_nos = [number for number, _ in labeled[arguments.limit:]]
             if exact + ranked > len(labeled):
                 if method == "fts5":
-                    search_rest = lambda ids, checked_nearby: best_candidate_in_index(
-                        connection, phrases, every, exact, ranked, len(hit_pairs) + checked_nearby, ids)
+                    remaining = RemainingMatches(
+                        lambda ids, checked_nearby: best_candidate_in_index(
+                            connection, phrases, every, exact, ranked, len(hit_pairs) + checked_nearby, ids),
+                        lambda: matching_numbers(connection, phrases, every, scopes, ranked))
                 else:
-                    search_rest = lambda ids, _checked: best_candidate_in_scan(first, rest, ids)
+                    remaining = RemainingMatches(lambda ids, _checked: best_candidate_in_scan(first, rest, ids),
+                                                 lambda: itertools.chain(first, rest))
             else:
-                search_rest = None
+                remaining = None
         hits = [describe_hit(connection, library, revision, passage_id, label)
                 for passage_id, label in hit_pairs]
         connected = links.connect_hits(
-            connection, library, revision, hits, arguments.limit, arguments.source, nearby_nos, search_rest)
+            connection, library, revision, hits, arguments.limit, arguments.source, nearby_nos, remaining)
         unfinished = describe_unfinished(connection, library, arguments.source)
     return {**library.describe(revision), "query": arguments.query, "method": method,
             "counts": {"exact": exact, "ranked": ranked}, **connected, "unfinished": unfinished}
