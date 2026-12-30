@@ -197,11 +197,12 @@ def search_index(connection, phrases, every, scopes, limit):
 
 
 def best_in_ids(connection, expression, ids):
+    counts, _ = narrow("+rowid", [])
     if len(ids) <= CANDIDATE_INLINE:
         row = connection.execute(
-            "SELECT rowid FROM passage_index WHERE passage_index MATCH ? AND +rowid IN ({}) "
+            "SELECT rowid FROM passage_index WHERE passage_index MATCH ? AND +rowid IN ({}){} "
             "ORDER BY bm25(passage_index, 2.0, 1.0), rowid LIMIT 1".format(
-                ",".join(str(int(number)) for number in ids)),
+                ",".join(str(int(number)) for number in ids), counts),
             (expression,)).fetchone()
         return row["rowid"] if row else None
     best = None
@@ -209,8 +210,8 @@ def best_in_ids(connection, expression, ids):
         batch = ids[start:start + CANDIDATE_INLINE]
         row = connection.execute(
             "SELECT rowid, bm25(passage_index, 2.0, 1.0) AS score FROM passage_index "
-            "WHERE passage_index MATCH ? AND +rowid IN ({}) ORDER BY score, rowid LIMIT 1".format(
-                ",".join(str(int(number)) for number in batch)), (expression,)).fetchone()
+            "WHERE passage_index MATCH ? AND +rowid IN ({}){} ORDER BY score, rowid LIMIT 1".format(
+                ",".join(str(int(number)) for number in batch), counts), (expression,)).fetchone()
         if row and (best is None or (row["score"], row["rowid"]) < best):
             best = (row["score"], row["rowid"])
     return best[1] if best else None

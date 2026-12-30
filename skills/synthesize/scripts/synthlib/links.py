@@ -35,6 +35,8 @@ PARTS = {
 RECORD_ID = re.compile(r"[a-z]{3}-[0-9a-f]{12}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 NO_OPPOSITION = "no opposition recorded in this scope"
+SET_ASIDE = ("set_aside counts recorded opposition that does not count here now, because a later reading replaced a "
+             "finding. The dossier and the trace list the links")
 EVIDENCE_LIMIT, UNREAD_LIMIT, ID_BATCH = 5, 20, 500
 SPARSE_OPPOSING_CAP, NEARBY_BATCH = 200, 50
 
@@ -84,7 +86,19 @@ def run_link(arguments):
     with store.writing(library, arguments.expect_revision) as change:
         saved = {part: [save(change, part, where, author, item) for where, item in items]
                  for part, items in parts.items()}
+        name_replaced_ends(change.connection, saved["links"])
     return {**library.describe(change.revision), **saved}
+
+
+def name_replaced_ends(connection, saved):
+    """Add to each saved link the findings at its ends that a later reading replaced."""
+    past = search.replaced(connection)
+    for entry in saved if past else ():
+        ends = connection.execute("""SELECT finding_id, packet_id FROM links JOIN findings
+            ON finding_id IN (from_id, to_id) WHERE link_id = ? ORDER BY finding_id = to_id""", (entry["id"],))
+        replaced = [row["finding_id"] for row in ends if row["packet_id"] in past]
+        if replaced:
+            entry["replaced"] = replaced
 
 
 def save(change, part, where, author, item):
@@ -147,7 +161,8 @@ def select(connection, sql, ids, extra=()):
 
 
 REPLACED_FINDINGS = """CREATE TEMP TABLE replaced_findings (
-  finding_id TEXT PRIMARY KEY, passage_no INTEGER NOT NULL, part INTEGER NOT NULL) WITHOUT ROWID"""
+  finding_id TEXT PRIMARY KEY, passage_no INTEGER NOT NULL, part INTEGER NOT NULL,
+  usual_part INTEGER NOT NULL) WITHOUT ROWID"""
 NO_PART, RELIED_UPON, FULL_PART = 0, 1, 2
 CURRENT_LINKS = """CREATE TEMP VIEW current_links AS SELECT rowid AS position, * FROM links
   WHERE coalesce((SELECT part FROM replaced_findings WHERE finding_id = from_id), {2}) > (
@@ -167,9 +182,43 @@ def set_replaced_apart(connection, looked_up=None):
         connection, "SELECT finding_id, passage_no FROM findings JOIN passages ON passage_id = finding_id "
                     "WHERE packet_id IN ({})", search.replaced(connection))}
     relied = relied_upon(connection, past.keys() - {looked_up})
-    connection.executemany("INSERT INTO replaced_findings VALUES (?, ?, ?)", [
+    connection.executemany("INSERT INTO replaced_findings VALUES (?1, ?2, ?3, ?3)", [
         (finding, number, FULL_PART if finding == looked_up else RELIED_UPON if finding in relied else NO_PART)
         for finding, number in past.items()])
+
+
+def if_nothing_replaced(connection, gather, otherwise):
+    """Return what `gather` finds when every link counts, so that an answer can name what replaced findings took out of
+    it. Without a replaced finding, that is `otherwise`, which `gather` found before."""
+    if connection.execute("SELECT 1 FROM replaced_findings").fetchone() is None:
+        return otherwise
+    connection.execute("UPDATE replaced_findings SET part = {}".format(FULL_PART))
+    try:
+        return gather()
+    finally:
+        connection.execute("UPDATE replaced_findings SET part = usual_part")
+
+
+def describe_set_aside(connection, found, every, limit):
+    """Return the field that lists the opposition, and the other links of replaced findings, that do not count in an
+    answer now. Opposition comes first. Both `found` and `every`, which holds what there would be if nothing was
+    replaced, are lists of links or steps."""
+    now, full = ({row["link_id"] for rows in lists for row in rows} - {None} for lists in (found, every))
+    lost = list(select(
+        connection, "SELECT rowid AS position, * FROM links WHERE link_id IN ({})", full - now))
+    past = {row["finding_id"] for row in select(
+        connection, "SELECT finding_id FROM replaced_findings WHERE finding_id IN ({})",
+        {row[end] for row in lost for end in ("from_id", "to_id")})}
+    entries = [{**outline(row), "replaced": [row[end] for end in ("from_id", "to_id") if row[end] in past]}
+               for row in sorted(lost, key=lambda row: (row["kind"] not in OPPOSES, row["position"]))]
+    entries = [entry for entry in entries if entry["kind"] in OPPOSES or entry["replaced"]]
+    listed = entries[:limit]
+    return {"set_aside": {"links": listed, "not_listed": len(entries) - len(listed)}} if entries else {}
+
+
+def outline(row):
+    return {"from": row["from_id"], "kind": row["kind"], "to": row["to_id"], "reason": row["reason"],
+            "author": row["author"], "link_id": row["link_id"]}
 
 
 def relied_upon(connection, past):
@@ -336,19 +385,23 @@ CONTESTED = """WITH RECURSIVE contested (record) AS (
       SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM contested CROSS JOIN current_links AS links
       ON to_id = record AND kind IN ('derives', 'reports') AND substr(from_id, 1, 3) IN ('clm', 'fnd')
         OR from_id = record AND kind = 'supports')"""
-LEADING_FINDINGS = CONTESTED.format(
-    "SELECT to_id FROM current_links AS links WHERE kind IN ('challenges', 'qualifies') AND {} = ?".format(STANDING)) + """
+LEADING = CONTESTED + """
     SELECT record AS finding FROM contested WHERE substr(record, 1, 3) = 'fnd'
-      AND record NOT IN (SELECT finding_id FROM replaced_findings) UNION
+      AND record NOT IN (SELECT finding_id FROM replaced_findings WHERE part != {full}) UNION
     SELECT from_id FROM contested CROSS JOIN current_links AS links ON to_id = record
     WHERE substr(record, 1, 3) = 'clm' AND substr(from_id, 1, 3) = 'fnd'
       AND kind IN ('supports', 'challenges', 'qualifies')"""
-LEADS_TO_OPPOSITION = """WITH leading AS ({})
+LEADING_FINDINGS = LEADING.format(
+    "SELECT to_id FROM current_links AS links WHERE kind IN ('challenges', 'qualifies') AND {} = ?".format(STANDING),
+    full=FULL_PART)
+LEADING_PASSAGES = """WITH leading AS ({})
     SELECT passage_no FROM leading CROSS JOIN passages ON passage_id = finding UNION
     SELECT other.passage_no FROM leading CROSS JOIN passages AS found ON found.passage_id = finding
     CROSS JOIN passages AS other ON other.source_revision_id = found.source_revision_id
       AND other.channel = found.channel AND other.first <= found.last AND other.last >= found.first
-    WHERE NOT EXISTS (SELECT 1 FROM findings WHERE finding_id = other.passage_id)""".format(LEADING_FINDINGS)
+    WHERE NOT EXISTS (SELECT 1 FROM findings WHERE finding_id = other.passage_id)"""
+LEADS_TO_OPPOSITION = LEADING_PASSAGES.format(LEADING_FINDINGS)
+LEADS_TO_RECORD = LEADING_PASSAGES.format(LEADING.format("VALUES (?)", full=FULL_PART))
 
 
 def opposition_to(connection, records, source_id=None):
@@ -363,8 +416,13 @@ def opposition_to(connection, records, source_id=None):
     return [found[position] for position in sorted(found)]
 
 
-def count_opposition(rows):
-    counts = {kind: len({row["from_id"] for row in rows if row["kind"] == kind}) for kind in OPPOSES}
+def count_opposition(rows, every):
+    """Count the opposing records, and those that `every` adds. It holds rows that count if nothing was replaced."""
+    now, full = ({kind: {row["from_id"] for row in found if row["kind"] == kind} for kind in OPPOSES}
+                 for found in (rows, every))
+    counts, aside = {kind: len(now[kind]) for kind in OPPOSES}, {kind: len(full[kind] - now[kind]) for kind in OPPOSES}
+    if any(aside.values()):
+        return {**counts, "set_aside": aside, "note": SET_ASIDE}
     return counts if any(counts.values()) else {**counts, "note": NO_OPPOSITION}
 
 
@@ -398,8 +456,13 @@ def describe(connection, library, revision, record):
 
 def weigh(connection, library, revision, claim, limit):
     """Set out one claim with its evidence by study. Only the support can be cut short."""
-    supports = links_at(connection, "to_id", [claim["claim_id"]], ("supports",))
-    opposing = opposition_to(connection, [claim["claim_id"]])
+    def bearing():
+        supports = links_at(connection, "to_id", [claim["claim_id"]], ("supports",))
+        return supports, opposition_to(connection, [claim["claim_id"]]), links_at(
+            connection, "to_id", {row["from_id"] for row in supports}, ("supersedes",))
+
+    supports, opposing, _ = found = bearing()
+    every = if_nothing_replaced(connection, bearing, found)
     replaced = replacements(connection, [row["from_id"] for row in supports])
 
     def gather(rows):
@@ -433,7 +496,8 @@ def weigh(connection, library, revision, claim, limit):
             "supports_not_listed": max(0, len(groups) + len(arguments) - limit),
             **{kind: show(rows, *gather(rows)) for kind in OPPOSES
                for rows in [[row for row in opposing if row["kind"] == kind]]},
-            "opposition": count_opposition(opposing)}, {row["from_id"] for row in [*supports, *opposing]}
+            "opposition": count_opposition(opposing, every[1]),
+            **describe_set_aside(connection, found, every, limit)}, {row["from_id"] for row in [*supports, *opposing]}
 
 
 def describe_unread(connection, library, cited):
@@ -531,16 +595,21 @@ def run_trace(arguments):
     with store.reading(library) as (connection, revision):
         start = resolve(connection, library, arguments.record)
         set_replaced_apart(connection, start)
-        (basis, below), (effects, above) = (walk(connection, start, toward) for toward in (True, False))
-        opposing = sorted(links_at(connection, "to_id", below | above, OPPOSES),
-                          key=lambda row: OPPOSES.index(row["kind"]))
+
+        def follow():
+            (basis, below), (effects, above) = (walk(connection, start, toward) for toward in (True, False))
+            return basis, effects, sorted(links_at(connection, "to_id", below | above, OPPOSES),
+                                          key=lambda row: OPPOSES.index(row["kind"]))
+
+        basis, effects, opposing = found = follow()
+        every = if_nothing_replaced(connection, follow, found)
         listed = {"basis": basis[:arguments.limit], "effects": effects[:arguments.limit]}
-        shown = [{"from": row["from_id"], "kind": row["kind"], "to": row["to_id"], "reason": row["reason"],
-                  "author": row["author"], "link_id": row["link_id"]} for row in opposing[:arguments.limit]]
+        shown = [outline(row) for row in opposing[:arguments.limit]]
         mentioned = dict.fromkeys(step[end] for step in [*listed["basis"], *listed["effects"], *shown]
                                   for end in ("from", "to"))
         return {**library.describe(revision), "record": describe(connection, library, revision, start), **listed,
-                "opposition": {**count_opposition(opposing), "links": shown},
+                "opposition": {**count_opposition(opposing, every[2]), "links": shown},
+                **describe_set_aside(connection, found, every, arguments.limit),
                 "not_listed": {"basis": len(basis) - len(listed["basis"]),
                                "effects": len(effects) - len(listed["effects"]),
                                "opposition": len(opposing) - len(shown)},
@@ -553,7 +622,8 @@ def borne_on(connection, passages):
         JOIN passages AS other ON other.source_revision_id = segments.source_revision_id
           AND other.channel = segments.channel AND other.first <= segments.last AND other.last >= segments.first
         JOIN findings ON finding_id = other.passage_id WHERE segments.passage_id IN ({})
-          AND finding_id NOT IN (SELECT finding_id FROM replaced_findings)""", of_type(passages, "seg"))]
+          AND finding_id NOT IN (SELECT finding_id FROM replaced_findings WHERE part != ?)""",
+        of_type(passages, "seg"), (FULL_PART,))]
     touched = dict.fromkeys([passage for passage in passages if passage.startswith("fnd")] + inside)
     touched.update(dict.fromkeys(
         row["to_id"] for row in links_at(connection, "from_id", touched, BEARS_ON) if row["to_id"].startswith("clm")))
@@ -608,11 +678,11 @@ def expand_segments(connection, lead_nos, lead_spans):
 
 def find_stronger(connection, best, source_id, nearby_nos, search_rest):
     """Return opposition that another match leads to and that is stronger than the best behind the hits, or None. The
-    row holds the records that the match touches. Try the next matches first. For sparse opposition, walk once from the
+    row holds the passages that led to it and the records that they touch. Try the next matches first. For sparse opposition, walk once from the
     recorded opposing links and reuse the candidate set without repeating full-text scans."""
     def behind(passages):
         touched, _, best = find_opposition(connection, passages, source_id)
-        return {**best[0], "touched": touched} if best else None
+        return {**best[0], "passages": passages, "touched": touched} if best else None
 
     def behind_number(passage_no):
         row = connection.execute("SELECT passage_id FROM passages WHERE passage_no = ?", (passage_no,)).fetchone()
@@ -725,14 +795,44 @@ def find_stronger(connection, best, source_id, nearby_nos, search_rest):
     return stronger
 
 
+def lost_opposition(connection, recorded, counted, source_id, nearby_nos, search_rest):
+    """Return the recorded rows of opposing records that oppose nothing now that a match leads to. A record that is not
+    among the counted rows, because the search shows only the first of several challenges, is not lost."""
+    counted, targets, reached = {(row["from_id"], row["kind"]) for row in counted}, {}, {}
+    rows = [row for row in recorded if (row["from_id"], row["kind"]) not in counted]
+    for row in links_at(connection, "from_id", {row["from_id"] for row in rows}, OPPOSES):
+        targets.setdefault((row["from_id"], row["kind"]), []).append(row["to_id"])
+    in_source = {row[0] for row in connection.execute(search.IN_SOURCE, (source_id,))} if source_id else None
+
+    def is_reached(target):
+        if target not in reached:
+            leading = {row[0] for row in connection.execute(LEADS_TO_RECORD, (target,))}
+            reached[target] = not leading.isdisjoint(nearby_nos) or bool(search_rest) and search_rest(
+                sorted(leading if in_source is None else leading & in_source), len(nearby_nos)) is not None
+        return reached[target]
+    return [row for row in rows if not any(map(is_reached, targets.get((row["from_id"], row["kind"]), ())))]
+
+
 def connect_hits(connection, library, revision, hits, limit, source_id, nearby_nos, search_rest):
     """Say what each hit bears on and which study it is from. Make room for a challenge that is not among the hits."""
     shown = [hit["id"] for hit in hits]
-    touched, opposing, best = find_opposition(connection, shown, source_id)
-    stronger = find_stronger(connection, best[0] if best else None, source_id, nearby_nos, search_rest)
+
+    def find():
+        touched, opposing, best = find_opposition(connection, shown, source_id)
+        return touched, opposing, best, find_stronger(
+            connection, best[0] if best else None, source_id, nearby_nos, search_rest)
+
+    def find_recorded():
+        """Take all opposition to the passages behind both choices, because old links can change what is chosen."""
+        passages = [passage for row in (stronger, find()[3]) if row for passage in row["passages"]]
+        return opposition_to(connection, borne_on(connection, shown + passages), source_id)
+
+    touched, opposing, best, stronger = find()
+    opposing = opposing + [stronger] if stronger else opposing
+    lost = lost_opposition(connection, if_nothing_replaced(connection, find_recorded, []), opposing, source_id,
+                           nearby_nos, search_rest)
     if stronger:
         best = [stronger]
-        opposing.append(stronger)
         touched.update(dict.fromkeys(claims_against(connection, stronger, stronger["touched"])))
     if limit > 1 and best and best[0]["standing"] < UNLISTABLE and not any(row["from_id"] in shown for row in best):
         hits = hits[:limit - 1] + [search.describe_hit(connection, library, revision, best[0]["from_id"], "linked")]
@@ -770,7 +870,7 @@ def connect_hits(connection, library, revision, hits, limit, source_id, nearby_n
                      for hit in hits],
             "studies": studies,
             "opposition": {"questions": list(dict.fromkeys(row["name"] for row in sorted(questions, key=tuple))),
-                           **count_opposition(opposing)}}
+                           **count_opposition(opposing, lost)}}
 
 
 def register(commands):
