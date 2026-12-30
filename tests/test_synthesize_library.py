@@ -1,5 +1,7 @@
 """Drive the synthesize library commands the way an agent does. Every library lives in a temporary directory."""
 
+from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -718,11 +720,31 @@ class CoverageTests(IntakeFixture):
 
 
 class StorageTests(IntakeFixture):
-    def newer_skill(self, sql="CREATE TABLE later_feature (note TEXT);"):
+    def newer_skill(self, sql="CREATE TABLE later_feature (note TEXT);", reads=""):
+        """Copy the skill and give it one more migration. `reads` is code that its searches run."""
         scripts = self.folder / "newer/scripts"
-        shutil.copytree(SYNTH.parent, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(SYNTH.parent, scripts, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
         (scripts / "synthlib/migrations/0099_later.sql").write_text(sql)
+        with open(scripts / "synthlib/search.py", "a", encoding="utf-8") as module:
+            module.write(reads)
         return scripts / "synth.py"
+
+    @contextmanager
+    def denied_writes(self, *paths):
+        modes = [(path, stat.S_IMODE(path.stat().st_mode)) for path in paths]
+        try:
+            for path, mode in modes:
+                path.chmod(mode & ~0o222)
+            yield
+        finally:
+            for path, mode in reversed(modes):
+                path.chmod(mode)
+
+    def stored(self):
+        """Every file and folder under the data root, with its bytes and the time it last changed."""
+        return {str(path.relative_to(self.root)): (
+            path.stat().st_mtime_ns, None if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest())
+            for path in (self.root, *self.root.rglob("*"))}
 
     def library_folder(self):
         return Path(self.synth("library", "show", "Studio")["path"]).parent
@@ -751,6 +773,69 @@ class StorageTests(IntakeFixture):
         self.add_article()
         broken = self.newer_skill("CREATE TABLE later_feature (note TEXT);\nCREATE TABLE later_feature (note TEXT);")
         self.synth("search", "--library", "Studio", "kit", script=broken, code=6)
+        self.assertEqual(self.synth("search", "--library", "Studio", "kit")["counts"]["exact"], 1)
+
+    def test_an_older_library_on_storage_that_denies_writes_is_read_and_left_as_it_was(self):
+        source = self.add_article()
+        receipt = self.accept(packet(source, 1, 8, [finding("The whole kit cost $630.", 7)]))["receipts"][0]
+        newer = self.newer_skill("""CREATE TABLE later_feature (note TEXT);
+CREATE INDEX later_feature_by_note ON later_feature (note);
+CREATE VIEW later_notes AS SELECT note, passage_id FROM later_feature JOIN passages ON text = note;
+INSERT INTO later_feature VALUES ('The whole kit cost $630.');
+""", reads="""
+def describe_unfinished(connection, library, source_id, known=describe_unfinished):
+    later = [row["passage_id"] for row in connection.execute("SELECT passage_id FROM later_notes")]
+    return {**known(connection, library, source_id), "later": later}
+""")
+        folder = self.library_folder()
+        (folder / "copies").mkdir()
+        for denied in ((folder / "library.sqlite",), (folder,),
+                       (folder / "library.sqlite", folder / "copies", folder, self.root)):
+            with self.subTest(denied=[path.name for path in denied]), self.denied_writes(*denied):
+                before = self.stored()
+                found = self.synth("search", "--library", "Studio", "kit", script=newer)
+                self.assertEqual((found["revision"], found["counts"]["exact"]), (2, 2))
+                self.assertEqual(found["unfinished"]["later"], [receipt["findings"][0]])
+                self.assertEqual(self.open(receipt["findings"][0], script=newer)["quote_check"], "matched")
+                self.assertEqual(self.synth("coverage", "--library", "Studio", script=newer)["counts"]["partial"], 1)
+                self.assertEqual(self.synth("library", "show", "Studio", script=newer)["counts"]["findings"], 1)
+                self.assertEqual(self.stored(), before)
+                refused = self.synth("add", "--library", "Studio", self.write("more.md", "More."), script=newer, code=6)
+                self.assertIn(str(folder), refused["error"])
+                self.assertEqual(self.stored(), before)
+        self.assertEqual(self.synth("search", "--library", "Studio", "kit", script=newer)["unfinished"]["later"],
+                         [receipt["findings"][0]])
+        self.assertEqual(len(list((folder / "copies").glob("*.sqlite"))), 1)
+
+    def test_an_upgrade_that_cannot_be_shown_without_writing_is_refused_and_named(self):
+        self.add_article()
+        folder = self.library_folder()
+        for name, sql in (("changes saved data", "ALTER TABLE sources ADD COLUMN note TEXT;"),
+                          ("is broken", "CREATE TABLE later_feature (note TEXT);\nCREATE TABLE later_feature (a);")):
+            newer = self.newer_skill(sql)
+            with self.subTest(name), self.denied_writes(folder / "library.sqlite", folder):
+                before = self.stored()
+                refused = self.synth("search", "--library", "Studio", "kit", script=newer, code=6)
+                self.assertIn(str(folder / "library.sqlite"), refused["error"])
+                self.assertEqual(self.stored(), before)
+        self.assertEqual(self.synth("search", "--library", "Studio", "kit")["counts"]["exact"], 1)
+
+    def test_a_library_in_a_newer_format_is_refused_on_storage_that_denies_writes_too(self):
+        self.add_article()
+        folder = self.library_folder()
+        self.synth("coverage", "--library", "Studio", script=self.newer_skill())
+        with self.denied_writes(folder / "library.sqlite", folder):
+            before = self.stored()
+            refused = self.synth("search", "--library", "Studio", "kit", code=6)
+            self.assertEqual(refused["unknown_migrations"], ["0099_later.sql"])
+            self.assertEqual(self.stored(), before)
+
+    def test_an_upgrade_that_fails_on_writable_storage_is_an_error_and_leaves_no_copy_behind(self):
+        self.add_article()
+        broken = self.newer_skill("CREATE TABLE migrations (name TEXT);")
+        for _ in range(2):
+            self.synth("search", "--library", "Studio", "kit", script=broken, code=6)
+        self.assertEqual(list((self.library_folder() / "copies").glob("*")), [])
         self.assertEqual(self.synth("search", "--library", "Studio", "kit")["counts"]["exact"], 1)
 
     def test_a_missing_damaged_or_swapped_library_file_is_named_and_not_replaced(self):

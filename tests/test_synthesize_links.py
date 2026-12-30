@@ -888,5 +888,191 @@ class LinkedSearchTests(LinkFixture):
                 self.assertEqual(found["opposition"], {"questions": ["one-pass"], "challenges": 1, "qualifies": 0})
 
 
+class ReplacedReadingTests(LinkFixture):
+    """A review chose a later packet for the same assignment, so the findings of the earlier one no longer count."""
+
+    def setUp(self):
+        super().setUp()
+        self.sources = {}
+        self.paper, (self.held,) = self.read("paper", "The frame held in all forty sessions.")
+        self.team, (self.again,) = self.read("team", "Our frame held too.")
+        self.hallam, (self.contrary,) = self.read("hallam", CONTRARY)
+        self.link(link(self.paper, "reports", "forty"), link(self.team, "reports", "team"),
+                  link(self.hallam, "reports", "hallam"), link(self.held, "supports", "one-pass-is-enough"),
+                  link(self.again, "supports", "one-pass-is-enough"),
+                  link(self.contrary, "challenges", "one-pass-is-enough", "The view was blocked."),
+                  questions=[QUESTION], claims=[CLAIM], studies=[FORTY, HALLAM, {"name": "team", "text": "Ten days."}])
+
+    def read(self, name, *lines):
+        """Save one source and one finding for each line, under an assignment label that a review can settle."""
+        self.sources[name] = self.add(self.write(name + ".md", "\n".join(lines) + "\n"), "--locator", name + ".md")
+        return self.sources[name]["source_id"], self.accept(self.reading(name, *lines))["receipts"][0]["findings"]
+
+    def reading(self, name, *lines):
+        size = self.sources[name]["extent"][0]["last"]
+        return packet(self.sources[name], 1, size, [finding(line, number, kind="reported result")
+                                                    for number, line in enumerate(lines, 1)], assignment=name)
+
+    def reread(self, name, line, chosen=None):
+        """Hold another reading of a source and settle it with a review of it or of the chosen one. Return the
+        findings that the review saved."""
+        held = self.accept(self.reading(name, line), code=5)["receipts"][0]
+        return self.accept(self.reading(name, chosen or line), flags=(
+            "--reason", "The first reading was wrong.", "--assignment-version", held["assignment_version"]
+        ))["receipts"][0]["findings"]
+
+    def search(self, query, *flags, **options):
+        return self.synth("search", "--library", "Studio", *flags, query, **options)
+
+    def searches(self, query, *flags):
+        """Search with the index and without it."""
+        found = [self.search(query, *flags),
+                 self.search(query, *flags, env=self.environment(PYTHONPATH=python_path_without_fts5(self.folder)))]
+        self.assertEqual([result["method"] for result in found], ["fts5", "scan"])
+        return found
+
+    def ends(self, steps):
+        return {(step["from"], step["kind"], step["to"]) for step in steps}
+
+    def test_a_replaced_finding_leaves_the_claim_and_the_other_evidence_stays(self):
+        before = self.claim()
+        self.assertEqual((before["independent_studies"], before["opposition"]["challenges"]), (2, 1))
+        new, = self.reread("team", "Our frame slipped twice.")
+        claim = self.claim()
+        self.assertEqual((claim["independent_studies"], self.evidence(claim["supports"])), (1, [self.held]))
+        self.assertEqual(self.evidence(claim["challenges"]), [self.contrary])
+        self.assertNotIn(self.again, json.dumps(self.trace("one-pass-is-enough")))
+        self.link(link(new, "challenges", "one-pass-is-enough"))
+        claim = self.claim()
+        self.assertEqual((claim["independent_studies"], self.evidence(claim["supports"])), (1, [self.held]))
+        self.assertEqual(self.evidence(claim["challenges"]), [self.contrary, new])
+
+    def test_a_replaced_challenge_is_in_no_current_answer(self):
+        for found in self.searches("frame held", "--limit", 3):
+            self.assertEqual((found["hits"][-1]["id"], found["opposition"]["challenges"]), (self.contrary, 1))
+        self.reread("hallam", "Viewers kept sight of the part.")
+        for found in self.searches("frame held", "--limit", 3):
+            self.assertNotIn(self.contrary, [hit["id"] for hit in found["hits"]])
+            self.assertEqual(found["opposition"], {"questions": ["one-pass"], "challenges": 0, "qualifies": 0,
+                                                   "note": "no opposition recorded in this scope"})
+        claim = self.claim()
+        self.assertEqual((claim["challenges"], claim["opposition"]["challenges"]), ([], 0))
+        self.assertEqual(claim["independent_studies"], 2)
+        for start in ("one-pass-is-enough", self.held, "forty"):
+            self.assertEqual(self.trace(start)["opposition"]["challenges"], 0, start)
+
+    def test_a_replaced_finding_no_longer_lends_its_claim_to_the_text_it_was_read_in(self):
+        segment = next(hit["id"] for hit in self.search("Our frame", "--limit", 20)["hits"]
+                       if hit["type"] == "segment" and hit["source_id"] == self.team)
+        self.assertEqual(self.search(segment)["opposition"]["questions"], ["one-pass"])
+        _, (recap,) = self.read("recap", "Ten days went well.")
+        self.link(link(self.contrary, "challenges", self.again), link(recap, "derives", self.again))
+        self.reread("team", "Our frame slipped twice.")
+        for found in (self.search(segment), *self.searches("too")):
+            self.assertEqual([hit["id"] for hit in found["hits"]], [segment])
+            self.assertEqual((found["opposition"]["questions"], found["opposition"]["challenges"]), ([], 0))
+
+    def test_a_challenge_to_a_replaced_finding_does_not_hide_a_current_one_behind_a_buried_match(self):
+        self.read("kits", *["A kit. Kit {}.".format(number) for number in range(90)])
+        remark = "This long remark about tripods, lenses, benches, cables, lamps, and tape says in passing that the " \
+                 "crew had a kit on the bench for all of that week."
+        _, (low,) = self.read("remark", remark)
+        _, (recap,) = self.read("recap", "The crew was equipped.")
+        _, (lower,) = self.read("later", remark + " Nobody weighed, named, or priced any of it, then or later on.")
+        _, (doubt,) = self.read("doubt", "The bench was bare.")
+        self.link(link(self.contrary, "challenges", low), link(recap, "derives", low), link(doubt, "challenges", lower))
+        for found in self.searches("kit", "--limit", 3):
+            self.assertEqual((found["hits"][-1]["id"], found["opposition"]["challenges"]), (self.contrary, 1))
+        self.reread("remark", "The crew was equipped.")
+        for found in self.searches("kit", "--limit", 3):
+            self.assertEqual((found["hits"][-1]["id"], found["opposition"]["challenges"]), (doubt, 1))
+
+    def test_evidence_that_derives_from_a_replaced_finding_does_not_become_an_independent_study(self):
+        _, (recap,) = self.read("recap", "The forty sessions went well.")
+        self.link(link(self.sources["recap"]["source_id"], "reports", "blog"), link(recap, "derives", self.held),
+                  link(recap, "supports", "one-pass-is-enough"), studies=[{"name": "blog", "text": "A blog."}])
+        self.assertEqual(self.claim()["independent_studies"], 2)
+        new, = self.reread("paper", "The frame held in thirty-nine sessions.")
+        self.link(link(new, "supports", "one-pass-is-enough"))
+        claim = self.claim()
+        self.assertEqual(claim["independent_studies"], 2)
+        self.assertEqual([{study["study"] for study in group["studies"]} for group in claim["supports"]],
+                         [{"team"}, {"forty"}])
+        self.assertEqual(set(self.evidence(claim["supports"])), {self.again, recap, new})
+        hit, = self.search(recap, "--limit", 1)["hits"]
+        self.assertEqual((hit["study"], hit["dependence"]), ("forty", "known"))
+
+    def test_a_challenge_to_a_replaced_finding_counts_only_against_what_still_relies_on_it(self):
+        _, (doubt,) = self.read("doubt", "The forty sessions were never logged.")
+        _, (recap, premise, apart) = self.read("recap", "Forty went well.", "It rests on them.", "The kit was cheap.")
+        self.link(link(doubt, "challenges", self.held), link(recap, "derives", self.held),
+                  link(self.held, "supports", premise), link(recap, "supports", "recap-holds"),
+                  link(premise, "supports", "premise-holds"), link(apart, "supports", "cheap"),
+                  claims=[{**CLAIM, "name": name} for name in ("recap-holds", "premise-holds", "cheap")])
+        self.assertEqual(self.evidence(self.claim()["challenges"]), [self.contrary, doubt])
+        self.reread("paper", "The frame held in thirty-nine sessions.")
+        self.assertEqual(self.evidence(self.claim()["challenges"]), [self.contrary])
+        for name in ("recap-holds", "premise-holds"):
+            self.assertEqual(self.evidence(self.claim(name)["challenges"]), [doubt], name)
+        self.assertEqual(self.claim("cheap")["opposition"]["note"], "no opposition recorded in this scope")
+        self.assertEqual(self.search(recap)["hits"][-1]["id"], doubt)
+        found = self.trace("recap-holds")
+        self.assertIn((recap, "derives", self.held), self.ends(found["basis"]))
+        self.assertEqual({record["id"]: record.get("replaced") for record in found["records"]
+                          if record["id"] in (recap, self.held)}, {recap: None, self.held: True})
+
+    def test_a_replaced_finding_that_nothing_relies_on_is_on_no_way_through_the_links(self):
+        _, (doubt,) = self.read("doubt", "Nobody logged the ten days.")
+        self.link(link(self.again, "derives", self.held), link(doubt, "challenges", self.again))
+        self.assertEqual(self.trace(self.held)["opposition"]["challenges"], 2)
+        self.reread("team", "Our frame slipped twice.")
+        for start in (self.held, self.team):
+            found = self.trace(start)
+            self.assertNotIn(self.again, json.dumps(found))
+            self.assertNotIn(doubt, json.dumps(found))
+        self.assertEqual(self.trace(self.held)["opposition"]["challenges"], 1)
+
+    def test_a_replaced_finding_no_longer_replaces_other_evidence(self):
+        self.link(link(self.contrary, "supersedes", self.held))
+        self.assertEqual(self.claim()["independent_studies"], 1)
+        self.reread("hallam", "Viewers kept sight of the part.")
+        claim = self.claim()
+        self.assertEqual(claim["independent_studies"], 2)
+        self.assertNotIn("superseded_by", claim["supports"][0]["evidence"][0])
+
+    def test_a_replaced_finding_keeps_its_links_where_it_is_looked_up(self):
+        self.link(exclusions=[{"question": "one-pass", "record": self.again, "reason": "Nobody filmed it."}])
+        self.reread("team", "Our frame slipped twice.")
+        hit, last = self.search(self.again)["hits"]
+        self.assertEqual((hit["id"], hit["replaced"], hit["study"]), (self.again, True, "team"))
+        self.assertEqual([(entry["kind"], entry["to"]) for entry in hit["relations"]],
+                         [("supports", "one-pass-is-enough")])
+        self.assertEqual((last["id"], last.get("replaced")), (self.contrary, None))
+        found = self.trace(self.again)
+        self.assertTrue(found["record"]["replaced"])
+        self.assertIn((self.again, "supports", self.claim()["claim_id"]), self.ends(found["effects"]))
+        excluded, = self.dossier()["exclusions"]
+        self.assertEqual((excluded["record"], excluded["text"], excluded["replaced"]),
+                         (self.again, "Our frame held too.", True))
+
+    def test_a_reading_that_a_review_chooses_again_counts_again(self):
+        before = self.claim()
+        self.reread("team", "Our frame slipped twice.")
+        self.assertNotEqual(self.claim(), before)
+        self.reread("team", "Our frame held again.", chosen="Our frame held too.")
+        self.assertEqual(self.claim(), before)
+
+    def test_a_library_with_links_and_no_assignments_gains_them_and_keeps_both(self):
+        before = self.dossier()
+        with closing(sqlite3.connect(self.synth("library", "show", "Studio")["path"])) as connection, connection:
+            for kind, name in (("VIEW", "open_holds"), ("VIEW", "assignment_states"), ("TABLE", "assignment_steps"),
+                               ("TABLE", "held_packets"), ("TABLE", "assignments")):
+                connection.execute("DROP {} {}".format(kind, name))
+            connection.execute("DELETE FROM migrations WHERE name = '0002_assignments.sql'")
+        self.assertEqual(self.dossier(), before)
+        self.reread("team", "Our frame slipped twice.")
+        self.assertEqual(self.claim()["independent_studies"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

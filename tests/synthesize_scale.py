@@ -1,6 +1,7 @@
 """Time the synthesize library commands on a generated library in a temporary directory."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
 import math
@@ -17,7 +18,8 @@ import tempfile
 import time
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "skills/synthesize/scripts"
-LIMITS = {"search": ("p95_ms", 500), "accept": ("max_ms", 5000), "dossier": ("p95_ms", 1000)}
+LIMITS = {"search": ("p95_ms", 500), "accept": ("max_ms", 5000), "contended-accept": ("max_ms", 30000),
+          "dossier": ("p95_ms", 1000)}
 AGAINST_LIMIT_MS, AGAINST_RATIO = 750, 1.2
 FINDINGS_PER_SOURCE = 40
 NO_FTS5 = '''
@@ -207,6 +209,63 @@ class Scale:
             times.append(elapsed)
         return times
 
+    def stage_packets(self, count, size):
+        """Hand out `count` ranges that nobody read, and write the packet of a reader who read each one."""
+        assigned = self.command("assign", "--library", "Scale", "--readers", count, "--size", size)[1]["assigned"]
+        if len(assigned) != count:
+            raise SystemExit("{} ranges were handed out, not {}. Use a larger library.".format(len(assigned), count))
+        parts, files = dict(self.sources), []
+        for entry in assigned:
+            lines = [line for line in range(entry["first"], entry["last"] + 1) if line % 2][:3]
+            files.append(self.folder / "{}.json".format(entry["assignment"]))
+            files[-1].write_text(json.dumps({**entry["packet"], "findings": [
+                {"anchor": {"channel": "text", "first": line, "last": line}, "kind": "quotation",
+                 "text": parts[entry["source_revision_id"]][line // 2][:200]} for line in lines]}))
+        return files
+
+    def race(self, files, writers):
+        """Offer every packet twice, by two writers where there are two, each in its own accept command. Return the
+        time until every command ended, and the packets that were lost and that were stored more than once."""
+        turns = [[] for _ in range(writers)]
+        for number, file in enumerate(files):
+            turns[number % writers].append(file)
+            turns[(number + 1) % writers].append(file)
+        before = self.command("library", "show", "Scale")[1]
+
+        def offer(turn):
+            return [(file, subprocess.run([sys.executable, str(self.scripts / "synth.py"), "accept", "--library", "Scale", str(file)],
+                                          capture_output=True, text=True, env=self.environment)) for file in turn]
+        started = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=writers) as pool:
+            offers = [offer for turn in pool.map(offer, turns) for offer in turn]
+        elapsed = (time.perf_counter() - started) * 1000
+        receipts = {file: [] for file in files}
+        for file, result in offers:
+            if result.returncode == 0:
+                receipts[file].append(json.loads(result.stdout)["receipts"][0])
+        after = self.command("library", "show", "Scale")[1]
+        lost = sum(len(found) < 2 or not any(receipt["status"] == "accepted" for receipt in found)
+                   for found in receipts.values())
+        repeated = sum(len({receipt["receipt_id"] for receipt in found}) > 1
+                       or sum(receipt["status"] == "accepted" for receipt in found) > 1 for found in receipts.values())
+        stored = after["counts"]["packets"] - before["counts"]["packets"]
+        moved = after["revision"] - before["revision"]
+        return elapsed, lost + max(0, len(files) - stored), repeated + max(0, stored - len(files), moved - len(files))
+
+    def measure_contended_accept(self, writers, packets, repeat):
+        """Time one writer and many writers in turn, each on its own new packets, so both see the same machine."""
+        one, many, lost, repeated = [], [], 0, 0
+        lines = min(2 * len(part) - 1 for _, part in self.sources)
+        size = lines // -(-2 * repeat * packets // len(self.sources))
+        if size < 1:
+            raise SystemExit("the library is too small for {} runs of {} packets".format(2 * repeat, packets))
+        for _ in range(repeat):
+            for times, count in ((one, 1), (many, writers)):
+                elapsed, missing, extra = self.race(self.stage_packets(packets, size), count)
+                times.append(elapsed)
+                lost, repeated = lost + missing, repeated + extra
+        return one, many, lost, repeated
+
 
 def summary(times):
     ordered = sorted(times)
@@ -222,13 +281,18 @@ def main():
     parser.add_argument("--claims", type=int, default=0)
     parser.add_argument("--links", type=int, default=0)
     parser.add_argument("--measure", action="append", required=True,
-                        choices=("search", "accept", "search-without-fts5", "dossier"))
+                        choices=("search", "accept", "search-without-fts5", "contended-accept", "dossier"))
     parser.add_argument("--against", type=Path, metavar="CHECKOUT",
                         help="time each search on this checkout too, on the same library before its links")
+    parser.add_argument("--writers", type=int, default=8, help="accept commands that run at one time")
+    parser.add_argument("--packets", type=int, default=200, help="packets in one contended run")
+    parser.add_argument("--repeat", type=int, default=5, help="contended runs, each paired with a one-writer run")
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args()
     if bool(arguments.claims) != bool(arguments.links) or "dossier" in arguments.measure and not arguments.links:
         parser.error("--claims and --links go together, and the dossier needs both")
+    if arguments.links and "contended-accept" in arguments.measure:
+        parser.error("contended-accept hands out unread ranges, and --links needs every range read")
     with tempfile.TemporaryDirectory(prefix="synthesize scale ") as temporary:
         folder, parent = Path(temporary).resolve(), None
         scale = Scale(folder, arguments.against.resolve() / SCRIPTS.relative_to(SCRIPTS.parents[2])
@@ -258,9 +322,16 @@ def main():
                 times, before = scale.measure_search_against(parent)
                 report["results"]["search_at_parent"] = summary(before)
                 report["results"]["search_added"] = summary([new - old for new, old in zip(times, before)])
+            elif name == "contended-accept":
+                one, times, lost, repeated = scale.measure_contended_accept(
+                    arguments.writers, arguments.packets, arguments.repeat)
+                report["results"]["one-writer-accept"] = {**summary(one), "each_ms": [round(time) for time in one]}
+                contended = {"writers": arguments.writers, "packets": arguments.packets,
+                             "offers": 2 * arguments.packets, "lost": lost, "repeated": repeated,
+                             "each_ms": [round(time) for time in times]}
             else:
                 times = getattr(scale, "measure_" + name)()
-            report["results"][name] = summary(times)
+            report["results"][name] = {**summary(times), **(contended if name == "contended-accept" else {})}
         path = Path(scale.command("library", "show", "Scale")[1]["path"])
         report["library_megabytes"] = round(path.stat().st_size / 1e6, 1)
     results, limits = report["results"], dict(LIMITS)
@@ -270,6 +341,8 @@ def main():
         limits["search"] = ("p95_ms", min(AGAINST_LIMIT_MS, AGAINST_RATIO * results["search_at_parent"]["p95_ms"]))
     failures = ["{} {} is over {:.0f} ms".format(name, field, limit) for name, (field, limit) in limits.items()
                 if name in results and results[name][field] > limit]
+    failures += ["contended-accept {} {} packets".format(field, results["contended-accept"][field])
+                 for field in ("lost", "repeated") if results.get("contended-accept", {}).get(field)]
     report["failures"] = failures
     arguments.out.parent.mkdir(parents=True, exist_ok=True)
     arguments.out.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")

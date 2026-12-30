@@ -109,7 +109,7 @@ def open_passage(connection, library, row):
     context = [{**outline(part), "text": part["text"]}
                for part in overlapping_segments(connection, row["source_revision_id"], around)
                if part["passage_id"] != row["passage_id"]]
-    return {**passage, "passages": context, "source": {
+    return {**passage, **history_mark(connection, passage.get("receipt_id")), "passages": context, "source": {
         **describe_source(connection, library, row["source_revision_id"]),
         "original": describe_original(library, revision)}}
 
@@ -139,7 +139,8 @@ def open_source(connection, library, row):
 def open_packet(connection, library, row):
     findings = connection.execute("SELECT finding_id FROM findings WHERE packet_id = ? ORDER BY rowid",
                                   (row["packet_id"],))
-    return {"packet": json.loads(row["packet"]), "findings": [finding["finding_id"] for finding in findings]}
+    return {**history_mark(connection, row["packet_id"]), "packet": json.loads(row["packet"]),
+            "findings": [finding["finding_id"] for finding in findings]}
 
 
 def words(text):
@@ -163,8 +164,9 @@ IN_SOURCE = "SELECT passage_no FROM passages JOIN source_revisions USING (source
 
 
 def narrow(column, scopes):
-    """Return the condition that keeps the passages that every scope selects, and its values."""
-    return ("".join(" AND {} IN ({})".format(column, sql) for sql, _ in scopes),
+    """Return the condition that keeps the passages that count and that every scope selects, and its values."""
+    return (" AND {} NOT IN (SELECT passage_no FROM replaced_findings)".format(column)
+            + "".join(" AND {} IN ({})".format(column, sql) for sql, _ in scopes),
             [value for _, values in scopes for value in values])
 
 
@@ -277,6 +279,8 @@ def describe_hit(connection, library, revision, passage_id, label):
            "title": source["title"], "role": source["role"], "later_revision": source["later_revision"]}
     if len(hit["text"]) > TEXT_LIMIT:
         hit.update(text=hit["text"][:TEXT_LIMIT], truncated=True)
+    if connection.execute("SELECT 1 FROM replaced_findings WHERE finding_id = ?", (passage_id,)).fetchone():
+        hit["replaced"] = True
     return hit
 
 
@@ -299,6 +303,7 @@ def run_search(arguments):
             "SELECT passage_id FROM passages JOIN source_revisions USING (source_revision_id) "
             "WHERE passage_id = ? AND text IS NOT NULL AND source_id = coalesce(?, source_id)",
             (arguments.query.strip().lower(), arguments.source)).fetchall()
+        links.set_replaced_apart(connection, named[0]["passage_id"] if named else None)
         if named:
             method, exact, ranked = "id", 1, 0
             hit_pairs, nearby_nos, search_rest = [(named[0]["passage_id"], "exact")], [], None
@@ -341,17 +346,46 @@ def overlaps(one, other):
         (one["last"] is None or other["first"] <= one["last"])
 
 
-def subtract(extent, spans):
-    """Return the parts of the extent that no span holds. An unknown end stays open."""
-    left, position = [], extent["first"]
-    matching = [span for span in spans if span["channel"] == extent["channel"]]
-    for span in sorted(matching, key=lambda span: span["first"]):
+def remainder(whole, spans):
+    """Return the parts of one range that no span holds. A span without an end holds everything after its start."""
+    left, position, end = [], whole["first"], whole["last"]
+    for span in sorted((span for span in spans if span["channel"] == whole["channel"]), key=lambda span: span["first"]):
+        if position is None or end is not None and position > end:
+            break
         if span["first"] > position:
-            left.append({"channel": extent["channel"], "first": position, "last": span["first"] - 1})
-        position = max(position, span["last"] + 1)
-    if extent["last"] is None or position <= extent["last"]:
-        left.append({"channel": extent["channel"], "first": position, "last": extent["last"]})
+            last = span["first"] - 1 if end is None else min(span["first"] - 1, end)
+            left.append({"channel": whole["channel"], "first": position, "last": last})
+        position = None if span["last"] is None else max(position, span["last"] + 1)
+    if position is not None and (end is None or position <= end):
+        left.append({"channel": whole["channel"], "first": position, "last": end})
     return left
+
+
+def replaced(connection):
+    """Return the packets that no longer count. A packet counts until packets that were chosen after it, under the same
+    assignment and in the same source revision, account for all of its ranges, as read or as gaps."""
+    rows = connection.execute(
+        """SELECT packet_id, assignment, source_revision_id, (
+             SELECT coalesce(max(version), 0) FROM assignment_steps AS step
+             WHERE step.assignment = packets.assignment AND step.packet_id = packets.packet_id) AS turn
+           FROM packets WHERE assignment IN (SELECT assignment FROM packets GROUP BY assignment HAVING count(*) > 1)
+           ORDER BY turn DESC""").fetchall()
+    ranges, later, found = {row["packet_id"]: [] for row in rows}, {}, set()
+    if rows:
+        for span in connection.execute("SELECT packet_id, channel, first, last FROM coverage"):
+            if span["packet_id"] in ranges:
+                ranges[span["packet_id"]].append(span)
+    for row in rows:
+        newer = later.setdefault((row["assignment"], row["source_revision_id"]), [])
+        if not any(remainder(span, newer) for span in ranges[row["packet_id"]]):
+            found.add(row["packet_id"])
+        newer += ranges[row["packet_id"]]
+    return found
+
+
+def history_mark(connection, packet_id):
+    """Return the field that marks a record looked up by ID when its packet no longer counts."""
+    return {"replaced": True} if packet_id and packet_id in replaced(connection) else {}
 
 
 def survey(connection, condition, *values):
@@ -363,8 +397,9 @@ def survey(connection, condition, *values):
         if row["source_revision_id"] in extents:
             extents[row["source_revision_id"]].append(
                 {name: row[name] for name in ("channel", "unit", "first", "last")})
+    past = replaced(connection)
     for row in connection.execute("SELECT * FROM coverage ORDER BY first"):
-        if row["source_revision_id"] in read:
+        if row["source_revision_id"] in read and row["packet_id"] not in past:
             span = {name: row[name] for name in ("channel", "first", "last")}
             if row["gap_reason"] is None:
                 read[row["source_revision_id"]].append(span)
@@ -376,7 +411,7 @@ def survey(connection, condition, *values):
 
 
 def compare(row, extents, read, gaps):
-    unread = [span for extent in extents for span in subtract(extent, read)]
+    unread = [span for extent in extents for span in remainder(extent, read)]
     if row["role"] == "synthesis":
         state, unread = "synthesis", []
     elif not extents:
@@ -450,7 +485,8 @@ def register(commands):
         "library. The opposition counts cover the hits. When a match further down leads to a stronger challenge, they "
         "include that one too. A hit is known when at least one of its original studies is, and its unknown_studies "
         "give the reason for each study that is not. "
-        "The unfinished part names what nobody has read yet."))
+        "The unfinished part names what nobody has read yet. A search for text leaves out findings that later reviewed "
+        "work replaced. A search for the exact ID of such a finding still returns it, with replaced set to true."))
     searching.add_argument("query")
     root.library_option(searching)
     searching.add_argument("--source", metavar="ID", help="search one source")

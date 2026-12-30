@@ -146,9 +146,55 @@ def select(connection, sql, ids, extra=()):
         yield from connection.execute(sql.format(", ".join("?" * len(batch))), (*batch, *extra))
 
 
+REPLACED_FINDINGS = """CREATE TEMP TABLE replaced_findings (
+  finding_id TEXT PRIMARY KEY, passage_no INTEGER NOT NULL, part INTEGER NOT NULL) WITHOUT ROWID"""
+NO_PART, RELIED_UPON, FULL_PART = 0, 1, 2
+CURRENT_LINKS = """CREATE TEMP VIEW current_links AS SELECT rowid AS position, * FROM links
+  WHERE coalesce((SELECT part FROM replaced_findings WHERE finding_id = from_id), {2}) > (
+      kind IN ('challenges', 'qualifies', 'supersedes') OR kind = 'supports' AND substr(to_id, 1, 3) = 'clm')
+    AND coalesce((SELECT part FROM replaced_findings WHERE finding_id = to_id), {2}) > {0}""".format(
+    NO_PART, RELIED_UPON, FULL_PART)
+
+
+def set_replaced_apart(connection, looked_up=None):
+    """Give this connection the findings of replaced packets, and the links that count without them. A replaced finding
+    bears on no claim, and opposes and supersedes nothing. When a record that counts relies on it, its studies and the
+    disputes about it still reach that record. A replaced finding that was looked up by ID keeps its own links."""
+    connection.execute("PRAGMA temp_store = MEMORY")
+    connection.execute(REPLACED_FINDINGS)
+    connection.execute(CURRENT_LINKS)
+    past = {row["finding_id"]: row["passage_no"] for row in select(
+        connection, "SELECT finding_id, passage_no FROM findings JOIN passages ON passage_id = finding_id "
+                    "WHERE packet_id IN ({})", search.replaced(connection))}
+    relied = relied_upon(connection, past.keys() - {looked_up})
+    connection.executemany("INSERT INTO replaced_findings VALUES (?, ?, ?)", [
+        (finding, number, FULL_PART if finding == looked_up else RELIED_UPON if finding in relied else NO_PART)
+        for finding, number in past.items()])
+
+
+def relied_upon(connection, past):
+    """Return the replaced findings that a record which counts relies on, directly or through other replaced ones."""
+    basis, left = {}, []
+    for row in (*select(connection, "SELECT to_id AS record, from_id AS basis FROM links WHERE from_id IN ({}) "
+                                    "AND kind = 'supports' AND substr(to_id, 1, 3) = 'fnd'", past),
+                *select(connection, "SELECT from_id AS record, to_id AS basis FROM links WHERE to_id IN ({}) "
+                                    "AND kind IN ('derives', 'reports')", past)):
+        if row["record"] in past:
+            basis.setdefault(row["record"], set()).add(row["basis"])
+        else:
+            left.append(row["basis"])
+    found = set()
+    while left:
+        finding = left.pop()
+        if finding not in found:
+            found.add(finding)
+            left += basis.get(finding, ())
+    return found
+
+
 def links_at(connection, end, ids, kinds):
     """Return the links of these kinds whose `end` is one of the records, oldest first."""
-    found = select(connection, "SELECT rowid AS position, * FROM links WHERE {} IN ({{}}) AND kind IN ({})".format(
+    found = select(connection, "SELECT * FROM current_links WHERE {} IN ({{}}) AND kind IN ({})".format(
         end, ", ".join("'{}'".format(kind) for kind in kinds)), ids)
     return sorted(found, key=lambda row: row["position"])
 
@@ -274,26 +320,27 @@ def replacements(connection, records):
 
 UNLISTABLE = 4
 STANDING = """coalesce((SELECT CASE WHEN source_id != coalesce(?, source_id) THEN {0}
-      ELSE (links.kind = 'qualifies') + 2 * EXISTS (SELECT 1 FROM links AS newer
+      ELSE (links.kind = 'qualifies') + 2 * EXISTS (SELECT 1 FROM current_links AS newer
         WHERE newer.kind = 'supersedes' AND newer.to_id IN (links.from_id, source_id)) END
     FROM passages JOIN source_revisions USING (source_revision_id) WHERE passage_id = links.from_id), {0})""".format(
     UNLISTABLE)
 RELIED_ON = """WITH RECURSIVE relied_on (record) AS (
       SELECT * FROM (VALUES {{}}) UNION
-      SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM relied_on CROSS JOIN links
+      SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM relied_on CROSS JOIN current_links AS links
       ON from_id = record AND kind IN ('derives', 'reports') AND substr(to_id, 1, 3) IN ('clm', 'fnd')
         OR to_id = record AND kind = 'supports')
-    SELECT links.rowid AS position, links.*, {} AS standing FROM relied_on CROSS JOIN links ON to_id = record
+    SELECT links.*, {} AS standing FROM relied_on CROSS JOIN current_links AS links ON to_id = record
     WHERE kind IN ('challenges', 'qualifies')""".format(STANDING)
 CONTESTED = """WITH RECURSIVE contested (record) AS (
       {} UNION
-      SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM contested CROSS JOIN links
+      SELECT CASE record WHEN from_id THEN to_id ELSE from_id END FROM contested CROSS JOIN current_links AS links
       ON to_id = record AND kind IN ('derives', 'reports') AND substr(from_id, 1, 3) IN ('clm', 'fnd')
         OR from_id = record AND kind = 'supports')"""
 LEADING_FINDINGS = CONTESTED.format(
-    "SELECT to_id FROM links WHERE kind IN ('challenges', 'qualifies') AND {} = ?".format(STANDING)) + """
-    SELECT record AS finding FROM contested WHERE substr(record, 1, 3) = 'fnd' UNION
-    SELECT from_id FROM contested CROSS JOIN links ON to_id = record
+    "SELECT to_id FROM current_links AS links WHERE kind IN ('challenges', 'qualifies') AND {} = ?".format(STANDING)) + """
+    SELECT record AS finding FROM contested WHERE substr(record, 1, 3) = 'fnd'
+      AND record NOT IN (SELECT finding_id FROM replaced_findings) UNION
+    SELECT from_id FROM contested CROSS JOIN current_links AS links ON to_id = record
     WHERE substr(record, 1, 3) = 'clm' AND substr(from_id, 1, 3) = 'fnd'
       AND kind IN ('supports', 'challenges', 'qualifies')"""
 LEADS_TO_OPPOSITION = """WITH leading AS ({})
@@ -335,7 +382,7 @@ def describe(connection, library, revision, record):
         hit = search.describe_hit(connection, library, revision, record, None)
         shown = {name: hit[name] for name in (
             "kind", "text", "conditions", "limits", "quote_check", "locator", "title", "source_id",
-            "source_revision_id", "source_revision", "later_revision", "truncated") if name in hit}
+            "source_revision_id", "source_revision", "later_revision", "truncated", "replaced") if name in hit}
     elif kind == "source":
         latest = connection.execute(
             "SELECT source_revision_id FROM source_revisions WHERE source_id = ? ORDER BY revision DESC LIMIT 1",
@@ -410,6 +457,7 @@ def describe_unread(connection, library, cited):
 def run_dossier(arguments):
     library = root.find(arguments.library)
     with store.reading(library) as (connection, revision):
+        set_replaced_apart(connection)
         questions = connection.execute("""SELECT question_id, name AS question, text, (
             SELECT count(*) FROM claims WHERE claims.question_id = questions.question_id) AS claims
             FROM questions ORDER BY rowid""").fetchall()
@@ -430,7 +478,7 @@ def run_dossier(arguments):
                 "claims": [claim for claim, _ in weighed],
                 "exclusions": [{"record": row["record_id"], "reason": row["reason"], "author": row["author"], **{
                     name: value for name, value in describe(connection, library, revision, row["record_id"]).items()
-                    if name in ("title", "locator", "text")}} for row in excluded],
+                    if name in ("title", "locator", "text", "replaced")}} for row in excluded],
                 "unread": describe_unread(connection, library, set().union(*(cited for _, cited in weighed)))}
 
 
@@ -467,8 +515,8 @@ def belongings(connection, records, toward_basis):
         linked = [row["finding_id"] for row in select(
             connection, """SELECT finding_id FROM source_revisions JOIN packets USING (source_revision_id)
                 JOIN findings USING (packet_id) WHERE source_id IN ({}) AND (
-                  EXISTS (SELECT 1 FROM links WHERE from_id = finding_id) OR
-                  EXISTS (SELECT 1 FROM links WHERE to_id = finding_id))""", of_type(records, "src"))]
+                  EXISTS (SELECT 1 FROM current_links WHERE from_id = finding_id) OR
+                  EXISTS (SELECT 1 FROM current_links WHERE to_id = finding_id))""", of_type(records, "src"))]
         read_in = inherited_sources(connection, linked)
         answers = select(connection, "SELECT claim_id, question_id FROM claims WHERE claim_id IN ({})",
                          of_type(records, "clm"))
@@ -482,6 +530,7 @@ def run_trace(arguments):
     library = root.find(arguments.library)
     with store.reading(library) as (connection, revision):
         start = resolve(connection, library, arguments.record)
+        set_replaced_apart(connection, start)
         (basis, below), (effects, above) = (walk(connection, start, toward) for toward in (True, False))
         opposing = sorted(links_at(connection, "to_id", below | above, OPPOSES),
                           key=lambda row: OPPOSES.index(row["kind"]))
@@ -503,7 +552,8 @@ def borne_on(connection, passages):
     inside = [row["finding_id"] for row in select(connection, """SELECT finding_id FROM passages AS segments
         JOIN passages AS other ON other.source_revision_id = segments.source_revision_id
           AND other.channel = segments.channel AND other.first <= segments.last AND other.last >= segments.first
-        JOIN findings ON finding_id = other.passage_id WHERE segments.passage_id IN ({})""", of_type(passages, "seg"))]
+        JOIN findings ON finding_id = other.passage_id WHERE segments.passage_id IN ({})
+          AND finding_id NOT IN (SELECT finding_id FROM replaced_findings)""", of_type(passages, "seg"))]
     touched = dict.fromkeys([passage for passage in passages if passage.startswith("fnd")] + inside)
     touched.update(dict.fromkeys(
         row["to_id"] for row in links_at(connection, "from_id", touched, BEARS_ON) if row["to_id"].startswith("clm")))
@@ -572,13 +622,13 @@ def find_stronger(connection, best, source_id, nearby_nos, search_rest):
     if not bound or not nearby_nos and not search_rest:
         return None
     opposing_count = connection.execute(
-        "SELECT count(*) FROM (SELECT 1 FROM links WHERE kind IN ('challenges', 'qualifies') LIMIT ?)",
+        "SELECT count(*) FROM (SELECT 1 FROM current_links WHERE kind IN ('challenges', 'qualifies') LIMIT ?)",
         (SPARSE_OPPOSING_CAP + 1,)).fetchone()[0]
     if not opposing_count:
         return None
     if opposing_count <= SPARSE_OPPOSING_CAP:
-        recorded = connection.execute("SELECT DISTINCT {} AS standing FROM links WHERE kind IN ('challenges', "
-                                      "'qualifies') ORDER BY standing".format(STANDING), (source_id,)).fetchall()
+        recorded = connection.execute("SELECT DISTINCT {} AS standing FROM current_links AS links WHERE kind IN "
+                                      "('challenges', 'qualifies') ORDER BY standing".format(STANDING), (source_id,)).fetchall()
         standings = [row["standing"] for row in recorded if row["standing"] < bound]
         if not standings:
             return None
@@ -663,8 +713,8 @@ def find_stronger(connection, best, source_id, nearby_nos, search_rest):
                 if not bound:
                     return stronger
     if search_rest and bound:
-        recorded = connection.execute("SELECT DISTINCT {} AS standing FROM links WHERE kind IN ('challenges', "
-                                      "'qualifies') ORDER BY standing".format(STANDING), (source_id,)).fetchall()
+        recorded = connection.execute("SELECT DISTINCT {} AS standing FROM current_links AS links WHERE kind IN "
+                                      "('challenges', 'qualifies') ORDER BY standing".format(STANDING), (source_id,)).fetchall()
         in_source = {row[0] for row in connection.execute(search.IN_SOURCE, (source_id,))} if source_id else None
         for standing in (row["standing"] for row in recorded if row["standing"] < bound):
             candidates = sorted(row[0] for row in connection.execute(LEADS_TO_OPPOSITION, (source_id, standing))

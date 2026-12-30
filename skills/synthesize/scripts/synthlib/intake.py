@@ -9,7 +9,7 @@ import re
 import unicodedata
 from urllib.parse import quote, unquote, unquote_plus, urlsplit
 
-from . import Refusal, root, search, store
+from . import Refusal, assign, root, search, store
 
 TEXT_SUFFIXES = {".md", ".markdown", ".txt", ".text"}
 KINDS = ("quotation", "reported result", "inference")
@@ -261,6 +261,24 @@ def check_inside(extents, span, where):
             where, describe_span(span), ", ".join(map(describe_span, extents)) or "none recorded"))
 
 
+def check_scope(owner, packet, name):
+    """A packet for an assignment accounts for all that the assignment owns and for nothing else."""
+    assignment, owned = owner["assignment_id"], {name: owner[name] for name in ("channel", "first", "last")}
+    if packet["source_revision"] != owner["source_revision_id"]:
+        raise Refusal(4, "{}: assignment {} is for {}, not for {}".format(
+            name, assignment, owner["source_revision_id"], packet["source_revision"]))
+    for span in packet["covered"] + packet["gaps"]:
+        if not contains(owned, span):
+            raise Refusal(4, "{}: {} is outside {}, the range that assignment {} owns. The context around that range "
+                             "belongs to another reader.".format(name, describe_span(span), describe_span(owned),
+                                                                 assignment))
+    left = search.remainder(owned, packet["covered"] + packet["gaps"])
+    if left:
+        raise Refusal(4, "{}: assignment {} owns {}, and the packet leaves out {}. Cover it, or record it as a gap "
+                         "with the reason.".format(name, assignment, describe_span(owned),
+                                                   ", ".join(map(describe_span, left))))
+
+
 def read_extent(text):
     match = re.fullmatch(r"([a-z][a-z -]*):([a-z]+):(\d{1,12})-(\d{0,12})", text)
     if match is None or match[4] and int(match[4]) < int(match[3]):
@@ -392,21 +410,96 @@ def add_locator(change, source_id, locator):
     return True
 
 
+def staged(paths):
+    """Expand each folder to the packet files in it. A name that starts with a dot is a file still being written."""
+    files = []
+    for path in paths:
+        files += sorted(file for file in path.glob("*.json") if file.is_file() and not file.name.startswith(".")
+                        ) if path.is_dir() else [path]
+    return files
+
+
+def read_review(arguments):
+    """Return the review that settles held packets, or None for a plain accept."""
+    targets = bool(arguments.held) + bool(arguments.dismiss) + len(arguments.packet)
+    if all(getattr(arguments, name) is None for name in ("held", "dismiss", "reason", "assignment_version",
+                                                         "reviewer")):
+        if not targets:
+            raise Refusal(2, "name a packet file or a folder of packet files")
+        return None
+    if not (arguments.reason or "").strip() or arguments.assignment_version is None:
+        raise Refusal(2, "a reviewed accept needs --reason and --assignment-version")
+    if targets != 1 or arguments.packet and arguments.packet[0].is_dir():
+        raise Refusal(2, "a reviewed accept settles one assignment. Give --held, --dismiss, or one packet file")
+    return assign.Review(arguments.reason.strip(), arguments.assignment_version, arguments.reviewer)
+
+
 def run_accept(arguments):
-    packets = [(path.name, read_packet(path)) for path in arguments.packet]
+    review = read_review(arguments)
+    alone = any(path.is_dir() for path in arguments.packet)
+    packets = []
+    for path in staged(arguments.packet):
+        try:
+            packets.append((path.name, read_packet(path)))
+        except Refusal as refusal:
+            if not alone:
+                raise
+            packets.append((path.name, refusal))
     library = root.find(arguments.library)
     with store.writing(library, arguments.expect_revision) as change:
-        receipts = [{"file": name, **save_packet(change, name, packet)} for name, packet in packets]
+        settled = assign.settle(change, arguments.dismiss, review) if arguments.dismiss else {}
+        if arguments.held:
+            held = search.require(change.connection, library, "held_packets", "held_id", arguments.held)
+            packets = [(held["file_name"], json.loads(held["packet"]))]
+        receipts = [save_alone(change, name, packet, review, alone) for name, packet in packets]
         search.index_new_passages(change.connection)
-    return {**library.describe(change.revision), "receipts": receipts}
+    stale = next((entry for entry in receipts if entry["status"] == "stale"), None)
+    if stale:
+        raise Refusal(5, "since assignment {0!r} was held, {1}. No packet is settled. The assignment is now at "
+                         "version {2}. Read its held packets again, then retry with --assignment-version {2}.".format(
+                             stale["assignment"], "; ".join(stale["changed"]), stale["assignment_version"]),
+                      **library.describe(change.revision), assignment=stale["assignment"],
+                      assignment_version=stale["assignment_version"], changed=stale["changed"])
+    output = {**library.describe(change.revision), **settled, "receipts": receipts}
+    counts = {status: sum(entry["status"] == status for entry in receipts)
+              for status in ("refused", "held", "dismissed")}
+    if not any(counts.values()):
+        return output
+    waiting = [entry for entry in receipts if entry["status"] in ("held", "dismissed")]
+    if len(waiting) == 1 and waiting[0]["receipt_id"]:
+        output["receipt_id"] = waiting[0]["receipt_id"]
+    parts = ", ".join("{} {}".format(counts[status], meaning) for status, meaning in (
+        ("refused", "refused"), ("held", "held until a reviewed accept settles it"),
+        ("dismissed", "dismissed by an earlier review")) if counts[status])
+    raise Refusal(4 if counts["refused"] else 5, "Of {} packets: {}. Every other packet is saved.".format(
+        len(receipts), parts), **output)
 
 
-def save_packet(change, name, packet):
+def save_alone(change, name, packet, review, alone):
+    """Save one packet. In a folder, a packet that is refused does not stop the others."""
+    try:
+        if isinstance(packet, Refusal):
+            raise packet
+        return {"file": name, **save_packet(change, name, packet, review)}
+    except Refusal as refusal:
+        if not alone or refusal.code not in (2, 3, 4):
+            raise
+        return {"file": name, "status": "refused", "error": str(refusal)}
+
+
+def save_packet(change, name, packet, review=None):
     connection, source_revision_id, assignment = change.connection, packet["source_revision"], packet["assignment"]
     digest = fingerprint(packet)
+    if review:
+        if not assignment:
+            raise Refusal(4, "{}: a reviewed accept needs a packet that names its assignment".format(name))
+        assign.check_review(connection, assignment, review)
     known = connection.execute("SELECT packet_id FROM packets WHERE packet_sha256 = ?", (digest,)).fetchone()
-    if known:
+    held = assign.held_receipt(connection, digest)
+    if known and not review:
         return receipt(connection, known["packet_id"], "unchanged")
+    if held and not review:
+        return held
     source = connection.execute("SELECT * FROM source_revisions WHERE source_revision_id = ?",
                                 (source_revision_id,)).fetchone()
     if source is None:
@@ -414,33 +507,44 @@ def save_packet(change, name, packet):
     if source["role"] == "synthesis":
         raise Refusal(4, "{}: {} is an answer written from this library, so it cannot hold evidence".format(
             name, source_revision_id))
-    taken = assignment and connection.execute("SELECT packet_id FROM packets WHERE assignment = ?",
-                                              (assignment,)).fetchone()
-    if taken:
-        raise Refusal(5, "{}: assignment {!r} already has receipt {} with other content".format(
-            name, assignment, taken["packet_id"]), receipt_id=taken["packet_id"])
+    owner = assign.owner(connection, change.library, assignment)
     extents = search.extents_of(connection, source_revision_id)
     for span in packet["covered"] + packet["gaps"]:
         check_inside(extents, span, name)
+    if owner:
+        check_scope(owner, packet, name)
     checks = [check_quote(connection, source, item, name) for item in packet["findings"]]
+    found = assign.conflicts(connection, assignment, owner)
+    conflicts = [] if known else found
+    if conflicts and not review:
+        return assign.hold(change, name, packet, digest, conflicts)
+    news = review and assign.unseen(connection, assignment, found)
+    if news:
+        return assign.review_again(change, assignment, news)
 
-    change.begin("accept")
-    packet_id = store.new_id("pkt")
-    change.insert("packets", packet_id=packet_id, source_revision_id=source_revision_id, assignment=assignment,
-                  packet_sha256=digest, packet=json.dumps(packet, ensure_ascii=False), revision=change.revision)
-    for span in packet["covered"] + packet["gaps"]:
-        change.insert("coverage", coverage_id=store.new_id("cov"), packet_id=packet_id,
-                      source_revision_id=source_revision_id, channel=span["channel"], first=span["first"],
-                      last=span["last"], gap_reason=span.get("reason"), affects=span.get("affects"))
-    for item, quote_check in zip(packet["findings"], checks):
-        anchor, finding_id = item["anchor"], store.new_id("fnd")
-        change.insert("passages", passage_id=finding_id, source_revision_id=source_revision_id,
-                      channel=anchor["channel"], first=anchor["first"], last=anchor["last"], text=item["text"],
-                      revision=change.revision)
-        change.insert("findings", finding_id=finding_id, packet_id=packet_id, kind=item["kind"],
-                      region=anchor["region"], conditions=item["conditions"], limits=item["limits"],
-                      quote_check=quote_check)
-    return receipt(connection, packet_id, "accepted")
+    change.begin("settle" if review else "accept")
+    packet_id = known["packet_id"] if known else store.new_id("pkt")
+    if not known:
+        change.insert("packets", packet_id=packet_id, source_revision_id=source_revision_id, assignment=assignment,
+                      packet_sha256=digest, packet=json.dumps(packet, ensure_ascii=False), revision=change.revision)
+        for span in packet["covered"] + packet["gaps"]:
+            change.insert("coverage", coverage_id=store.new_id("cov"), packet_id=packet_id,
+                          source_revision_id=source_revision_id, channel=span["channel"], first=span["first"],
+                          last=span["last"], gap_reason=span.get("reason"), affects=span.get("affects"))
+        for item, quote_check in zip(packet["findings"], checks):
+            anchor, finding_id = item["anchor"], store.new_id("fnd")
+            change.insert("passages", passage_id=finding_id, source_revision_id=source_revision_id,
+                          channel=anchor["channel"], first=anchor["first"], last=anchor["last"], text=item["text"],
+                          revision=change.revision)
+            change.insert("findings", finding_id=finding_id, packet_id=packet_id, kind=item["kind"],
+                          region=anchor["region"], conditions=item["conditions"], limits=item["limits"],
+                          quote_check=quote_check)
+    settled = {}
+    if review:
+        settled = assign.settle(change, assignment, review, packet_id, held and held["held_id"], conflicts)
+    elif owner:
+        assign.accepted(change, owner, packet_id)
+    return {**receipt(connection, packet_id, "unchanged" if known else "accepted"), **settled}
 
 
 def receipt(connection, packet_id, status):
@@ -491,8 +595,24 @@ def register(commands):
         "findings: [{anchor: {channel, first, last, region}, kind, text, conditions, limits}], "
         "gaps: [{channel, first, last, reason, affects}], links: []}. The kind is one of: " + ", ".join(KINDS) +
         ". A gap's affects names the decision that the missing range could change. Ranges include both ends. "
-        "All the packets are saved together, or none."))
-    accept.add_argument("packet", nargs="+", type=Path)
+        "When you name only files and one is refused, none is saved. When you name a folder, each .json file in it "
+        "and each file that you name beside it stands alone, so a packet that is refused does not stop the others. "
+        "A packet for an assignment covers or "
+        "records as a gap all that the assignment owns, and nothing else. A second, different packet for one "
+        "assignment is held, the other valid packets are still saved, and the command exits 5. If you name a folder "
+        "and any packet is refused, it exits 4 instead. A plain retry of a held or dismissed packet leaves it held or "
+        "dismissed. To settle held packets, give --reason and --assignment-version with one of: --held to save that "
+        "packet, --dismiss to save none, or one packet file to save it in their place. An earlier receipt "
+        "of the assignment stays in text search and coverage until packets chosen after it, in the same source "
+        "revision, account for all of its ranges, as read or as gaps. After that, open still shows the receipt and its "
+        "findings by ID, and search still finds each finding by its exact ID. Both set replaced to true."))
+    accept.add_argument("packet", nargs="*", type=Path, help="packet files, folders of them, or both")
     root.library_option(accept)
     root.revision_option(accept)
+    accept.add_argument("--held", metavar="ID", help="save this held packet and dismiss the others of its assignment")
+    accept.add_argument("--dismiss", metavar="ASSIGNMENT", help="dismiss every held packet of this assignment")
+    accept.add_argument("--reason", help="why the reviewer settles the held packets this way")
+    accept.add_argument("--assignment-version", type=int, metavar="N",
+                        help="the assignment_version that status showed to the reviewer")
+    accept.add_argument("--reviewer", metavar="NAME", help="who reviewed")
     accept.set_defaults(run=run_accept)
