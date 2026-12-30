@@ -449,6 +449,67 @@ class StagedAcceptTests(ReaderFixture):
                     held["receipts"][0]["assignment_version"])
         self.assertEqual(spans(self.assign("--size", 25)["assigned"]), [("text", 16, 20)])
 
+    def current_work(self):
+        """Return the findings that both search paths list, and the unread ranges that coverage and status list."""
+        without_index = self.environment(PYTHONPATH=python_path_without_fts5(self.folder))
+        found = [self.synth("search", "--library", "Studio", "holds fact", "--limit", 50, **options)
+                 for options in ({}, {"env": without_index})]
+        self.assertEqual([result["method"] for result in found], ["fts5", "scan"])
+        listed = [sorted(hit["text"] for hit in result["hits"] if hit["type"] == "finding") for result in found]
+        self.assertEqual(listed[0], listed[1])
+        unread = [span for source in self.synth("coverage", "--library", "Studio")["sources"]
+                  for span in spans(source["unread"])]
+        self.assertEqual(spans(self.status()["unread"]), unread)
+        return listed[0], unread
+
+    def review_label(self, body, name="reviewed.json"):
+        """Hold a packet under a label that is in use, and save it with a review."""
+        held = self.accept(body, code=5)["receipts"][0]
+        return self.review(self.write(name, body), "--reason", "Checked against the source.", "--assignment-version",
+                           held["assignment_version"])["receipts"][0]
+
+    def test_a_label_used_again_on_another_source_leaves_the_first_reading_in_place(self):
+        report = self.add_report()
+        other = self.add(self.write("other.md", REPORT.replace("fact", "fact number")))
+        first = self.accept(packet(report, 1, 60, [fact(15)], assignment="reader-1"))["receipts"][0]
+        self.review_label(packet(other, 1, 60, [finding("Its line 15 holds fact number 15.", 15, kind="inference")],
+                                 assignment="reader-1"))
+        self.assertEqual(self.current_work(), (
+            ["Its line 15 holds fact number 15.", "Line 15 holds fact 15."], []))
+        self.assertEqual(self.assign()["assigned"], [])
+        self.assertEqual(self.open(first["receipt_id"])["findings"], first["findings"])
+
+    def test_a_label_used_again_replaces_only_readings_whose_whole_range_was_read_again(self):
+        report = self.add_report()
+
+        def reading(ranges, *lines, **fields):
+            return {**packet(report, 1, 1, [fact(line) for line in lines], assignment="reader-1"), "covered": [
+                {"channel": "text", "first": first, "last": last} for first, last in ranges], **fields}
+
+        def texts(*lines):
+            return ["Line {0} holds fact {0}.".format(line) for line in lines]
+        early = reading([(1, 20)], 15)
+        old = self.accept(early)["receipts"][0]
+        self.review_label(reading([(21, 40)], 25))
+        self.assertEqual(self.current_work(), (texts(15, 25), [("text", 41, 60)]))
+        self.assertEqual(spans(self.assign("--size", 60)["assigned"]), [("text", 41, 60)])
+
+        gap = {"channel": "text", "first": 18, "last": 20, "reason": "The page was cut off."}
+        self.review_label(reading([(1, 10), (11, 17)], 16, gaps=[gap]))
+        self.assertEqual(self.current_work()[0], texts(16, 25))
+        self.assertEqual(spans(self.synth("coverage", "--library", "Studio")["sources"][0]["unread"]),
+                         [("text", 18, 20), ("text", 41, 60)])
+        self.review_label(reading([(41, 50)], 45))
+        self.assertEqual(self.current_work()[0], texts(16, 25, 45))
+        self.assertEqual(self.open(old["findings"][0])["text"], "Line 15 holds fact 15.")
+
+        self.review_label(reading([(5, 9), (11, 30)], 12))
+        self.assertEqual(self.current_work()[0], texts(12, 16, 25, 45))
+        waiting = self.accept(reading([(1, 20)], 19), code=5)["receipts"][0]
+        self.review(self.write("early.json", early), "--reason", "The first was right.", "--assignment-version",
+                    waiting["assignment_version"])
+        self.assertEqual(self.current_work()[0], texts(12, 15, 25, 45))
+
     def test_a_review_saves_no_packet_over_a_change_that_no_reviewer_was_shown(self):
         entry, first, held = self.hold_one()
         receipt = held["receipts"][0]

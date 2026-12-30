@@ -272,7 +272,7 @@ def check_scope(owner, packet, name):
             raise Refusal(4, "{}: {} is outside {}, the range that assignment {} owns. The context around that range "
                              "belongs to another reader.".format(name, describe_span(span), describe_span(owned),
                                                                  assignment))
-    left = assign.remainder(owned, packet["covered"] + packet["gaps"])
+    left = search.remainder(owned, packet["covered"] + packet["gaps"])
     if left:
         raise Refusal(4, "{}: assignment {} owns {}, and the packet leaves out {}. Cover it, or record it as a gap "
                          "with the reason.".format(name, assignment, describe_span(owned),
@@ -601,8 +601,9 @@ def register(commands):
         "assignment is held, the other valid packets are still saved, and the command exits 5. If a folder "
         "also has a refused packet, it exits 4 instead. A plain retry of a held or dismissed packet leaves it held or "
         "dismissed. To settle held packets, give --reason and --assignment-version with one of: --held to save that "
-        "packet, --dismiss to save none, or one packet file to save it in their place. The saved packet replaces "
-        "the assignment's earlier receipt in search and coverage. The earlier receipt stays, and open still shows it."))
+        "packet, --dismiss to save none, or one packet file to save it in their place. An earlier receipt "
+        "of the assignment stays in search and coverage until packets chosen after it, in the same source revision, "
+        "account for all of its ranges, as read or as gaps. After that, open still shows it."))
     accept.add_argument("packet", nargs="*", type=Path, help="packet files, or a folder of them")
     root.library_option(accept)
     root.revision_option(accept)

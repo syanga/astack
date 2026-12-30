@@ -12,12 +12,6 @@ TEXT_LIMIT, GAP_LIMIT = 1500, 10
 STATES = ("unread", "partial", "unknown extent", "read", "synthesis")
 LATEST = """NOT EXISTS (SELECT 1 FROM source_revisions AS later WHERE later.source_id = source_revisions.source_id
     AND later.revision > source_revisions.revision)"""
-RECEIPT = """coalesce(
-    (SELECT packet_id FROM assignment_steps AS chosen WHERE chosen.assignment = {0} AND chosen.packet_id IS NOT NULL
-     ORDER BY chosen.version DESC LIMIT 1),
-    (SELECT packet_id FROM packets WHERE packets.assignment = {0} ORDER BY packets.rowid DESC LIMIT 1))"""
-REPLACED = "SELECT packet_id FROM packets AS past WHERE assignment IS NOT NULL AND packet_id != " + RECEIPT.format(
-    "past.assignment")
 
 
 def index_new_passages(connection):
@@ -167,17 +161,15 @@ def read_query(text):
 
 SCOPE = """AND {} IN (SELECT passage_no FROM passages JOIN source_revisions USING (source_revision_id)
     WHERE source_id = ?)"""
-STANDING = """AND {{}} NOT IN (SELECT passage_no FROM findings JOIN passages ON passage_id = finding_id
-    WHERE packet_id IN ({})) """.format(REPLACED)
 
 
-def search_index(connection, phrases, every, source_id, limit):
+def search_index(connection, phrases, every, source_id, limit, hidden):
     """Return the count and the best passages for the exact matches, then for the other matches."""
     exact = " AND ".join('"{}"'.format(" ".join(phrase)) for phrase in phrases)
     ranked = " OR ".join('"{}"'.format(word) for word in every)
     tiers = [exact, "({}) NOT ({})".format(ranked, exact)] if exact else [None, ranked]
-    where = "FROM passage_index WHERE passage_index MATCH ? " + STANDING.format("rowid") + (
-        SCOPE.format("rowid") if source_id else "")
+    where = "FROM passage_index WHERE passage_index MATCH ? AND rowid NOT IN ({}) ".format(
+        ", ".join(map(str, hidden))) + (SCOPE.format("rowid") if source_id else "")
     results = []
     for expression in tiers:
         values = (expression, source_id) if source_id else (expression,)
@@ -189,12 +181,14 @@ def search_index(connection, phrases, every, source_id, limit):
     return results
 
 
-def scan(connection, phrases, every, source_id, limit):
+def scan(connection, phrases, every, source_id, limit, hidden):
     """Find the same matches as the index by reading every passage. Its order is a simpler ranking."""
     sought, tiers, found_in = set(every), ([], []), dict.fromkeys(every, 0)
-    rows = connection.execute("SELECT * FROM searchable WHERE true " + STANDING.format("passage_no") + (
-        SCOPE.format("passage_no") if source_id else ""), (source_id,) if source_id else ())
+    rows = connection.execute("SELECT * FROM searchable " + (
+        "WHERE true " + SCOPE.format("passage_no") if source_id else ""), (source_id,) if source_id else ())
     for row in rows:
+        if row["passage_no"] in hidden:
+            continue
         fields = [words(row["heading"] or ""), words(row["body"])]
         present = sought.intersection(fields[0] + fields[1])
         if not present:
@@ -214,16 +208,18 @@ def scan(connection, phrases, every, source_id, limit):
 
 
 def find_passages(connection, phrases, every, source_id, limit):
+    hidden = {row["passage_no"] for packet_id in replaced(connection) for row in connection.execute(
+        "SELECT passage_no FROM findings JOIN passages ON passage_id = finding_id WHERE packet_id = ?", (packet_id,))}
     indexed = connection.execute("""SELECT 1 FROM text_index WHERE indexed_through =
         (SELECT coalesce(max(passage_no), 0) FROM passages) AND EXISTS (
           SELECT 1 FROM sqlite_master WHERE name = 'passage_index')""").fetchone()
     if indexed:
         try:
-            return "fts5", search_index(connection, phrases, every, source_id, limit)
+            return "fts5", search_index(connection, phrases, every, source_id, limit, hidden)
         except sqlite3.OperationalError as error:
             if "no such module" not in str(error):
                 raise
-    return "scan", scan(connection, phrases, every, source_id, limit)
+    return "scan", scan(connection, phrases, every, source_id, limit, hidden)
 
 
 def describe_hit(connection, library, revision, passage_id, label):
@@ -278,17 +274,41 @@ def overlaps(one, other):
         (one["last"] is None or other["first"] <= one["last"])
 
 
-def subtract(extent, spans):
-    """Return the parts of the extent that no span holds. An unknown end stays open."""
-    left, position = [], extent["first"]
-    matching = [span for span in spans if span["channel"] == extent["channel"]]
-    for span in sorted(matching, key=lambda span: span["first"]):
+def remainder(whole, spans):
+    """Return the parts of one range that no span holds. A span without an end holds everything after its start."""
+    left, position, end = [], whole["first"], whole["last"]
+    for span in sorted((span for span in spans if span["channel"] == whole["channel"]), key=lambda span: span["first"]):
+        if position is None or end is not None and position > end:
+            break
         if span["first"] > position:
-            left.append({"channel": extent["channel"], "first": position, "last": span["first"] - 1})
-        position = max(position, span["last"] + 1)
-    if extent["last"] is None or position <= extent["last"]:
-        left.append({"channel": extent["channel"], "first": position, "last": extent["last"]})
+            last = span["first"] - 1 if end is None else min(span["first"] - 1, end)
+            left.append({"channel": whole["channel"], "first": position, "last": last})
+        position = None if span["last"] is None else max(position, span["last"] + 1)
+    if position is not None and (end is None or position <= end):
+        left.append({"channel": whole["channel"], "first": position, "last": end})
     return left
+
+
+def replaced(connection):
+    """Return the packets that no longer count. A packet counts until packets that were chosen after it, under the same
+    assignment and in the same source revision, account for all of its ranges, as read or as gaps."""
+    rows = connection.execute(
+        """SELECT packet_id, assignment, source_revision_id, (
+             SELECT coalesce(max(version), 0) FROM assignment_steps AS step
+             WHERE step.assignment = packets.assignment AND step.packet_id = packets.packet_id) AS turn
+           FROM packets WHERE assignment IN (SELECT assignment FROM packets GROUP BY assignment HAVING count(*) > 1)
+           ORDER BY turn DESC""").fetchall()
+    ranges, later, found = {row["packet_id"]: [] for row in rows}, {}, set()
+    if rows:
+        for span in connection.execute("SELECT packet_id, channel, first, last FROM coverage"):
+            if span["packet_id"] in ranges:
+                ranges[span["packet_id"]].append(span)
+    for row in rows:
+        newer = later.setdefault((row["assignment"], row["source_revision_id"]), [])
+        if not any(remainder(span, newer) for span in ranges[row["packet_id"]]):
+            found.add(row["packet_id"])
+        newer += ranges[row["packet_id"]]
+    return found
 
 
 def survey(connection, condition, *values):
@@ -300,9 +320,9 @@ def survey(connection, condition, *values):
         if row["source_revision_id"] in extents:
             extents[row["source_revision_id"]].append(
                 {name: row[name] for name in ("channel", "unit", "first", "last")})
-    for row in connection.execute(
-            "SELECT * FROM coverage WHERE packet_id NOT IN ({}) ORDER BY first".format(REPLACED)):
-        if row["source_revision_id"] in read:
+    past = replaced(connection)
+    for row in connection.execute("SELECT * FROM coverage ORDER BY first"):
+        if row["source_revision_id"] in read and row["packet_id"] not in past:
             span = {name: row[name] for name in ("channel", "first", "last")}
             if row["gap_reason"] is None:
                 read[row["source_revision_id"]].append(span)
@@ -314,7 +334,7 @@ def survey(connection, condition, *values):
 
 
 def compare(row, extents, read, gaps):
-    unread = [span for extent in extents for span in subtract(extent, read)]
+    unread = [span for extent in extents for span in remainder(extent, read)]
     if row["role"] == "synthesis":
         state, unread = "synthesis", []
     elif not extents:

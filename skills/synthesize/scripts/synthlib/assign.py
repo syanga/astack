@@ -15,6 +15,10 @@ PLAIN = ("reader", 1, "1")
 ASSIGNMENT_ID = re.compile(r"asg-[0-9a-f]{12}")
 LISTED = ("held", "assigned", "failed", "accepted")
 OPEN = ("assigned", "failed", "held")
+RECEIPT = """coalesce(
+    (SELECT packet_id FROM assignment_steps AS chosen WHERE chosen.assignment = {0} AND chosen.packet_id IS NOT NULL
+     ORDER BY chosen.version DESC LIMIT 1),
+    (SELECT packet_id FROM packets WHERE packets.assignment = {0} ORDER BY packets.rowid DESC LIMIT 1))"""
 CURRENT = """SELECT assignments.*, step.version, step.state, step.attempt, step.due, extents.unit,
     source_revisions.source_id,
     (SELECT source_revision_id FROM source_revisions AS later WHERE later.source_id = source_revisions.source_id
@@ -26,7 +30,7 @@ CURRENT = """SELECT assignments.*, step.version, step.state, step.attempt, step.
      AND assignments.first <= coalesce(other.last, assignments.first)
      ORDER BY other.revision DESC LIMIT 1) AS later_recipe,
     (SELECT count(*) FROM open_holds WHERE open_holds.assignment = assignment_id) AS held,
-    """ + search.RECEIPT.format("assignment_id") + """ AS receipt_id,
+    """ + RECEIPT.format("assignment_id") + """ AS receipt_id,
     (SELECT reason FROM assignment_steps AS failure WHERE failure.assignment = assignment_id
      AND failure.action = 'fail' ORDER BY failure.version DESC LIMIT 1) AS failure
   FROM assignments JOIN assignment_states AS step ON step.assignment = assignment_id
@@ -106,7 +110,7 @@ def accepted(change, row, packet_id):
 def standing(connection, assignment):
     """Return the receipt that an assignment stands on: the packet that its newest accept or review chose. A
     reader's own label has no accept step, so its one packet stands until a review chooses another."""
-    return connection.execute("SELECT " + search.RECEIPT.format("?"), (assignment, assignment)).fetchone()[0]
+    return connection.execute("SELECT " + RECEIPT.format("?"), (assignment, assignment)).fetchone()[0]
 
 
 def conflicts(connection, assignment, row):
@@ -220,21 +224,6 @@ def settle(change, assignment, review, packet_id=None, held_id=None, overrode=()
         for row in held]}
 
 
-def remainder(whole, spans):
-    """Return the parts of one range that no span holds. A span without an end holds everything after its start."""
-    left, position, end = [], whole["first"], whole["last"]
-    for span in sorted((span for span in spans if span["channel"] == whole["channel"]), key=lambda span: span["first"]):
-        if position is None or end is not None and position > end:
-            break
-        if span["first"] > position:
-            last = span["first"] - 1 if end is None else min(span["first"] - 1, end)
-            left.append({"channel": whole["channel"], "first": position, "last": last})
-        position = None if span["last"] is None else max(position, span["last"] + 1)
-    if position is not None and (end is None or position <= end):
-        left.append({"channel": whole["channel"], "first": position, "last": end})
-    return left
-
-
 def common(one, other):
     """Return the part that two ranges of one channel share, or None."""
     first = max(one["first"], other["first"])
@@ -242,7 +231,7 @@ def common(one, other):
     return {"channel": one["channel"], "first": first, "last": last} if last is None or first <= last else None
 
 
-def taken(connection, source_revision_id, track, named):
+def taken(connection, source_revision_id, track, named, past):
     """Return what readers own or have read in a source revision. A named kind of reader counts only its own
     work, and reading without an assignment counts as the plain kind. With no kind named, every reader counts, so
     a plain assign hands out only what nobody read and nobody is to read."""
@@ -255,13 +244,13 @@ def taken(connection, source_revision_id, track, named):
         owned = [row for row in current(connection, "assignments.source_revision_id = ?", source_revision_id)
                  if shown_state(row) in OPEN]
     read = connection.execute(
-        """SELECT coverage.channel, coverage.first, coverage.last, role, replicate, recipe
+        """SELECT packet_id, coverage.channel, coverage.first, coverage.last, role, replicate, recipe
            FROM coverage JOIN packets USING (packet_id) LEFT JOIN assignments ON assignment_id = packets.assignment
-           WHERE coverage.source_revision_id = ? AND gap_reason IS NULL AND packet_id NOT IN ({})""".format(
-               search.REPLACED), (source_revision_id,))
+           WHERE coverage.source_revision_id = ? AND gap_reason IS NULL""", (source_revision_id,))
     return [{name: row[name] for name in ("channel", "first", "last")} for row in (*owned, *(
-        row for row in read if not named or (row["role"], row["replicate"], row["recipe"]) == track
-        or row["role"] is None and track == PLAIN))]
+        row for row in read if row["packet_id"] not in past and (
+            not named or (row["role"], row["replicate"], row["recipe"]) == track
+            or row["role"] is None and track == PLAIN)))]
 
 
 def kind(connection, options):
@@ -301,14 +290,14 @@ def plan(connection, options):
     """Return the ranges to hand out, cut to size, in reading order. For a named kind of reader, they are what no
     reader of that kind owns or has read. For a plain assign, they are what no reader at all does. Nothing is
     stored. A range whose only earlier packet left it as a gap comes back under its old key, and is skipped."""
-    (track, named), window = kind(connection, options), options.range
+    (track, named), window, past = kind(connection, options), options.range, search.replaced(connection)
     chosen = connection.execute(
         """SELECT source_revision_id FROM source_revisions
            WHERE role = 'source' AND source_id = coalesce(?, source_id) AND {} ORDER BY revision, rowid""".format(
             search.LATEST), (options.source,)).fetchall()
     runs = []
     for row in chosen:
-        owned = taken(connection, row["source_revision_id"], track, named)
+        owned = taken(connection, row["source_revision_id"], track, named, past)
         for extent in search.extents_of(connection, row["source_revision_id"]):
             if window and window["channel"] != extent["channel"]:
                 continue
@@ -318,7 +307,7 @@ def plan(connection, options):
                 """SELECT first FROM passages WHERE source_revision_id = ? AND channel = ? AND NOT EXISTS (
                      SELECT 1 FROM findings WHERE finding_id = passage_id) ORDER BY first""",
                 (row["source_revision_id"], extent["channel"]))]
-            free = remainder(extent, owned)
+            free = search.remainder(extent, owned)
             if window:
                 free = [part for part in (common(piece, window) for piece in free) if part]
             for run in (run for piece in free for run in cut(piece, size, starts)):
@@ -460,7 +449,7 @@ def unread_ranges(connection, rows, source_id):
         for span in entry["unread"]:
             mine = [row for row in owners.get(entry["source_revision_id"], ()) if search.overlaps(span, row)]
             pieces = [(common(span, row), row["assignment_id"]) for row in mine] + [
-                (piece, None) for piece in remainder(span, mine)]
+                (piece, None) for piece in search.remainder(span, mine)]
             for piece, name in sorted(pieces, key=lambda pair: pair[0]["first"]):
                 ranges.append({"source_revision_id": entry["source_revision_id"], **piece, "assignment": name,
                                "gaps": [gap["reason"] for gap in entry["gaps"] if search.overlaps(gap, piece)]})
