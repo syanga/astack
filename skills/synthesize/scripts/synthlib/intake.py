@@ -595,12 +595,14 @@ def register(commands):
         "findings: [{anchor: {channel, first, last, region}, kind, text, conditions, limits}], "
         "gaps: [{channel, first, last, reason, affects}], links: []}. The kind is one of: " + ", ".join(KINDS) +
         ". A gap's affects names the decision that the missing range could change. Ranges include both ends. "
-        "The files that you name are saved together, or none is. When you name a folder, each .json file in it "
-        "stands alone, so a packet that is refused does not stop the others. A packet for an assignment covers or "
+        "When one of the files that you name is refused, none is saved. When you name a folder, each .json file in "
+        "it stands alone, so a packet that is refused does not stop the others. A packet for an assignment covers or "
         "records as a gap all that the assignment owns, and nothing else. A second, different packet for one "
-        "assignment is held, and the command exits 5. To settle held packets, give --reason and "
-        "--assignment-version with one of: --held to save that packet, --dismiss to save none, or one packet file "
-        "to save it in their place."))
+        "assignment is held, the other valid packets are still saved, and the command exits 5. If a folder "
+        "also has a refused packet, it exits 4 instead. A plain retry of a held or dismissed packet leaves it held or "
+        "dismissed. To settle held packets, give --reason and --assignment-version with one of: --held to save that "
+        "packet, --dismiss to save none, or one packet file to save it in their place. The saved packet replaces "
+        "the assignment's earlier receipt in search and coverage. The earlier receipt stays, and open still shows it."))
     accept.add_argument("packet", nargs="*", type=Path, help="packet files, or a folder of them")
     root.library_option(accept)
     root.revision_option(accept)

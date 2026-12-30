@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 
+from synthesize_scale import python_path_without_fts5
 from test_synthesize_library import SYNTH, IntakeFixture, finding, packet
 
 SCALE = Path(__file__).resolve().parent / "synthesize_scale.py"
@@ -407,6 +408,46 @@ class StagedAcceptTests(ReaderFixture):
         self.assertEqual(self.status()["held"], [])
         self.review(merged, "--reason", "Both lines belong.", "--assignment-version",
                     receipt["assignment_version"] + 1, code=5)
+
+    def test_only_the_packet_that_the_latest_review_chose_counts_as_found_and_read(self):
+        entry, first, held = self.hold_one()
+        old = first["receipts"][0]
+        without_index = self.environment(PYTHONPATH=python_path_without_fts5(self.folder))
+
+        def found(**options):
+            result = self.synth("search", "--library", "Studio", '"Line 15 holds fact 15"', **options)
+            return result["method"], [hit["id"] for hit in result["hits"] if hit["type"] == "finding"]
+
+        def unread():
+            coverage, = self.synth("coverage", "--library", "Studio")["sources"]
+            return spans(coverage["unread"]), spans(self.status()["unread"])
+        self.assertEqual(found(), ("fts5", old["findings"]))
+
+        gap = {"channel": "text", "first": 16, "last": 20, "reason": "The page was cut off."}
+        corrected = self.write("corrected.json", read_all(
+            entry, fact(15), covered=[{"channel": "text", "first": 1, "last": 15}], gaps=[gap]))
+        new = self.review(corrected, "--reason", "Nobody read past line 15.", "--assignment-version",
+                          held["receipts"][0]["assignment_version"])["receipts"][0]
+        self.assertEqual((found(), found(env=without_index)), (("fts5", new["findings"]), ("scan", new["findings"])))
+        self.assertEqual(unread(), ([("text", 16, 60)], [("text", 16, 20), ("text", 21, 40), ("text", 41, 60)]))
+        self.assertEqual(self.open(old["findings"][0])["text"], "Line 15 holds fact 15.")
+        self.assertEqual(self.accept(read_all(entry, fact(15)))["receipts"][0], {**old, "status": "unchanged"})
+
+        again = self.accept(read_all(entry, fact(17)), code=5)["receipts"][0]
+        self.review(self.write("first.json", read_all(entry, fact(15))), "--reason", "The page was there.",
+                    "--assignment-version", again["assignment_version"])
+        self.assertEqual((found(), found(env=without_index)), (("fts5", old["findings"]), ("scan", old["findings"])))
+        self.assertEqual(unread(), ([("text", 21, 60)], [("text", 21, 40), ("text", 41, 60)]))
+
+    def test_a_range_that_a_review_reopened_is_handed_out_again(self):
+        entry, _, held = self.hold_one()
+        gap = {"channel": "text", "first": 16, "last": 20, "reason": "The page was cut off."}
+        corrected = self.write("corrected.json", read_all(
+            entry, covered=[{"channel": "text", "first": 1, "last": 15}], gaps=[gap]))
+        self.assertEqual(self.assign("--size", 25)["assigned"], [])
+        self.review(corrected, "--reason", "Nobody read past line 15.", "--assignment-version",
+                    held["receipts"][0]["assignment_version"])
+        self.assertEqual(spans(self.assign("--size", 25)["assigned"]), [("text", 16, 20)])
 
     def test_a_review_saves_no_packet_over_a_change_that_no_reviewer_was_shown(self):
         entry, first, held = self.hold_one()

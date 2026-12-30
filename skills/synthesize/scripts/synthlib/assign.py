@@ -15,10 +15,6 @@ PLAIN = ("reader", 1, "1")
 ASSIGNMENT_ID = re.compile(r"asg-[0-9a-f]{12}")
 LISTED = ("held", "assigned", "failed", "accepted")
 OPEN = ("assigned", "failed", "held")
-RECEIPT = """coalesce(
-    (SELECT packet_id FROM assignment_steps AS chosen WHERE chosen.assignment = {0} AND chosen.packet_id IS NOT NULL
-     ORDER BY chosen.version DESC LIMIT 1),
-    (SELECT packet_id FROM packets WHERE packets.assignment = {0} ORDER BY packets.rowid DESC LIMIT 1))"""
 CURRENT = """SELECT assignments.*, step.version, step.state, step.attempt, step.due, extents.unit,
     source_revisions.source_id,
     (SELECT source_revision_id FROM source_revisions AS later WHERE later.source_id = source_revisions.source_id
@@ -30,7 +26,7 @@ CURRENT = """SELECT assignments.*, step.version, step.state, step.attempt, step.
      AND assignments.first <= coalesce(other.last, assignments.first)
      ORDER BY other.revision DESC LIMIT 1) AS later_recipe,
     (SELECT count(*) FROM open_holds WHERE open_holds.assignment = assignment_id) AS held,
-    """ + RECEIPT.format("assignment_id") + """ AS receipt_id,
+    """ + search.RECEIPT.format("assignment_id") + """ AS receipt_id,
     (SELECT reason FROM assignment_steps AS failure WHERE failure.assignment = assignment_id
      AND failure.action = 'fail' ORDER BY failure.version DESC LIMIT 1) AS failure
   FROM assignments JOIN assignment_states AS step ON step.assignment = assignment_id
@@ -110,7 +106,7 @@ def accepted(change, row, packet_id):
 def standing(connection, assignment):
     """Return the receipt that an assignment stands on: the packet that its newest accept or review chose. A
     reader's own label has no accept step, so its one packet stands until a review chooses another."""
-    return connection.execute("SELECT " + RECEIPT.format("?"), (assignment, assignment)).fetchone()[0]
+    return connection.execute("SELECT " + search.RECEIPT.format("?"), (assignment, assignment)).fetchone()[0]
 
 
 def conflicts(connection, assignment, row):
@@ -261,7 +257,8 @@ def taken(connection, source_revision_id, track, named):
     read = connection.execute(
         """SELECT coverage.channel, coverage.first, coverage.last, role, replicate, recipe
            FROM coverage JOIN packets USING (packet_id) LEFT JOIN assignments ON assignment_id = packets.assignment
-           WHERE coverage.source_revision_id = ? AND gap_reason IS NULL""", (source_revision_id,))
+           WHERE coverage.source_revision_id = ? AND gap_reason IS NULL AND packet_id NOT IN ({})""".format(
+               search.REPLACED), (source_revision_id,))
     return [{name: row[name] for name in ("channel", "first", "last")} for row in (*owned, *(
         row for row in read if not named or (row["role"], row["replicate"], row["recipe"]) == track
         or row["role"] is None and track == PLAIN))]
@@ -479,10 +476,11 @@ def next_steps(library, counts, expired, waiting, parked, unknown):
                      "Give both --reason and --assignment-version.".format(
                          counts["held"], helper.format("open <id>"), helper.format("accept"), helper.format("accept")))
     if counts["assigned"]:
-        steps.append("{} assignments are handed out, and {} of them are past their time. First run `{}` on the folder "
-                     "of staged packets, because an accepted packet closes its assignment. Then read an open "
-                     "assignment yourself, or check that its reader is gone and run `{} --retry <assignment>`.".format(
-                         counts["assigned"], expired, helper.format("accept <folder>"), helper.format("assign")))
+        steps.append("{} assignments are handed out, and {} of them are past their time. First check each staged "
+                     "draft against the source lines that it cites. Then run `{}` on the checked drafts, because an "
+                     "accepted packet closes its assignment. Then read an open assignment yourself, or check that its "
+                     "reader is gone and run `{} --retry <assignment>`.".format(
+                         counts["assigned"], expired, helper.format("accept <packet>"), helper.format("assign")))
     if counts["failed"]:
         steps.append("{} assignments failed. Run `{} --retry <assignment>` to try one again, or tell the user that "
                      "its range is unread and why.".format(counts["failed"], helper.format("assign")))

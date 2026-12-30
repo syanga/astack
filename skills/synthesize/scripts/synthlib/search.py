@@ -12,6 +12,12 @@ TEXT_LIMIT, GAP_LIMIT = 1500, 10
 STATES = ("unread", "partial", "unknown extent", "read", "synthesis")
 LATEST = """NOT EXISTS (SELECT 1 FROM source_revisions AS later WHERE later.source_id = source_revisions.source_id
     AND later.revision > source_revisions.revision)"""
+RECEIPT = """coalesce(
+    (SELECT packet_id FROM assignment_steps AS chosen WHERE chosen.assignment = {0} AND chosen.packet_id IS NOT NULL
+     ORDER BY chosen.version DESC LIMIT 1),
+    (SELECT packet_id FROM packets WHERE packets.assignment = {0} ORDER BY packets.rowid DESC LIMIT 1))"""
+REPLACED = "SELECT packet_id FROM packets AS past WHERE assignment IS NOT NULL AND packet_id != " + RECEIPT.format(
+    "past.assignment")
 
 
 def index_new_passages(connection):
@@ -161,6 +167,8 @@ def read_query(text):
 
 SCOPE = """AND {} IN (SELECT passage_no FROM passages JOIN source_revisions USING (source_revision_id)
     WHERE source_id = ?)"""
+STANDING = """AND {{}} NOT IN (SELECT passage_no FROM findings JOIN passages ON passage_id = finding_id
+    WHERE packet_id IN ({})) """.format(REPLACED)
 
 
 def search_index(connection, phrases, every, source_id, limit):
@@ -168,7 +176,8 @@ def search_index(connection, phrases, every, source_id, limit):
     exact = " AND ".join('"{}"'.format(" ".join(phrase)) for phrase in phrases)
     ranked = " OR ".join('"{}"'.format(word) for word in every)
     tiers = [exact, "({}) NOT ({})".format(ranked, exact)] if exact else [None, ranked]
-    where = "FROM passage_index WHERE passage_index MATCH ? " + (SCOPE.format("rowid") if source_id else "")
+    where = "FROM passage_index WHERE passage_index MATCH ? " + STANDING.format("rowid") + (
+        SCOPE.format("rowid") if source_id else "")
     results = []
     for expression in tiers:
         values = (expression, source_id) if source_id else (expression,)
@@ -183,8 +192,8 @@ def search_index(connection, phrases, every, source_id, limit):
 def scan(connection, phrases, every, source_id, limit):
     """Find the same matches as the index by reading every passage. Its order is a simpler ranking."""
     sought, tiers, found_in = set(every), ([], []), dict.fromkeys(every, 0)
-    rows = connection.execute("SELECT * FROM searchable " + (
-        "WHERE true " + SCOPE.format("passage_no") if source_id else ""), (source_id,) if source_id else ())
+    rows = connection.execute("SELECT * FROM searchable WHERE true " + STANDING.format("passage_no") + (
+        SCOPE.format("passage_no") if source_id else ""), (source_id,) if source_id else ())
     for row in rows:
         fields = [words(row["heading"] or ""), words(row["body"])]
         present = sought.intersection(fields[0] + fields[1])
@@ -291,7 +300,8 @@ def survey(connection, condition, *values):
         if row["source_revision_id"] in extents:
             extents[row["source_revision_id"]].append(
                 {name: row[name] for name in ("channel", "unit", "first", "last")})
-    for row in connection.execute("SELECT * FROM coverage ORDER BY first"):
+    for row in connection.execute(
+            "SELECT * FROM coverage WHERE packet_id NOT IN ({}) ORDER BY first".format(REPLACED)):
         if row["source_revision_id"] in read:
             span = {name: row[name] for name in ("channel", "first", "last")}
             if row["gap_reason"] is None:

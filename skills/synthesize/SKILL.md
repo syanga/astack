@@ -146,6 +146,6 @@ Answer in full from the sources you can read, with locators and the missing evid
 | --- | --- | --- |
 | 2 | Wrong usage | Fix the command. |
 | 3 | No such library or record | For a library, [settle the name](#settle-the-library). For a record, check the ID. |
-| 4 | Invalid source or packet, and nothing was saved | Fix what the error names. A quotation must match its anchored lines. |
-| 5 | Conflict, such as a stale `--expect-revision` | Read what changed, then retry. |
+| 4 | Invalid source or packet, which was not saved. In a folder, the other packets can still be saved or held | Fix what the error or its receipt names. A quotation must match its anchored lines. |
+| 5 | Conflict, such as a stale `--expect-revision`, or a packet that is held or was dismissed | If a receipt says `held` or `dismissed`, a plain retry changes nothing. `accept --help` shows how to settle a held packet. Otherwise, read what changed, then retry. |
 | 6 | Storage is blocked, damaged, or from a newer version | Report the path. Do not create a replacement library. |
