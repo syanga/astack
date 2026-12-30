@@ -41,6 +41,8 @@ The lookup may not give you one existing library:
 
 Open a second library only when the user asks you to compare or combine them.
 
+Before advising on a move, run `synth.py audit --library "<name>"` to compare each kept source file with its original digest. If the audit cannot run or finish, open the files you can read and compare them with the library's original inventory. Report each missing or changed file and name any you could not check. Reading can reveal an edit without proving that every byte matches.
+
 ## Build the answer
 
 1. **Frame the decision.** From the request, state what the user has to decide, their limits, and what makes a source count. Keep the sources the user gave you apart from the ones you find. Set a bound for your own search.
