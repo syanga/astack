@@ -387,7 +387,7 @@ CONTESTED = """WITH RECURSIVE contested (record) AS (
         OR from_id = record AND kind = 'supports')"""
 LEADING = CONTESTED + """
     SELECT record AS finding FROM contested WHERE substr(record, 1, 3) = 'fnd'
-      AND record NOT IN (SELECT finding_id FROM replaced_findings WHERE part != {full}) UNION
+      AND NOT EXISTS (SELECT 1 FROM replaced_findings WHERE finding_id = record AND part != {full}) UNION
     SELECT from_id FROM contested CROSS JOIN current_links AS links ON to_id = record
     WHERE substr(record, 1, 3) = 'clm' AND substr(from_id, 1, 3) = 'fnd'
       AND kind IN ('supports', 'challenges', 'qualifies')"""
