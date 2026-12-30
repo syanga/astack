@@ -15,7 +15,10 @@ from . import Refusal, root, search, store
 MANIFEST, FORMAT = "manifest.json", 1
 SEALED = """SELECT type, name, tbl_name, sql FROM sqlite_master
     WHERE tbl_name != 'passage_index' AND tbl_name NOT GLOB 'passage_index_*' ORDER BY type, name"""
-USE_A_BACKUP = "No command repairs that. Restore the library from a backup."
+NEW_DATA_HOME = ("set XDG_DATA_HOME to the absolute path of a new, empty folder for the restore, and keep that setting "
+                 "on every later synth.py command that uses the restored library. Libraries in the current data home "
+                 "are not listed there.")
+USE_A_BACKUP = "No command repairs that. To restore a backup beside the damaged library, " + NEW_DATA_HOME
 USE_ANOTHER = "Nothing was restored. Use another backup."
 
 
@@ -157,8 +160,15 @@ def refuse_populated(folder):
     raise Refusal(5, "{} already holds files, and a backup never replaces anything. Name a new folder.".format(folder))
 
 
+def aliases_of(catalog, library):
+    return root.aliases(catalog, {"library_id": library.library_id, "name": library.name})
+
+
 def run_backup(arguments):
-    library, folder = root.find(arguments.library), arguments.folder.resolve()
+    folder = arguments.folder.resolve()
+    with root.catalog_to_read() as catalog:
+        library = root.lookup(catalog, arguments.library)
+        aliases = aliases_of(catalog, library)
     if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
         refuse_populated(folder)
     staged = None
@@ -180,7 +190,8 @@ def run_backup(arguments):
             except FileNotFoundError:
                 continue
         manifest = {"format": FORMAT, **library.describe(revision), "created_at": store.now(),
-                    "content_sha256": content_digest(staged / "library.sqlite"), "sources": found}
+                    "content_sha256": content_digest(staged / "library.sqlite"), "sources": found,
+                    **({"aliases": aliases} if aliases else {})}
         sync_folder(staged / "sources")
         with open(staged / MANIFEST, "x", encoding="utf-8") as file:
             json.dump(manifest, file, ensure_ascii=False, indent=1, sort_keys=True)
@@ -213,7 +224,8 @@ def read_manifest(backup):
         manifest = json.loads(path.read_text(encoding="utf-8"))
         valid = manifest["format"] == FORMAT and root.LIBRARY_ID.fullmatch(manifest["library_id"]) and \
             type(manifest["revision"]) is int and isinstance(manifest["library"], str) and \
-            isinstance(manifest["content_sha256"], str) and all(
+            isinstance(manifest["content_sha256"], str) and isinstance(manifest.get("aliases", []), list) and \
+            all(isinstance(alias, str) for alias in manifest.get("aliases", [])) and all(
                 isinstance(digest, str) and name == Path(name).name and name not in ("", ".", "..")
                 for name, digest in manifest["sources"].items())
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -227,12 +239,25 @@ def read_manifest(backup):
 def refuse_collision(catalog, library_id, name):
     held = catalog.execute("SELECT name FROM libraries WHERE library_id = ?", (library_id,)).fetchone()
     if held:
-        raise Refusal(5, "this library is already here as {!r}, and a restore never replaces a library".format(
-            held["name"]), library=held["name"], library_id=library_id)
+        raise Refusal(5, "this library is already here as {!r}, and a restore never replaces a library. If the one "
+                         "here is damaged, {}".format(held["name"], NEW_DATA_HOME),
+                      library=held["name"], library_id=library_id)
     owner = catalog.execute("SELECT * FROM names WHERE key = ?", (root.name_key(name),)).fetchone()
     if owner:
         raise Refusal(5, "the name {!r} already belongs to {}. Give the restored library another --name.".format(
             owner["name"], owner["library_id"]), library_id=owner["library_id"])
+
+
+def claim_aliases(catalog, library, wanted):
+    """Give the library each alias that is free here. Return the aliases it has and the ones it could not get."""
+    refused = []
+    for alias in wanted:
+        try:
+            root.claim_name(catalog, root.clean_name(alias), library.library_id)
+        except Refusal as refusal:
+            refused.append({"alias": alias, "reason": str(refusal), **refusal.details})
+    names = {"aliases": aliases_of(catalog, library), "aliases_not_restored": refused}
+    return {key: value for key, value in names.items() if value}
 
 
 def unpack(backup, manifest, library):
@@ -282,19 +307,24 @@ def run_restore(arguments):
         if revision != manifest["revision"]:
             raise Refusal(6, "{} is at revision {}, and {} says {}. {}".format(
                 backup / "library.sqlite", revision, MANIFEST, manifest["revision"], USE_ANOTHER))
+        sync_folder(staged)
         with root.catalog_to_write() as catalog:
             refuse_collision(catalog, library.library_id, name)
             if not (folder / library.library_id).exists():
                 os.rename(staged, folder / library.library_id)
                 staged = folder / library.library_id
+            sync_folder(folder)
             catalog.execute("INSERT INTO libraries VALUES (?, ?, ?, ?)", (
                 library.library_id, name, str(Path("libraries") / staged.name / "library.sqlite"), store.now()))
             root.claim_name(catalog, name, library.library_id)
+            names = claim_aliases(catalog, library, manifest.get("aliases", []))
+            restored, staged = staged, None
     except BaseException:
-        shutil.rmtree(staged, ignore_errors=True)
+        if staged is not None:
+            shutil.rmtree(staged, ignore_errors=True)
         raise
-    return {**library.describe(revision), "path": str(staged / "library.sqlite"), "text_index": index,
-            "sources": compare_sources(staged / "sources", kept, manifest["sources"])}
+    return {**library.describe(revision), **names, "path": str(restored / "library.sqlite"), "text_index": index,
+            "sources": compare_sources(restored / "sources", kept, manifest["sources"])}
 
 
 def run_audit(arguments):
@@ -346,14 +376,17 @@ def register(commands):
     backup = commands.add_parser("backup", help="copy a library and its source files into a new folder", description=(
         "The folder gets library.sqlite, the kept files under sources, and " + MANIFEST + " with a digest of each "
         "file and one digest of the records. The digest list is written last, so a folder without it is not a "
-        "complete backup. The output lists every source file that was already missing or changed in the library."))
+        "complete backup. The output lists every source file that was already missing or changed in the library. The "
+        "library's aliases are saved too. Its project bindings are not, because they belong to this machine."))
     backup.add_argument("folder", type=Path, help="a new or empty folder")
     root.library_option(backup)
     backup.set_defaults(run=run_backup)
 
     restore = commands.add_parser("restore", help="bring a library back from a backup folder", description=(
         "Every source file and every record is checked against the digest list before the library is listed here. "
-        "The text index is built again from the records. A restore never replaces a library or takes a name in use."))
+        "The text index is built again from the records. A restore never replaces a library or takes a name in use. "
+        "The output lists each saved alias that could not be used here. Project bindings are not restored, so run "
+        "library bind again in each project. To restore beside a damaged copy of the same library, " + NEW_DATA_HOME))
     restore.add_argument("folder", type=Path, help="the backup folder")
     restore.add_argument("--name", help="the library's name here. The default is the name it had")
     restore.set_defaults(run=run_restore)

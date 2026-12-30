@@ -3,6 +3,7 @@
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -21,6 +22,16 @@ connection.execute("INSERT INTO revisions VALUES (99, 'half done', 'now')")
 print("writing", flush=True)
 sys.stdin.readline()
 connection.execute("COMMIT")
+"""
+AT_REGISTRATION = """connect = sqlite3.connect
+class Connection(sqlite3.Connection):
+    def execute(self, sql, *values):
+        run = super().execute
+        if sql != "COMMIT" or not run("SELECT 1 FROM sqlite_master WHERE name = 'libraries'").fetchone() \\
+                or not run("SELECT 1 FROM libraries").fetchone():
+            return run(sql, *values)
+        {}
+sqlite3.connect = lambda *a, **k: connect(*a, **{{"factory": Connection, **k}})
 """
 
 
@@ -120,6 +131,11 @@ class UpkeepFixture(IntakeFixture):
     def killed(self, patch, *arguments, env=None):
         result = self.patched(patch, *arguments, env=env)
         self.assertEqual(result.returncode, -signal.SIGKILL, result.stdout + result.stderr)
+
+    def skip_if_mode_bits_do_not_bind(self, path, access):
+        """Root may write a read-only folder and read a file of mode 0, so nothing is denied to check."""
+        if os.access(path, access):
+            self.skipTest("this account is not subject to the mode bits of {}".format(path.name))
 
     def assert_nothing_was_restored(self):
         self.assertEqual(self.synth("library", "list", env=self.new_home, code=3)["libraries"], [])
@@ -410,15 +426,19 @@ class BackupTests(UpkeepFixture):
             self.assertEqual(list(dest.iterdir()), [])
             self.assertEqual(self.save_backup(dest)["revision"], self.revision())
 
-        with self.subTest("read-only parent and unreadable source fail cleanly"):
+    def test_a_backup_that_is_denied_a_folder_or_a_source_file_leaves_nothing_behind(self):
+        self.fill()
+        with self.subTest("read-only parent"):
             ro = self.folder / "ro-parent"
             ro.mkdir()
             ro.chmod(0o500)
             self.addCleanup(ro.chmod, 0o700)
+            self.skip_if_mode_bits_do_not_bind(ro, os.W_OK)
             denied = self.save_backup(ro / "bk", code=6)
             self.assertIn(str(ro), denied["error"])
             self.assertEqual(list(ro.iterdir()), [])
 
+        with self.subTest("unreadable source"):
             parent = self.folder / "unreadable-source"
             parent.mkdir()
             empty = parent / "empty"
@@ -426,6 +446,7 @@ class BackupTests(UpkeepFixture):
             source = next((self.library_file().parent / "sources").iterdir())
             source.chmod(0)
             self.addCleanup(source.chmod, 0o600)
+            self.skip_if_mode_bits_do_not_bind(source, os.R_OK)
             failed = self.save_backup(parent / "new-bk", code=6)
             self.assertIn(str(source), failed["error"])
             self.assertEqual([entry.name for entry in parent.iterdir()], ["empty"])
@@ -433,7 +454,6 @@ class BackupTests(UpkeepFixture):
             self.assertIn(str(source), failed_empty["error"])
             self.assertEqual([entry.name for entry in parent.iterdir()], ["empty"])
             self.assertEqual(list(empty.iterdir()), [])
-            source.chmod(0o600)
 
     def test_a_backup_names_the_originals_that_the_library_had_already_lost(self):
         first, corrected = self.fill()
@@ -492,6 +512,79 @@ class RestoreTests(UpkeepFixture):
         listed = self.synth("library", "list", env=self.new_home)["libraries"]
         self.assertEqual([entry["library"] for entry in listed], ["STUDIO", "Studio from the old laptop"])
 
+    def test_a_damaged_library_is_recovered_in_a_new_data_home_and_the_damaged_file_stays(self):
+        self.fill()
+        self.save_backup()
+        path = self.library_file()
+        path.write_bytes(path.read_bytes()[:path.stat().st_size // 2])
+        before = tree(self.root)
+        damaged = self.synth("audit", "--library", "Studio", code=6)
+        self.assertEqual(damaged["database"], "damaged")
+        self.assertIn("XDG_DATA_HOME", damaged["error"])
+        for flags in ((), ("--name", "Recovered")):
+            refused = self.restore(None, *flags, env=self.environment(), code=5)
+            self.assertEqual(refused["library"], "Studio")
+            self.assertIn("XDG_DATA_HOME", refused["error"])
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(self.restore()["library_id"], refused["library_id"])
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+        self.synth("audit", "--library", "Studio", code=6)
+        self.assertEqual(tree(self.root), before)
+
+    def test_a_save_by_alias_after_a_move_reaches_the_same_library_and_a_project_binding_stays_behind(self):
+        self.fill()
+        self.git("init")
+        self.synth("library", "bind", "Studio")
+        library_id = self.synth("library", "show")["library_id"]
+        self.save_backup()
+        restored = self.restore()
+        self.assertEqual(restored["aliases"], ["Film Room"])
+        self.assertNotIn("aliases_not_restored", restored)
+        saved = self.add(self.write("new.md", "A later note.\n"), library="film room", env=self.new_home)
+        self.assertEqual((saved["library_id"], saved["revision"]), (library_id, restored["revision"] + 1))
+        self.assertEqual(self.synth("library", "list", env=self.new_home)["libraries"],
+                         [{"library": "Studio", "library_id": library_id, "aliases": ["Film Room"]}])
+        self.synth("library", "show", env=self.new_home, code=3)
+
+    def test_an_alias_in_use_here_keeps_its_library_and_is_reported(self):
+        self.fill()
+        self.synth("library", "alias", "Studio", "Bench")
+        self.synth("library", "alias", "Studio", "Clap Test")
+        self.save_backup()
+        named = self.synth("library", "create", "BENCH", env=self.new_home)
+        self.synth("library", "alias", "Bench", "film room", env=self.new_home)
+        restored = self.restore(None, "--name", "clap test")
+        self.assertEqual(restored["library"], "clap test")
+        self.assertNotIn("aliases", restored)
+        self.assertEqual([(entry["alias"], entry["library_id"]) for entry in restored["aliases_not_restored"]],
+                         [("Bench", named["library_id"]), ("Film Room", named["library_id"])])
+        for name, library_id in (("Bench", named["library_id"]), ("Film Room", named["library_id"]),
+                                 ("Clap Test", restored["library_id"])):
+            self.assertEqual(self.synth("library", "show", name, env=self.new_home)["library_id"], library_id)
+        self.synth("library", "show", "Studio", env=self.new_home, code=3)
+
+    def test_a_backup_without_aliases_restores_and_an_unusable_alias_does_not_block_the_records(self):
+        self.fill()
+        self.save_backup()
+        path = self.backup / "manifest.json"
+        manifest = json.loads(path.read_text())
+        self.assertEqual(manifest.pop("aliases"), ["Film Room"])
+        path.write_text(json.dumps(manifest))
+        restored = self.restore()
+        self.assertEqual([name for name in restored if "alias" in name], [])
+        self.synth("library", "show", "Film Room", env=self.new_home, code=3)
+
+        shutil.rmtree(self.new_root)
+        path.write_text(json.dumps({**manifest, "aliases": ["lib-0123456789ab", " Film  Room "]}))
+        restored = self.restore()
+        self.assertEqual(restored["aliases"], ["Film Room"])
+        self.assertEqual([entry["alias"] for entry in restored["aliases_not_restored"]], ["lib-0123456789ab"])
+        self.assertEqual(self.synth("audit", "--library", "Film Room", env=self.new_home)["problems"], [])
+
+        self.synth("library", "create", "Plain")
+        self.synth("backup", "plain", "--library", "Plain")
+        self.assertNotIn("aliases", json.loads((self.work / "plain/manifest.json").read_text()))
+
     def test_a_backup_that_does_not_match_its_digest_list_is_refused_and_nothing_is_listed(self):
         self.fill()
         self.save_backup()
@@ -536,6 +629,8 @@ class RestoreTests(UpkeepFixture):
             "the digest list names another revision": rewrite_manifest(revision=manifest["revision"] - 1),
             "the digest list names a file outside the sources folder": name_a_file_outside,
             "the digest list is from a later format": rewrite_manifest(format=2),
+            "the aliases are not a list": rewrite_manifest(aliases="Film Room"),
+            "an alias is not text": rewrite_manifest(aliases=["Film Room", 7]),
         }
         for name, damage in damages.items():
             with self.subTest(name):
@@ -646,6 +741,41 @@ class RestoreTests(UpkeepFixture):
                 self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
         self.assertEqual(result.returncode, 0)
         self.assertGreater(commit, 4)
+
+    def test_a_restore_interrupted_right_after_its_registration_keeps_the_library(self):
+        self.fill()
+        seen = self.views()
+        self.save_backup()
+        stopped = self.patched(AT_REGISTRATION.format("run(sql); raise KeyboardInterrupt"),
+                               "restore", self.backup, env=self.new_home)
+        self.assertIn("KeyboardInterrupt", stopped.stderr)
+        self.assertEqual(len(self.synth("library", "list", env=self.new_home)["libraries"]), 1)
+        self.assertEqual(self.views(env=self.new_home), seen)
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+        self.restore(code=5)
+        self.assertEqual(self.views(env=self.new_home), seen)
+
+    def test_a_restore_that_cannot_register_its_folder_lists_nothing_and_can_be_retried(self):
+        self.fill()
+        self.save_backup()
+        libraries = self.new_root / "libraries"
+        for name, patch in (
+                ("the catalog cannot commit",
+                 AT_REGISTRATION.format("raise sqlite3.OperationalError('database or disk is full')")),
+                ("the name of the folder cannot be synced",
+                 "import errno\nfsync = os.fsync\n"
+                 "def failing(descriptor):\n"
+                 "    if os.path.samestat(os.fstat(descriptor), os.stat({!r})):\n"
+                 "        raise OSError(errno.EIO, 'Input/output error')\n"
+                 "    fsync(descriptor)\n"
+                 "os.fsync = failing".format(str(libraries)))):
+            with self.subTest(name):
+                shutil.rmtree(self.new_root, ignore_errors=True)
+                failed = self.patched(patch, "restore", self.backup, env=self.new_home)
+                self.assertEqual(failed.returncode, 6, failed.stdout + failed.stderr)
+                self.assertEqual(self.synth("library", "list", env=self.new_home, code=3)["libraries"], [])
+                self.assertEqual(self.restore()["revision"], self.revision())
+                self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
 
     def test_two_restores_at_once_list_the_library_once(self):
         self.fill()
