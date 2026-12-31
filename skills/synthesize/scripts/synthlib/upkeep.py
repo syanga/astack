@@ -3,6 +3,7 @@
 from contextlib import closing
 import errno
 import hashlib
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -128,17 +129,40 @@ def kept_files(connection):
 
 
 def loose_ends(connection):
-    """Return the links and exclusions that name a record that is gone. Their ends can be records of any type, so the
-    schema cannot declare them as foreign keys, and SQLite does not check them."""
+    """Return the links and exclusions that name a record that is gone, or one of a type that a link file cannot put
+    there. Their ends can be records of several types, so the schema cannot declare them as foreign keys, and SQLite
+    does not check them."""
     if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'links'").fetchone():
         return []
+
+    def table_of(record):
+        return links.RECORDS.get(record[:3], ("", "unknown"))[1]
     known = " UNION ALL ".join("SELECT {1} AS id FROM {0}".format(table, column)
                                for _, table, column in links.RECORDS.values())
-    return [{"table": table, "rowid": row["rowid"], "refers_to": links.RECORDS.get(row["id"][:3], ("", "unknown"))[1]}
-            for table, column in (("links", "from_id"), ("links", "to_id"), ("exclusions", "record_id"))
+    gone = {(table, row["rowid"], end): {"table": table, "rowid": row["rowid"], "refers_to": table_of(row["id"])}
+            for table, end in (("links", "from_id"), ("links", "to_id"), ("exclusions", "record_id"))
             for row in connection.execute(
                 "SELECT rowid, {1} AS id FROM {0} WHERE NOT EXISTS (SELECT 1 FROM ({2}) AS known WHERE known.id = {1})"
-                .format(table, column, known))]
+                .format(table, end, known))}
+    legal = [(kind, *pair) for kind, pairs in links.ENDS.items() for pair in pairs]
+    misplaced = [("links", row, *links.misplaced_end(row["kind"], row["from_id"], row["to_id"]))
+                 for row in connection.execute(
+                     "SELECT rowid, * FROM links WHERE (kind, substr(from_id, 1, 3), substr(to_id, 1, 3)) NOT IN "
+                     "(VALUES {})".format(", ".join(["(?, ?, ?)"] * len(legal))), list(chain.from_iterable(legal)))]
+    misplaced += [("exclusions", row, "record_id", links.EXCLUDABLE) for row in connection.execute(
+        "SELECT rowid, * FROM exclusions WHERE substr(record_id, 1, 3) NOT IN ({})".format(
+            ", ".join("?" * len(links.EXCLUDABLE))), links.EXCLUDABLE)]
+    return [*gone.values(), *(
+        {"table": table, "rowid": row["rowid"], "refers_to": table_of(row[end]), "end": end,
+         "allowed": sorted(map(table_of, allowed))}
+        for table, row, end, allowed in misplaced if (table, row["rowid"], end) not in gone)]
+
+
+def describe_reference(entry):
+    if "allowed" in entry:
+        return "the {} of a {} record is a {} record, and only {} can be there".format(
+            entry["end"], entry["table"], entry["refers_to"], " or ".join(entry["allowed"]))
+    return "a {table} record points at a {refers_to} record that is gone".format(**entry)
 
 
 def compare_sources(folder, kept, found):
@@ -359,8 +383,7 @@ def run_audit(arguments):
         kept = kept_files(connection)
     found = {name: store.file_digest(library.sources / name) for name in kept if (library.sources / name).is_file()}
     sources = compare_sources(library.sources, kept, found)
-    problems = ["a {table} record points at a {refers_to} record that is gone".format(**entry)
-                for entry in references]
+    problems = [describe_reference(entry) for entry in references]
     problems += ["a source file is missing: " + entry["file"] for entry in sources["missing"]]
     problems += ["a source file changed after it was saved: " + entry["file"] for entry in sources["changed"]]
     if index == "stale":

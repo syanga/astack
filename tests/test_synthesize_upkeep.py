@@ -1119,3 +1119,39 @@ class LinkedUpkeepTests(UpkeepFixture, LinkFixture):
                 edit(self.library_file(), statement)
                 report = self.synth("audit", "--library", "Studio", code=6)
                 self.assertEqual([(entry["table"], entry["refers_to"]) for entry in report["references"]], [expected])
+
+    def test_an_audit_names_a_link_or_an_exclusion_that_joins_records_of_types_a_link_file_cannot(self):
+        self.fill_linked()
+        self.link(link("narrow", "supports", self.new), link(self.new, "reports", self.paper["source_id"]),
+                  link(self.new, "derives", self.doubt),
+                  link(self.stray["source_id"], "derives", self.team["source_id"]),
+                  exclusions=[{"question": QUESTION["name"], "record": self.doubt, "reason": "Off topic."}])
+        before = tree(self.root)
+        self.assertEqual(self.synth("audit", "--library", "Studio")["references"], [])
+        self.assertEqual(tree(self.root), before)
+        self.save_backup()
+        question, claim, study, source = ("(SELECT {} FROM {} LIMIT 1)".format(column, table) for table, column in (
+            ("questions", "question_id"), ("claims", "claim_id"), ("studies", "study_id"), ("sources", "source_id")))
+        challenge = "UPDATE links SET {} = {} WHERE kind = 'challenges'"
+        for statement, expected in (
+                (challenge.format("to_id", question), ("links", "to_id", "questions", ["claims", "findings"])),
+                (challenge.format("to_id", study), ("links", "to_id", "studies", ["claims", "findings"])),
+                (challenge.format("from_id", question), ("links", "from_id", "questions", ["claims", "findings"])),
+                (challenge.format("from_id", source), ("links", "from_id", "sources", ["claims", "findings"])),
+                ("UPDATE links SET to_id = {} WHERE kind = 'reports' AND to_id LIKE 'std%'".format(claim),
+                 ("links", "to_id", "claims", ["findings", "sources", "studies"])),
+                ("UPDATE links SET to_id = {} WHERE kind = 'supersedes'".format(study),
+                 ("links", "to_id", "studies", ["claims"])),
+                ("UPDATE exclusions SET record_id = {} WHERE record_id LIKE 'src%'".format(claim),
+                 ("exclusions", "record_id", "claims", ["findings", "sources"]))):
+            with self.subTest(statement):
+                shutil.copyfile(self.backup / "library.sqlite", self.library_file())
+                edit(self.library_file(), statement)
+                before = tree(self.root)
+                report = self.synth("audit", "--library", "Studio", code=6)
+                self.assertEqual([(entry["table"], entry["end"], entry["refers_to"], entry["allowed"])
+                                  for entry in report["references"]], [expected])
+                problem, = report["problems"]
+                for word in (expected[0], expected[1], expected[2], *expected[3]):
+                    self.assertIn(word, problem)
+                self.assertEqual(tree(self.root), before)

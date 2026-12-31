@@ -25,6 +25,7 @@ ENDS = {
     "derives": SAME_TYPE,
     "supersedes": SAME_TYPE,
 }
+EXCLUDABLE = ("src", "fnd")
 PARTS = {
     "studies": ("std", ("name", "text"), ("unknown_dependence",)),
     "questions": ("qst", ("name", "text"), ()),
@@ -101,6 +102,12 @@ def name_replaced_ends(connection, saved):
             entry["replaced"] = replaced
 
 
+def misplaced_end(kind, origin, target):
+    """Return the end of a link whose record is of a type that `ENDS` does not allow there, and the types it allows."""
+    targets = {allowed for start, allowed in ENDS[kind] if start == origin[:3]}
+    return ("to_id", targets) if targets else ("from_id", {start for start, _ in ENDS[kind]})
+
+
 def save(change, part, where, author, item):
     connection, library = change.connection, change.library
     if part == "links":
@@ -115,7 +122,7 @@ def save(change, part, where, author, item):
         return save_named(change, part, where, author, item)
     return save_once(change, part, {
         "question_id": resolve(connection, library, item["question"], ("qst",), where),
-        "record_id": resolve(connection, library, item["record"], ("src", "fnd"), where),
+        "record_id": resolve(connection, library, item["record"], EXCLUDABLE, where),
         "author": author, "reason": item["reason"]})
 
 
