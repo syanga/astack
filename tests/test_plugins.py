@@ -43,13 +43,18 @@ def require(condition):
 if argv == ["plugin", "marketplace", "list", "--json"]:
     names = [{"name": name} for name in markets]
     print(json.dumps(names if NAME == "claude" else {"marketplaces": names}))
-elif argv == ["plugin", "list", "--json"]:
-    if NAME == "claude":
-        print(json.dumps([{"id": plugin, "scope": "user"} for plugin in plugins]
-                         + [{"id": plugin, "scope": "project"} for plugin in project + ["project-only@elsewhere"]]))
-    else:
-        print(json.dumps({"installed": [{"pluginId": plugin, "installed": True} for plugin in plugins]
-                          + [{"pluginId": "available@elsewhere", "installed": False}]}))
+    sys.exit(0)
+elif NAME == "claude" and argv == ["plugin", "list", "--json"]:
+    print(json.dumps([{"id": plugin, "scope": "user"} for plugin in plugins]
+                     + [{"id": plugin, "scope": "project"} for plugin in project + ["project-only@elsewhere"]]))
+    sys.exit(0)
+elif NAME == "codex" and len(argv) == 5 and argv[:3] == ["plugin", "list", "--marketplace"] and argv[4] == "--json":
+    market = argv[3]
+    require(market in markets)
+    matched = [plugin for plugin in plugins if plugin.partition("@")[2] == market]
+    print(json.dumps({"installed": [{"pluginId": plugin, "installed": True} for plugin in matched]
+                      + [{"pluginId": "available@" + market, "installed": False}]}))
+    sys.exit(0)
 elif command == "plugin marketplace add":
     markets.append(argument.rsplit("/", 1)[-1])
 elif command == "plugin marketplace " + words["refresh"]:
@@ -115,28 +120,83 @@ class PluginTests(InstallerFixture):
 
     def test_install_adds_then_refreshes_without_reinstalling(self):
         self.install()
-        for name, install in (("claude", "install"), ("codex", "add")):
-            self.assertEqual(self.cli_state(name), {"marketplaces": ["test-market"], "plugins": ["demo@test-market"]})
-            self.assertEqual(self.take_calls(name), [
-                "plugin marketplace list --json",
-                "plugin list --json",
-                "plugin marketplace add example/test-market",
-                "plugin marketplace " + ("update" if name == "claude" else "upgrade") + " test-market",
-                "plugin {} demo@test-market".format(install),
-            ])
+        self.assertEqual(self.cli_state("claude"), {"marketplaces": ["test-market"], "plugins": ["demo@test-market"]})
+        claude_calls = self.take_calls("claude")
+        self.assertEqual(set(claude_calls[:2]), {"plugin marketplace list --json", "plugin list --json"})
+        self.assertEqual(claude_calls[2:], [
+            "plugin marketplace add example/test-market",
+            "plugin marketplace update test-market",
+            "plugin install demo@test-market",
+        ])
+        self.assertEqual(self.cli_state("codex"), {"marketplaces": ["test-market"], "plugins": ["demo@test-market"]})
+        self.assertEqual(self.take_calls("codex"), [
+            "plugin marketplace list --json",
+            "plugin marketplace add example/test-market",
+            "plugin marketplace upgrade test-market",
+            "plugin add demo@test-market",
+        ])
         result = self.install()
         self.assertIn("UPDATE PLUGIN demo@test-market (claude)", result.stdout)
-        self.assertEqual(self.take_calls("claude"), [
-            "plugin marketplace list --json",
-            "plugin list --json",
+        claude_calls = self.take_calls("claude")
+        self.assertEqual(set(claude_calls[:2]), {"plugin marketplace list --json", "plugin list --json"})
+        self.assertEqual(claude_calls[2:], [
             "plugin marketplace update test-market",
             "plugin update demo@test-market",
         ])
         self.assertEqual(self.take_calls("codex"), [
             "plugin marketplace list --json",
-            "plugin list --json",
+            "plugin list --marketplace test-market --json",
             "plugin marketplace upgrade test-market",
         ])
+
+    def test_codex_queries_only_relevant_known_marketplaces(self):
+        self.seed("codex", ["openai-curated"], [])
+        self.install(FAKE_FAIL="plugin list --marketplace openai-curated")
+        self.assertEqual(self.take_calls("codex"), [
+            "plugin marketplace list --json",
+            "plugin marketplace add example/test-market",
+            "plugin marketplace upgrade test-market",
+            "plugin add demo@test-market",
+        ])
+        self.install(FAKE_FAIL="plugin list --marketplace openai-curated")
+        self.assertEqual(self.take_calls("codex"), [
+            "plugin marketplace list --json",
+            "plugin list --marketplace test-market --json",
+            "plugin marketplace upgrade test-market",
+        ])
+        state = self.cli_state("codex")
+        self.seed("codex", state["marketplaces"], state["plugins"] + ["own@test-market"])
+        result = self.install(command="uninstall", FAKE_FAIL="plugin list --marketplace openai-curated")
+        self.assertIn("KEEP MARKETPLACE test-market (codex)", result.stdout)
+        self.assertEqual(self.cli_state("codex"), {
+            "marketplaces": ["openai-curated", "test-market"],
+            "plugins": ["own@test-market"],
+        })
+        self.assertEqual(self.take_calls("codex"), [
+            "plugin marketplace list --json",
+            "plugin list --marketplace test-market --json",
+            "plugin remove demo@test-market",
+            "plugin list --marketplace test-market --json",
+        ])
+
+        self.seed("codex", ["openai-curated"], [])
+        self.install(FAKE_FAIL="plugin list --marketplace openai-curated")
+        self.take_calls("codex")
+        self.seed("codex", ["openai-curated"], [])
+        self.install(command="uninstall", FAKE_FAIL="plugin list --marketplace openai-curated")
+        self.assertEqual(self.take_calls("codex"), ["plugin marketplace list --json"])
+        self.assertNotIn("plugins", self.manifest())
+
+    def test_concurrent_plugin_sync_preserves_manifest_and_deterministic_order(self):
+        preview = self.install("--dry-run").stdout
+        self.assertLess(preview.index("PLUGIN demo@test-market (claude)"),
+                        preview.index("PLUGIN demo@test-market (codex)"))
+        self.install()
+        self.assertEqual(set(self.manifest()["plugins"]), {"claude", "codex"})
+        failure = self.install(success=False, FAKE_FAIL="plugin marketplace list")
+        self.assertIn("claude plugin marketplace list --json failed", failure.stderr)
+        self.install(command="uninstall")
+        self.assertNotIn("plugins", self.manifest())
 
     def test_uninstall_removes_only_what_astack_added(self):
         self.write_source({"demo@test-market": "example/test-market", "extra@other-market": "example/other-market"})

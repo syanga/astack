@@ -2,6 +2,7 @@
 """Deploy personal instructions, skills, and selected harness settings."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import itertools
 import json
@@ -12,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import uuid
 
 REPO = Path(__file__).resolve().parent.parent
@@ -308,6 +310,7 @@ def main():
 
 
 def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_root, state_path, state, lock):
+    manifest_needs_save = not state_path.exists() or state.get("version") != MANIFEST_VERSION
     state["version"] = MANIFEST_VERSION
 
     skills = skill_files() if args.command == "install" else []
@@ -437,17 +440,29 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
                 if path.suffix == ".py":
                     remove_bytecode(path)
                 prune_folders(path, root, state)
-        records = state["targets"].setdefault(target, {})
+        records = state["targets"].get(target)
+        key = str(path)
+        record_changed = False
         if expected is None:
-            records.pop(str(path), None)
+            if records is not None and key in records:
+                del records[key]
+                record_changed = True
         else:
-            records[str(path)] = expected
-        if not records:
+            if records is None:
+                records = state["targets"][target] = {}
+                record_changed = True
+            if records.get(key) != expected:
+                records[key] = expected
+                record_changed = True
+        if records is not None and not records:
             state["targets"].pop(target, None)
             state.get("commits", {}).pop(target, None)
-        # Record each completed operation. This is not a transaction across files:
-        # interruption between a payload change and this write needs reconciliation.
-        files.save_manifest(state_path, state)
+            record_changed = True
+        if action != "keep" or conflict or record_changed or manifest_needs_save:
+            # Record each completed operation. This is not a transaction across files:
+            # interruption between a payload change and this write needs reconciliation.
+            files.save_manifest(state_path, state)
+            manifest_needs_save = False
 
     if astack_jobgate.NAME in selected:
         astack_jobgate.update_shell_and_library(args.command, state, home, use_env, jobgate_lib, args.dry_run,
@@ -471,20 +486,42 @@ def deploy(args, harnesses, selected, marketing_agents, home, use_env, state_roo
         if not args.dry_run and not change.path.exists():
             prune_folders(change.path, None, state)
             files.save_manifest(state_path, state)
-    for target in agents:
-        if target in plugin_configs:
+    plugin_targets = [target for target in agents if target in plugin_configs]
+    if args.dry_run or len(plugin_targets) <= 1:
+        for target in plugin_targets:
             astack_plugins.sync(target, plugins, state, state_path, plugin_configs[target], args.dry_run)
+    else:
+        state_lock = threading.Lock()
+        with ThreadPoolExecutor(max_workers=len(plugin_targets)) as pool:
+            futures = [
+                pool.submit(
+                    astack_plugins.sync, target, plugins, state, state_path,
+                    plugin_configs[target], args.dry_run, state_lock,
+                )
+                for target in plugin_targets
+            ]
+        for future in futures:
+            future.result()
     if component:
         claude_router.apply(component, state, state_path, backup_root, dry_run=args.dry_run)
     if args.command == "install" and not args.dry_run and desired_by_owner:
         commit = git("rev-parse", "HEAD")
+        remote = git("remote", "get-url", "origin")
+        had_commits = "commits" in state
+        old_commits = dict(state["commits"]) if had_commits else None
+        had_remote = "remote" in state
+        old_remote = state.get("remote")
         commits = state.setdefault("commits", {})
         for target in desired_by_owner:
             commits.pop(target, None)
             if commit:
                 commits[target] = commit
-        state["remote"] = git("remote", "get-url", "origin")
-        files.save_manifest(state_path, state)
+        state["remote"] = remote
+        if (manifest_needs_save or not state_path.exists()
+                or not had_commits or commits != old_commits
+                or not had_remote or remote != old_remote):
+            files.save_manifest(state_path, state)
+            manifest_needs_save = False
     print("{} complete for {}.".format("Preview" if args.dry_run else args.command.capitalize(),
                                        ", ".join(selected + (args.component or []))))
     if args.command == "install":
