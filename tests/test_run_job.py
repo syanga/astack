@@ -55,6 +55,17 @@ while not os.path.exists(sys.argv[1]) and time.monotonic() < deadline:
 '''
 
 
+SHORT_GRACE = '''
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('run_job', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+module.GRACE_SECONDS = 0.2
+sys.exit(module.main(sys.argv[2:]))
+'''
+
+
 def alive(pid):
     try:
         os.kill(pid, 0)
@@ -93,7 +104,7 @@ class ProcessAssertions:
     def assert_stops(self, pid):
         deadline = time.monotonic() + 5
         while alive(pid) and time.monotonic() < deadline:
-            time.sleep(0.05)
+            time.sleep(0.01)
         self.assertFalse(alive(pid), 'process {} is still running'.format(pid))
 
 
@@ -105,11 +116,11 @@ class RunJobTests(ProcessAssertions, unittest.TestCase):
         self.pidfile = self.directory / 'job.pid'
 
     def run_helper(self, *argv, timeout=30):
-        return subprocess.run([sys.executable, str(SCRIPT), *argv],
+        return subprocess.run([sys.executable, '-S', str(SCRIPT), *argv],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
 
     def python(self, code, *extra):
-        return ['--', sys.executable, '-c', code, *extra]
+        return ['--', sys.executable, '-S', '-c', code, *extra]
 
     def job_pid(self):
         return self.pid_from(self.pidfile)
@@ -127,7 +138,7 @@ class RunJobTests(ProcessAssertions, unittest.TestCase):
         self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (3, 'done\n', ''))
 
     def test_long_lived_mode_runs_until_the_command_exits(self):
-        completed = self.run_helper('--no-timeout', *self.python('import time; time.sleep(0.5); raise SystemExit(5)'))
+        completed = self.run_helper('--no-timeout', *self.python('import time; time.sleep(0.1); raise SystemExit(5)'))
         self.assertEqual((completed.returncode, completed.stderr), (5, ''))
 
     def test_reports_a_command_killed_by_a_signal_as_128_plus_the_signal(self):
@@ -146,15 +157,18 @@ class RunJobTests(ProcessAssertions, unittest.TestCase):
 
     def test_deadline_stops_the_whole_process_group(self):
         started = time.monotonic()
-        completed = self.run_helper('--timeout', '1', *self.python(GRANDCHILD, str(self.pidfile)))
+        completed = self.run_helper('--timeout', '0.2', *self.python(GRANDCHILD, str(self.pidfile)))
         self.assertEqual(completed.returncode, 124)
-        self.assertEqual(completed.stderr, 'run-job: deadline 1s reached; stopped the process group\n')
+        self.assertEqual(completed.stderr, 'run-job: deadline 0.2s reached; stopped the process group\n')
         self.assertLess(time.monotonic() - started, 10)
         self.assert_stops(self.job_pid())
 
     def test_deadline_kills_a_job_that_ignores_termination(self):
         ignoring = 'import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN)\n' + GRANDCHILD
-        completed = self.run_helper('--timeout', '1', *self.python(ignoring, str(self.pidfile)))
+        completed = subprocess.run(
+            [sys.executable, '-S', '-c', SHORT_GRACE, str(SCRIPT), '--timeout', '0.2',
+             *self.python(ignoring, str(self.pidfile))],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
         self.assertEqual(completed.returncode, 124)
         self.assert_stops(self.job_pid())
 
@@ -227,7 +241,8 @@ class RunJobTests(ProcessAssertions, unittest.TestCase):
                 self.pidfile.unlink(missing_ok=True)
                 run_job = load()
                 stderr = io.StringIO()
-                with mock.patch.object(run_job, 'live_members', **failure), contextlib.redirect_stderr(stderr):
+                with mock.patch.object(run_job, 'GRACE_SECONDS', 0.2), \
+                        mock.patch.object(run_job, 'live_members', **failure), contextlib.redirect_stderr(stderr):
                     code = run_job.main(['--timeout', '30', *self.python(ZOMBIE_MEMBER, str(self.pidfile))])
                 self.job_pid()
                 self.assertEqual(code, 125)
@@ -235,11 +250,11 @@ class RunJobTests(ProcessAssertions, unittest.TestCase):
 
     def test_deadline_counts_from_the_start_of_the_job(self):
         run_job = load()
-        spec = run_job.JobSpec(('sleep', '60'), 2.0)
+        spec = run_job.JobSpec(('sleep', '60'), 0.4)
         started = time.monotonic()
-        result = run_job.supervise(spec, None, None, lambda process: time.sleep(2))
-        self.assertEqual(result.outcome, run_job.TimedOut(2.0))
-        self.assertLess(time.monotonic() - started, 3)
+        result = run_job.supervise(spec, None, None, lambda process: time.sleep(0.4))
+        self.assertEqual(result.outcome, run_job.TimedOut(0.4))
+        self.assertLess(time.monotonic() - started, 0.7)
 
 
 if __name__ == '__main__':

@@ -32,6 +32,17 @@ run_job.GRACE_SECONDS = 0.2
 sys.argv = sys.argv[2:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 '''
+SHORT_QUEUE_TIMEOUT = '''
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('codex_bg_run', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+module.QUEUE_SECONDS = 0.3
+module.run_job.GRACE_SECONDS = 0.2
+sys.argv = sys.argv[1:]
+sys.exit(module.main())
+'''
 
 
 class CodexBackgroundJobsTests(ProcessAssertions, unittest.TestCase):
@@ -41,8 +52,8 @@ class CodexBackgroundJobsTests(ProcessAssertions, unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        codex = self.bin / 'codex'
-        codex.write_text(f'#!{sys.executable}\n' + '''import json, os, sys
+        codex_py = self.bin / 'codex_impl.py'
+        codex_py.write_text('''import json, os, sys
 from pathlib import Path
 if os.environ.get('LARGE_OUTPUT'):
     sys.stdout.buffer.write(b'o' * (1 << 20))
@@ -69,6 +80,14 @@ if os.environ.get('HANG_QUEUE'):
 print('accepted' if os.environ.get('QUEUE_EXIT', '0') == '0' else 'queue unavailable')
 sys.exit(int(os.environ.get('QUEUE_EXIT', '0')))
 ''', encoding='utf-8')
+        codex = self.bin / 'codex'
+        codex.write_text(f'''#!/bin/sh
+if [ "$1" = "queue" ] && [ "$2" = "--help" ] && [ "$#" -eq 2 ] && [ -z "$LARGE_OUTPUT" ]; then
+    echo 'Usage: codex queue --thread THREAD --message MESSAGE'
+    exit "${{PROBE_EXIT:-0}}"
+fi
+exec "{sys.executable}" -S "{codex_py}" "$@"
+''', encoding='utf-8')
         codex.chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
                         CODEX_THREAD_ID=THREAD, TMPDIR=str(self.root),
@@ -77,8 +96,8 @@ sys.exit(int(os.environ.get('QUEUE_EXIT', '0')))
         self.env['CODEX_HOME'] = str(self.root / 'codex-home')
 
     def argv(self, code, *extra, limit=('--timeout', '5')):
-        return [sys.executable, str(SCRIPT), '--label', 'fixture', *limit,
-                '--', sys.executable, '-c', code, *extra]
+        return [sys.executable, '-S', str(SCRIPT), '--label', 'fixture', *limit,
+                '--', sys.executable, '-S', '-c', code, *extra]
 
     def run_job(self, code, *extra, limit=('--timeout', '5')):
         completed = subprocess.run(self.argv(code, *extra, limit=limit), cwd=self.root,
@@ -118,7 +137,8 @@ sys.exit(int(os.environ.get('QUEUE_EXIT', '0')))
     def test_queues_completion_under_the_system_python_before_3_10(self):
         if not system_python_before_3_10():
             self.skipTest(f'needs {SYSTEM_PYTHON} older than 3.10')
-        command = [SYSTEM_PYTHON, *self.argv('print("JOB_OUTPUT_39"); raise SystemExit(7)')[1:]]
+        command = [SYSTEM_PYTHON, str(SCRIPT), '--label', 'fixture', '--timeout', '5',
+                   '--', sys.executable, '-c', 'print("JOB_OUTPUT_39"); raise SystemExit(7)']
         completed = subprocess.run(command, cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
         self.assertEqual(completed.returncode, 7, completed.stderr)
         result = json.loads(completed.stdout.splitlines()[-1])
@@ -257,7 +277,7 @@ sys.exit({code})
                     deadline = time.monotonic() + 10
                     while 'notification_finished_at' not in json.loads(result_path.read_text()):
                         self.assertLess(time.monotonic(), deadline, 'completion was never queued')
-                        time.sleep(0.05)
+                        time.sleep(0.01)
                     result = json.loads(result_path.read_text())
                     self.assertEqual((result['status'], result['exit_code']), ('completed', code))
                     self.assertEqual((result['cleanup'], result['notification']), ('ok', 'queued'))
@@ -273,8 +293,9 @@ sys.exit({code})
 
     def test_queue_timeout_records_uncertainty_without_repeating_job(self):
         self.env['HANG_QUEUE'] = '1'
-        completed = subprocess.run(self.argv(
-            'open("runs", "a").write("run\\n"); print("finished once")'),
+        completed = subprocess.run(
+            [sys.executable, '-S', '-c', SHORT_QUEUE_TIMEOUT,
+             *self.argv('open("runs", "a").write("run\\n"); print("finished once")')[2:]],
             cwd=self.root, env=self.env, capture_output=True, text=True, timeout=40)
         result = json.loads(completed.stdout.splitlines()[-1])
         self.assertEqual(completed.returncode, 75, completed.stderr)
@@ -347,7 +368,7 @@ sys.exit({code})
 
     def test_long_lived_process_without_deadline_queues_its_exit(self):
         completed, receipts, result = self.run_job(
-            'import time; time.sleep(0.5); print("server stopped"); raise SystemExit(3)',
+            'import time; time.sleep(0.1); print("server stopped"); raise SystemExit(3)',
             limit=('--no-timeout',))
         self.assertEqual(completed.returncode, 3, completed.stderr)
         self.assertEqual(receipts[0]['status'], 'running')
@@ -373,7 +394,7 @@ sys.exit({code})
         pidfile = self.root / 'holder.pid'
         completed = subprocess.run(
             [sys.executable, '-c', UNVERIFIABLE_CLEANUP, str(SKILLS / 'run-job/scripts'),
-             *self.argv(ZOMBIE_MEMBER, str(pidfile))[1:]],
+             *self.argv(ZOMBIE_MEMBER, str(pidfile))[2:]],
             cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
         self.pid_from(pidfile)
         result = json.loads(completed.stdout.splitlines()[-1])
@@ -395,7 +416,7 @@ sys.exit({code})
 
     def test_launch_failure_is_reported_to_thread(self):
         command = self.argv('unused')
-        command[-3:] = [str(self.root / 'missing-executable')]
+        command[command.index('--') + 1:] = [str(self.root / 'missing-executable')]
         completed = subprocess.run(command, cwd=self.root, env=self.env, capture_output=True,
                                    text=True, timeout=10)
         result = json.loads(completed.stdout.splitlines()[-1])

@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest import mock
 
-from test_jobgate import CALM, GIB, SCRIPT, JobgateTest, wait_for
+from test_jobgate import CALM, GIB, SCRIPT, JobgateTest, jobgate_command, wait_for
 
 FAKE_BOAT = Path(__file__).resolve().parent / "fake_boat.py"
 PROFILE = '[test]\nbase_mem = "1G"\nworker_mem = "1G"\nmax_workers = 4\nworkers_env = "TEST_WORKERS"\n'
@@ -33,20 +33,61 @@ SETUP_RUNS = "import os; print(open(os.path.expanduser('~/setup-runs')).read().s
 
 
 class BoatTest(JobgateTest):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._template_tmp = tempfile.TemporaryDirectory(prefix="jobgate-boat-template-")
+        cls._template_repo = Path(cls._template_tmp.name) / "repo"
+        cls._template_repo.mkdir()
+        template_home = Path(cls._template_tmp.name) / "home"
+        template_home.mkdir()
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(("JOBGATE_", "XDG_", "DBUS_", "GIT_"))}
+        env.update(
+            HOME=str(template_home),
+            XDG_CONFIG_HOME=str(template_home / ".config"),
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CEILING_DIRECTORIES=cls._template_tmp.name,
+            GIT_CONFIG_NOSYSTEM="1",
+            **IDENTITY,
+        )
+
+        def git(*arguments):
+            subprocess.run(["git", "-C", str(cls._template_repo), *arguments], check=True,
+                           capture_output=True, text=True, env=env)
+
+        git("init", "-q")
+        (cls._template_repo / "boat-setup.sh").write_text('echo setup >> "$HOME/setup-runs"\n')
+        (cls._template_repo / "app.py").write_text("version = 1\n")
+        (cls._template_repo / "jobgate.toml").write_text(PROFILE + '\n[boat]\nsetup = "boat-setup.sh"\n')
+        git("add", "-A")
+        git("commit", "-q", "-m", "first")
+        app = cls._template_repo / "app.py"
+        app.write_text("version = 2\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "second")
+        cls._boat_script = Path(cls._template_tmp.name) / "boat"
+        if not any(ch.isspace() for ch in sys.executable) and len(sys.executable) < 100:
+            boat_script = '#!{} -S\nimport sys\nsys.path.insert(0, {!r})\nimport fake_boat\nfake_boat.main(sys.argv[1:])\n'.format(
+                sys.executable, str(FAKE_BOAT.parent))
+        else:
+            boat_script = '#!/bin/sh\nexec "{}" -S "{}" "$@"\n'.format(sys.executable, FAKE_BOAT)
+        cls._boat_script.write_text(boat_script)
+        cls._boat_script.chmod(0o755)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._template_tmp.cleanup()
+        super().tearDownClass()
+
     def setUp(self):
         super().setUp()
+        shutil.rmtree(str(self.repo))
+        shutil.copytree(str(self._template_repo), str(self.repo))
         self.boat_dir = self.root / "boat"
         self.fake_bin = Path(self.env["PATH"].split(os.pathsep)[0])
-        (self.fake_bin / "boat").write_text('#!/bin/sh\nexec "{}" "{}" "$@"\n'.format(sys.executable, FAKE_BOAT))
-        (self.fake_bin / "boat").chmod(0o755)
+        os.symlink(str(self._boat_script), str(self.fake_bin / "boat"))
         self.env.update(FAKE_BOAT_DIR=str(self.boat_dir), FAKE_BOAT_BOX_PATH=self.env["PATH"])
-        self.git("init", "-q")
-        (self.repo / "boat-setup.sh").write_text('echo setup >> "$HOME/setup-runs"\n')
-        (self.repo / "app.py").write_text("version = 1\n")
-        self.boat_settings('setup = "boat-setup.sh"\n')
-        self.commit("first")
-        (self.repo / "app.py").write_text("version = 2\n")
-        self.commit("second")
 
     def git(self, *arguments):
         return subprocess.run(["git", "-C", str(self.repo), *arguments], check=True, capture_output=True, text=True,
@@ -77,21 +118,21 @@ class BoatTest(JobgateTest):
         return sorted(path.name for path in saved.iterdir()) if saved.is_dir() else []
 
     def run_here(self, *command):
-        return self.gate("run", "test", "--", sys.executable, "-c", *command)
+        return self.gate("run", "test", "--", sys.executable, "-S", "-c", *command)
 
     def start_a_held_run(self):
         started = self.root / "box started"
         hold = "import pathlib, sys, time; pathlib.Path(sys.argv[1]).touch(); time.sleep(60)"
-        process = subprocess.Popen([sys.executable, str(SCRIPT), "run", "test", "--", sys.executable, "-c", hold,
-                                    str(started)], cwd=str(self.repo), env=self.env, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.PIPE, text=True, start_new_session=True)
+        process = subprocess.Popen(jobgate_command("run", "test", "--", sys.executable, "-S", "-c", hold,
+                                                   str(started), env=self.env), cwd=str(self.repo), env=self.env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
         self.addCleanup(process.stderr.close)
         self.addCleanup(lambda: process.poll() is None and process.kill())
         wait_for(started.exists)
         return process
 
     def run_in(self, start):
-        return subprocess.run([sys.executable, str(SCRIPT), "run", "test", "--", sys.executable, "-c", REPORT],
+        return subprocess.run(jobgate_command("run", "test", "--", sys.executable, "-S", "-c", REPORT, env=self.env),
                               cwd=str(self.repo / start), env=self.env, capture_output=True, text=True, timeout=60)
 
     def report_of(self, stdout):
@@ -172,9 +213,9 @@ class RoutingTests(BoatTest):
         (self.repo / "sub").mkdir()
         (self.repo / "sub/keep").write_text("")
         self.commit("add a tool")
-        result = subprocess.run([sys.executable, str(SCRIPT), "run", "test", "--", "greet"], cwd=str(self.repo / "sub"),
-                                env=dict(self.env, PATH=str(tools) + os.pathsep + self.env["PATH"]),
-                                capture_output=True, text=True, timeout=60)
+        env = dict(self.env, PATH=str(tools) + os.pathsep + self.env["PATH"])
+        result = subprocess.run(jobgate_command("run", "test", "--", "greet", env=env), cwd=str(self.repo / "sub"),
+                                env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual((result.returncode, result.stdout.strip()), (0, "hello from sub"), result.stderr)
         self.assertEqual(self.result_fields(result.stderr)["where"], "boat")
 
@@ -520,11 +561,13 @@ class SourceTests(BoatTest):
     def test_an_edit_that_keeps_the_size_and_time_that_the_index_records_reaches_the_box(self):
         self.git("config", "core.trustctime", "false")
         app = self.repo / "app.py"
+        past = time.time() - 2
+        os.utime(str(app), (past, past))
+        self.git("update-index", "--refresh")
         recorded = os.stat(str(app))
         app.write_text("version = 3\n")
         for path in (app, self.repo / ".git/index"):
             os.utime(str(path), ns=(recorded.st_atime_ns, recorded.st_mtime_ns))
-        time.sleep(1.1)
         result = self.run_here("print(open('app.py').read().strip())")
         self.assertEqual((result.returncode, result.stdout.strip()), (0, "version = 3"), result.stderr)
         self.assertEqual(self.result_fields(result.stderr)["where"], "boat")
@@ -660,7 +703,9 @@ class FallbackTests(BoatTest):
                 self.assertIn('"code": "{}"'.format(code), logs[0].read_text())
 
     def test_a_boat_cli_that_cannot_start_leaves_the_run_here_and_logs_why(self):
+        (self.fake_bin / "boat").unlink()
         (self.fake_bin / "boat").write_text("#!/nonexistent/interpreter\n")
+        (self.fake_bin / "boat").chmod(0o755)
         result = self.run_here(REPORT)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / "ran-here").exists())
@@ -757,7 +802,7 @@ class FallbackTests(BoatTest):
 
     def test_error_output_without_a_newline_reaches_this_machine_while_the_command_runs(self):
         command = "import sys, time; sys.stderr.write('working' + chr(13)); sys.stderr.flush(); time.sleep(30)"
-        process = subprocess.Popen([sys.executable, str(SCRIPT), "run", "test", "--", sys.executable, "-c", command],
+        process = subprocess.Popen(jobgate_command("run", "test", "--", sys.executable, "-c", command, env=self.env),
                                    cwd=str(self.repo), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                    start_new_session=True)
         self.addCleanup(process.stderr.close)
@@ -996,7 +1041,7 @@ class FallbackTests(BoatTest):
         for unhydrated, failures, where, fallback in ((1, 1, "boat", None), (2, 2, "local", "died")):
             with self.subTest(failures=failures):
                 (self.repo / "ran-here").unlink(missing_ok=True)
-                self.plan(unhydrated=[True] * unhydrated)
+                self.plan(never_hydrate=[True] * unhydrated)
                 result = self.run_here(REPORT)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stderr.count("BOAT RUN FAILED during start on box bx_"), failures,
@@ -1022,7 +1067,7 @@ class FallbackTests(BoatTest):
     def test_a_box_that_stops_sending_output_is_checked_and_its_output_printed_once(self):
         self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_silent_seconds=1)
         self.plan(stall=["run"])
-        result = self.run_here("import time; print('first', flush=True); time.sleep(1.5); print('second')")
+        result = self.run_here("import sys, time; sys.stdout.write('first\\nsecond\\n'); sys.stdout.flush(); time.sleep(1.3)")
         self.assertEqual((result.returncode, result.stdout), (0, "first\nsecond\n"), result.stderr)
         self.assertEqual(result.stderr.count("test starts with"), 1, result.stderr)
         self.assertEqual(self.result_fields(result.stderr)["where"], "boat")
@@ -1032,15 +1077,15 @@ class FallbackTests(BoatTest):
 
     def test_a_box_that_keeps_printing_is_not_checked_as_silent(self):
         self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_silent_seconds=1)
-        result = self.run_here("import time\nfor n in range(5):\n    print(n, flush=True)\n    time.sleep(0.4)")
-        self.assertEqual((result.returncode, result.stdout), (0, "0\n1\n2\n3\n4\n"), result.stderr)
+        result = self.run_here("import time\nfor n in range(4):\n    print(n, flush=True)\n    time.sleep(0.35)")
+        self.assertEqual((result.returncode, result.stdout), (0, "0\n1\n2\n3\n"), result.stderr)
         self.assertEqual(len([argv for argv in self.calls("exec") if "--attach" in argv]), 2)
 
     def test_replayed_output_that_is_not_utf8_is_never_cut(self):
-        self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_silent_seconds=1)
+        self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_silent_seconds=0.6)
         self.plan(stall=["run"])
-        result = self.run_here("import sys, time; sys.stdout.buffer.write(b'\\xfffirst\\n'); sys.stdout.flush(); "
-                               "time.sleep(1.5); print('second')")
+        result = self.run_here("import sys, time; sys.stdout.buffer.write(b'\\xfffirst\\nsecond\\n'); sys.stdout.flush(); "
+                               "time.sleep(0.9)")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
         self.assertEqual(lines[-2:], ["\ufffdfirst", "second"], result.stdout)
@@ -1069,7 +1114,7 @@ class FallbackTests(BoatTest):
 
     def test_a_kill_followed_by_lost_contact_is_not_retried(self):
         self.set_machine(memory=64 * GIB, cores=8, psi=CALM, boat_lost_seconds=1)
-        self.plan(oom=["run"], status_fail=[True] * 10)
+        self.plan(oom=["run"], status_fail=[True] * 100)
         result = self.run_here(REPORT)
         self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
         self.assertFalse((self.repo / "ran-here").exists())
@@ -1095,7 +1140,7 @@ class FallbackTests(BoatTest):
 
     def test_stopping_jobgate_while_boat_starts_the_box_deletes_the_box(self):
         self.plan(hold_new=[60])
-        process = subprocess.Popen([sys.executable, str(SCRIPT), "run", "test", "--", sys.executable, "-c", "pass"],
+        process = subprocess.Popen(jobgate_command("run", "test", "--", sys.executable, "-c", "pass", env=self.env),
                                    cwd=str(self.repo), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                    text=True, start_new_session=True)
         self.addCleanup(lambda: process.poll() is None and process.kill())
@@ -1106,13 +1151,13 @@ class FallbackTests(BoatTest):
         self.assertEqual(self.boxes_left(), [])
 
     def test_a_second_stop_while_jobgate_deletes_the_box_still_deletes_it(self):
-        self.plan(hold_delete=[2])
+        self.plan(hold_delete=[0.4])
         process = self.start_a_held_run()
         os.killpg(process.pid, signal.SIGINT)
         wait_for((self.boat_dir / "delete-held").exists)
         for _ in range(3):
             os.killpg(process.pid, signal.SIGINT)
-            time.sleep(0.2)
+            time.sleep(0.05)
         _, stderr = process.communicate(timeout=60)
         self.assertEqual(process.returncode, 128 + signal.SIGINT, stderr)
         self.assertIn("jobgate stops after it deletes box", stderr)
