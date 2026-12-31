@@ -577,7 +577,7 @@ class RenderTests(unittest.TestCase):
                                            "<script>fetch('/hang')</script>"))
         shutil.rmtree(self.run_folder)
 
-        result = self.render_with_scaled_timeouts(15, "--page", url + "/")
+        result = self.render_with_scaled_timeouts(6, "--page", url + "/")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.size("site-screenshot.png"), (1440, 1800))
