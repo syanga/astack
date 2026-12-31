@@ -1,5 +1,7 @@
 """Exercise deployment against temporary checkouts and homes, never real settings."""
 
+import atexit
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,34 @@ import unittest
 SOURCE = Path(__file__).resolve().parent.parent
 JOBGATE_PATH = os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"])
 AGENT_SKILLS = {"claude": ".claude/skills", "codex": ".agents/skills", "antigravity": ".gemini/config/skills"}
+FIXTURE_IGNORE = shutil.ignore_patterns(".*", "__pycache__", "*.pyc", "*.pyo", "node_modules")
+_TEMPLATE_CACHE = {}
+_CLONEFILE = None
+if sys.platform == "darwin":
+    try:
+        _CLONEFILE = ctypes.CDLL(None).clonefile
+        _CLONEFILE.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+        _CLONEFILE.restype = ctypes.c_int
+    except (AttributeError, OSError):
+        _CLONEFILE = None
+
+
+def clone_or_copy(source, destination):
+    if _CLONEFILE is not None and _CLONEFILE(os.fsencode(source), os.fsencode(destination), 0) == 0:
+        return
+    shutil.copytree(source, destination)
+
+
+def _make_cached_dir(key, populate):
+    cached = _TEMPLATE_CACHE.get(key)
+    if cached is not None:
+        return cached[1]
+    temporary = tempfile.TemporaryDirectory(prefix="astack fixture ")
+    atexit.register(temporary.cleanup)
+    target = Path(temporary.name) / "template"
+    populate(target)
+    _TEMPLATE_CACHE[key] = (temporary, target)
+    return target
 BOAT_INSTALL = "curl -fsSL https://boat.dev/install | sh"
 FAKE_CURL = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_CURL_LOG"
@@ -32,25 +62,41 @@ EOF
 
 
 class InstallerFixture(unittest.TestCase):
+    FIXTURE_FILES = ("install.sh", "uninstall.sh", "harnesses.json")
+    FIXTURE_DIRS = ("instructions", "scripts", "hooks", "settings", "docs", "components/marketing")
+
+    @classmethod
+    def _repo_template(cls):
+        key = ("repo", cls.FIXTURE_FILES, cls.FIXTURE_DIRS)
+
+        def populate(target):
+            target.mkdir(parents=True)
+            for name in cls.FIXTURE_FILES:
+                shutil.copy2(SOURCE / name, target / name)
+            for name in cls.FIXTURE_DIRS:
+                shutil.copytree(SOURCE / name, target / name, ignore=FIXTURE_IGNORE)
+            # The user's growing skill collection and optional plugins are not part of this test fixture.
+            (target / "settings/plugins.json").unlink(missing_ok=True)
+            skill = target / "skills/test-skill"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text(
+                "---\nname: test-skill\ndescription: Exercise the installer in isolation.\n---\n\nTest instructions.\n"
+            )
+            helper = skill / "scripts/helper.sh"
+            helper.parent.mkdir()
+            helper.write_text("#!/bin/sh\nexit 0\n")
+            helper.chmod(0o755)
+
+        return _make_cached_dir(key, populate)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="astack test ")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.repo = self.root / "checkout with spaces"
-        shutil.copytree(SOURCE, self.repo, ignore=shutil.ignore_patterns(".git", ".cache", "__pycache__", "node_modules"))
+        clone_or_copy(self._repo_template(), self.repo)
         self.home = self.root / "test home"
-        # The user's growing skill collection is not part of this test fixture.
-        shutil.rmtree(self.repo / "skills")
-        (self.repo / "settings/plugins.json").unlink()
         self.skill = self.repo / "skills/test-skill"
-        self.skill.mkdir(parents=True)
-        (self.skill / "SKILL.md").write_text(
-            "---\nname: test-skill\ndescription: Exercise the installer in isolation.\n---\n\nTest instructions.\n"
-        )
-        helper = self.skill / "scripts/helper.sh"
-        helper.parent.mkdir()
-        helper.write_text("#!/bin/sh\nexit 0\n")
-        helper.chmod(0o755)
         self.clean_bin = self.root / "clean-bin"
         self.clean_bin.mkdir()
         python_wrapper = self.clean_bin / "python3"
@@ -101,8 +147,13 @@ class InstallerTests(InstallerFixture):
 
     def use_real_skills(self):
         shutil.rmtree(self.repo / "skills")
-        shutil.copytree(SOURCE / "skills", self.repo / "skills",
-                        ignore=shutil.ignore_patterns(".*", "__pycache__", "node_modules"))
+        skills_template = _make_cached_dir(
+            ("real-skills",),
+            lambda target: shutil.copytree(
+                SOURCE / "skills", target, ignore=shutil.ignore_patterns(".*", "__pycache__", "node_modules")
+            ),
+        )
+        clone_or_copy(skills_template, self.repo / "skills")
 
     def installed_skills(self):
         return {agent: {path.name for path in (self.home / root).iterdir()} for agent, root in AGENT_SKILLS.items()}

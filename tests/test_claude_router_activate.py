@@ -1,4 +1,5 @@
 from contextlib import redirect_stderr, redirect_stdout
+import copy
 import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -181,7 +182,7 @@ class FakeRouter:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     def close(self):
         self.server.shutdown()
@@ -196,6 +197,7 @@ class DirectUpstream(FakeRouter):
 
 class ActivationFixture(ComponentFixture):
     maxDiff = None
+    _base_identity = None
 
     def setUp(self):
         super().setUp()
@@ -203,7 +205,7 @@ class ActivationFixture(ComponentFixture):
         self.addCleanup(self.assert_no_process_outlives_the_test)
         self.gates, self.started = [], []
         self.addCleanup(self.end_started)
-        self.component()
+        self.install_component()
         self.enroll()
         self.set_commit()
         tools = self.root / "fake bin"
@@ -242,7 +244,11 @@ class ActivationFixture(ComponentFixture):
         self.env.pop("ANTHROPIC_API_KEY", None)
         self.env.pop("ANTHROPIC_AUTH_TOKEN", None)
         self.env.pop("FAKE_LAUNCHER_HAS", None)
-        self.identity = json.loads(self.helper("identity", "--claude", str(self.claude), "--agent-sdk", str(self.sdk)).stdout)
+        if ActivationFixture._base_identity is None:
+            ActivationFixture._base_identity = json.loads(
+                self.helper("identity", "--claude", str(self.claude), "--agent-sdk", str(self.sdk)).stdout
+            )
+        self.identity = copy.deepcopy(ActivationFixture._base_identity)
         self.acceptance = self.root / "acceptance.json"
         self.accept()
 
@@ -850,6 +856,7 @@ class ActivationTests(ActivationFixture):
             process, terminal = pty.fork()
         if process == 0:
             try:
+                signal.signal(signal.SIGHUP, signal.SIG_DFL)
                 os.execve(command[0], command, env)
             finally:
                 os._exit(127)

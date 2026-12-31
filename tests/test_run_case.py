@@ -11,9 +11,26 @@ import tempfile
 import time
 import unittest
 
+from test_install import clone_or_copy
+
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = Path(".agents/skills/author-skill/scripts/run_case.py")
-UNCOPIED = shutil.ignore_patterns(".git", ".claude", "__pycache__", "node_modules")
+UNCOPIED = shutil.ignore_patterns(".git", ".claude", ".scratch", "__pycache__", "node_modules", "*.pyc", "*.pyo")
+FIXTURE_HANDOFF_SKILL = (
+    "---\n"
+    "name: handoff\n"
+    "description: Exercise argument-hint metadata validation.\n"
+    "argument-hint: [topic]\n"
+    "---\n\n"
+    "Handoff instructions.\n"
+)
+FIXTURE_TDD_SKILL = (
+    "---\n"
+    "name: tdd\n"
+    "description: Exercise run_case in isolation.\n"
+    "---\n\n"
+    "Test-first workflow instructions.\n"
+)
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys, time
@@ -125,14 +142,27 @@ class RunCaseTests(unittest.TestCase):
         checkouts = tempfile.TemporaryDirectory()
         cls.addClassCleanup(checkouts.cleanup)
         cls.checkout = Path(checkouts.name) / "checkout"
-        shutil.copytree(REPO, cls.checkout, ignore=UNCOPIED)
+        cls.checkout.mkdir()
+        for name in (".gitignore", "README.md", "harnesses.json"):
+            shutil.copy2(REPO / name, cls.checkout / name)
+        script_dst = cls.checkout / SCRIPT_PATH
+        script_dst.parent.mkdir(parents=True)
+        shutil.copy2(REPO / SCRIPT_PATH, script_dst)
+        for folder in ("instructions", "scripts", "hooks"):
+            shutil.copytree(REPO / folder, cls.checkout / folder, ignore=UNCOPIED)
+        handoff = cls.checkout / "skills/handoff/SKILL.md"
+        handoff.parent.mkdir(parents=True)
+        handoff.write_text(FIXTURE_HANDOFF_SKILL, encoding="utf-8")
+        tdd = cls.checkout / "skills/tdd/SKILL.md"
+        tdd.parent.mkdir(parents=True)
+        tdd.write_text(FIXTURE_TDD_SKILL, encoding="utf-8")
         for arguments in (["init", "-q", "-b", "fix-tdd-trigger"], ["add", "-A"],
                           ["commit", "-q", "-m", "fix(tdd): fire on feature requests"]):
             git(cls.checkout, *arguments)
 
     def copy_checkout(self):
         checkout = Path(tempfile.mkdtemp(dir=self.temp)) / "checkout"
-        shutil.copytree(self.checkout, checkout)
+        clone_or_copy(self.checkout, checkout)
         return checkout
 
     def setUp(self):
