@@ -14,7 +14,7 @@ import tempfile
 from . import Refusal, intake, links, root, search, store
 
 FORMAT = 1
-ANSWERED = {True: "", False: " The author does not answer this.",
+ANSWERED = {True: "", False: " No rival or objection in this argument cites this finding.",
             None: " It is not known whether the author answers this, because an answer can cite findings only."}
 BASES = ("supported practice", "adaptation", "hypothesis", "open choice")
 SUPPORTS, REJECTS = "supports", "does not support"

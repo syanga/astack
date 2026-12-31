@@ -358,22 +358,34 @@ class PublishTests(ReportFixture):
         proposal["arguments"][0]["objections"] = []
         self.assertEqual(self.publish(proposal)["status"], "partial")
 
-    def test_whether_a_claim_that_objects_is_answered_is_unknown(self):
+    def test_dissent_says_only_which_findings_a_rival_or_an_objection_cites(self):
         _, (dropped,) = self.save("drop", "The jig dropped a dry board.")
+        self.add(self.write("drop.md", "The jig dropped two dry boards.\n"), "--locator", "drop.md")
+        revision = self.open(dropped)["source"]["later_revision"]
+        again, = self.accept(packet({"source_revision_id": revision}, 1, 1, [
+            finding("The jig dropped two dry boards.", 1)]))["receipts"][0]["findings"]
         self.link(link("jig-warps", "challenges", "jig-holds", "Heat bends it."),
                   link(dropped, "challenges", "jig-holds", "It fell."),
+                  link(again, "challenges", "jig-holds", "It fell twice."),
                   claims=[{**CLAIM, "name": "jig-warps", "text": "Heat warps the jig."}])
         self.base = self.revision()
-        published = self.publish()
+        proposal = self.proposal()
+        response = "Both falls came from a loose strap."
+        proposal["arguments"][0]["objections"].append({"text": response, "evidence": [again]})
+        published = self.publish(proposal)
         self.assertEqual({entry["reason"]: entry["answered"] for entry in published["opposition"]},
-                         {"Water let it slip.": True, "Heat bends it.": None, "It fell.": False})
+                         {"Water let it slip.": True, "Heat bends it.": None, "It fell.": False,
+                          "It fell twice.": True})
         said = {reason: line for line in self.export(published["published_revision"])["report.md"].decode().splitlines()
-                for reason in ("Water let it slip.", "Heat bends it.", "It fell.")
+                for reason in ("Water let it slip.", "Heat bends it.", "It fell.", "It fell twice.")
                 if reason in line and "says reader-1" in line}
-        self.assertNotIn("answer", said["Water let it slip."])
-        self.assertIn("The author does not answer this.", said["It fell."])
+        for cited in ("Water let it slip.", "It fell twice."):
+            self.assertTrue(said[cited].endswith(cited), said[cited])
+        self.assertTrue(said["It fell."].endswith(
+            "It fell. No rival or objection in this argument cites this finding."), said["It fell."])
         self.assertIn("not known whether the author answers", said["Heat bends it."])
-        self.assertIn("Heat warps the jig.", (self.work / "out/report.md").read_text())
+        for text in ("Heat warps the jig.", response):
+            self.assertIn(text, (self.work / "out/report.md").read_text())
 
     def test_support_that_a_newer_record_replaced_is_stale(self):
         def newer_source():
