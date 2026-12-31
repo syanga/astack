@@ -121,6 +121,10 @@ class ReaderFixture(IntakeFixture):
             connection.execute("DELETE FROM migrations WHERE name = '0002_assignments.sql'")
         return path
 
+    def migrations(self, path):
+        with closing(sqlite3.connect(path)) as connection:
+            return {name for name, in connection.execute("SELECT name FROM migrations")}
+
     def copies(self, path):
         return sorted(file.name for file in (path.parent / "copies").glob("*")) if (path.parent / "copies").exists() \
             else []
@@ -904,6 +908,7 @@ class StatusTests(ReaderFixture):
                                   library=name)
                 self.accept(packet(source, 1, 20), library=name)
                 path = self.make_older(name)
+                applied = self.migrations(path)
                 copies = path.parent / "copies"
                 copies.mkdir(mode=0o700, exist_ok=True)
                 earlier = copies / "20260101T000000000000-before-0001_library.sqlite"
@@ -938,8 +943,9 @@ class StatusTests(ReaderFixture):
                     self.assertEqual(backup.execute("PRAGMA integrity_check").fetchone(), ("ok",))
                     tables = {row[0] for row in backup.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
                     self.assertNotIn("poison", tables)
-                    self.assertEqual([row[0] for row in backup.execute("SELECT name FROM migrations")],
-                                     ["0001_library.sql", "0003_links.sql"])
+                self.assertNotIn("0002_assignments.sql", applied)
+                self.assertEqual(self.migrations(saved), applied)
+                self.assertEqual(self.migrations(path), applied | {"0002_assignments.sql"})
 
     def test_an_abandoned_partial_backup_respects_locks_and_permissions_and_never_masks_real_errors(self):
         source = self.add_article()

@@ -36,6 +36,11 @@ class ReportFixture(LinkFixture):
                   questions=[QUESTION], claims=[CLAIM], studies=[TRIAL])
         self.base = self.revision()
 
+    def launch(self, *arguments, cwd=None, script=SYNTH, env=None):
+        """Run a command with a time limit, so that a check that waits on its own lock fails and does not hang."""
+        return subprocess.run([sys.executable, "-B", str(script), *map(str, arguments)], cwd=cwd or self.work,
+                              env=env or self.environment(), capture_output=True, text=True, timeout=60)
+
     def proposal(self, **changes):
         return {
             "report": "bench-setup", "title": "Set up the bench", "author": "lead", "cutoff": "2026-11-30",
@@ -92,6 +97,23 @@ class ReportFixture(LinkFixture):
 
     def files(self, name="out"):
         return {path.name: path.read_bytes() for path in (self.work / name).iterdir()}
+
+    def reread(self, name, first, later):
+        """Save a reading. `settle_reading` replaces it with the later one. Return its finding, and a call that returns
+        the later finding."""
+        source = self.add(self.write(name + ".md", first + "\n"), "--locator", name + ".md")
+
+        def reading(text):
+            return packet(source, 1, 1, [finding(text, 1, kind="reported result")], assignment=name)
+        old, = self.accept(reading(first))["receipts"][0]["findings"]
+        settled = []
+
+        def settle():
+            version = self.accept(reading(later), code=5)["receipts"][0]["assignment_version"]
+            settled.extend(self.accept(reading(later), flags=(
+                "--reason", "Misread.", "--assignment-version", version))["receipts"][0]["findings"])
+        self.settle_reading = settle
+        return old, lambda: settled[0]
 
     def reports(self):
         return self.synth("export", "--library", "Studio")["reports"]
@@ -187,26 +209,171 @@ class PublishTests(ReportFixture):
 
     def test_an_answer_or_an_exported_report_cannot_be_evidence(self):
         published = self.publish()
-        self.export(self.base + 1)
-        exported = self.work / "out/report.md"
         text = "Use the jig.\n"
         answer = self.add(self.write("answer.md", text), "--role", "synthesis", "--locator", "answer: jig")
         self.accept(packet(answer, 1, 1, [finding("Use the jig.", 1)]), code=4)
 
         _, (retold,) = self.save("blog", "They say to use the jig.")
         _, (copied,) = self.save("pasted", "Use the jig.")
-        source = self.add(exported, "--locator", "https://example.com/report")
-        laundered = self.accept(packet(source, 1, 3, [finding("Set up the bench", 3)]))["receipts"][0]["findings"][0]
         self.link(link(retold, "reports", answer["source_id"]),
-                  *(link(one, "supports", "jig-holds") for one in (retold, copied, laundered)))
+                  *(link(one, "supports", "jig-holds") for one in (retold, copied)))
         self.base = self.revision()
-        for evidence in (retold, copied, laundered):
+        for evidence in (retold, copied):
             with self.subTest(evidence):
                 self.refuse(self.premise(evidence=[self.steady, evidence]), 4, "never evidence")
         self.refuse(self.premise(evidence=[published["report_id"]]), 4, "not a finding")
         rival = self.proposal()
-        rival["arguments"][0]["rival"]["evidence"] = [laundered]
+        rival["arguments"][0]["rival"]["evidence"] = [copied]
         self.refuse(rival, 4, "never evidence")
+
+    def test_an_exported_file_is_saved_as_an_answer_however_it_is_added(self):
+        self.export(self.publish()["published_revision"])
+        added = 0
+        for name in FILES:
+            for flags in ((), ("--no-keep",)):
+                with self.subTest(name, flags=flags):
+                    path = self.work / "out" / name
+                    extent = () if path.suffix == ".md" else ("--extent", "text:line:1-9")
+                    source = self.add(path, "--locator", "copy{} of {}".format(added, name), *extent, *flags)
+                    added += 1
+                    self.assertEqual(source["role"], "synthesis")
+                    self.assertEqual(self.open(source["source_revision_id"])["source"]["original"]["state"],
+                                     "not kept" if flags else "kept")
+                    refused = self.accept(packet(source, 1, 1, [finding("Use it.", 1, kind="reported result")]), code=4)
+                    self.assertIn("cannot hold evidence", refused["error"])
+        page = (self.work / "out/report.md").read_text()
+        pages = self.write("pages.json", [{"channel": "text", "first": 1, "last": 9, "text": page}])
+        printed = self.write("report.pdf", "%PDF")
+        self.assertEqual(self.add(printed, "--extent", "text:page:1-9", "--segments", pages)["role"], "synthesis")
+
+    def test_an_export_that_an_older_skill_saved_as_a_source_cannot_be_evidence(self):
+        self.export(self.publish()["published_revision"])
+        source = self.add(self.work / "out/report.md", "--locator", "copy")
+        path = self.synth("library", "show", "Studio")["path"]
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute("UPDATE source_revisions SET role = 'source' WHERE role = 'synthesis'")
+        copied, = self.accept(packet(source, 1, 3, [finding("Set up the bench", 3)]))["receipts"][0]["findings"]
+        self.link(link(copied, "supports", "jig-holds"))
+        self.base = self.revision()
+        self.refuse(self.premise(evidence=[self.steady, copied]), 4, "never evidence")
+
+    def test_a_source_that_only_mentions_an_export_and_one_that_is_not_kept_can_be_evidence(self):
+        self.export(self.publish()["published_revision"])
+        line = (self.work / "out/report.md").read_text().splitlines()[0]
+        quoting = self.add(self.write("pilot.md", "We tried a report.\n\n{}\n\nIt held.\n".format(line)))
+        outside = self.add(self.write("private.md", "It held at home.\n"), "--no-keep")
+        found = [self.accept(packet(source, 1, last, [finding("It held.", last, kind="reported result")]))[
+            "receipts"][0]["findings"][0] for source, last in ((quoting, 5), (outside, 1))]
+        self.link(*(link(one, "supports", "jig-holds") for one in found))
+        self.base = self.revision()
+        self.assertEqual(self.publish(self.premise(evidence=found))["status"], "partial")
+
+    def test_a_review_is_stale_when_an_older_objection_reaches_the_claim_through_a_later_link(self):
+        _, (basis,) = self.save("basis", "The clamp held.")
+        _, (doubt,) = self.save("doubt", "The clamp bent.")
+        self.link(link(doubt, "challenges", basis, "It bent."), link("other", "supports", "third"), claims=[
+            {**CLAIM, "name": "other"}, {**CLAIM, "name": "third"}])
+        self.base = self.revision()
+        path = Path(self.synth("library", "show", "Studio")["path"])
+        saved = self.work / "saved.sqlite"
+        shutil.copyfile(path, saved)
+        for joined in ((link(basis, "supports", self.steady),), (link(self.steady, "derives", basis),),
+                       (link(self.steady, "reports", basis),), (link(basis, "supports", "jig-holds"),),
+                       (link(basis, "supports", "other"), link("other", "supports", "jig-holds")),
+                       (link(basis, "supports", "other"), link("jig-holds", "derives", "other"))):
+            with self.subTest([entry["kind"] for entry in joined]):
+                shutil.copyfile(saved, path)
+                self.link(*joined)
+                now = self.revision()
+                refused = self.refuse(self.proposal(), 5, doubt, expect=now)
+                self.assertEqual((refused["status"], refused["records"]), ("stale", [doubt]))
+                fresh = self.proposal()
+                fresh["arguments"][0]["premises"][0]["reviews"][0]["revision"] = now
+                published = self.publish(fresh, expect=now)
+                self.assertIn(doubt, [entry["record"] for entry in published["opposition"]])
+
+    def test_a_review_stays_valid_when_later_work_brings_no_new_objection(self):
+        _, (basis,) = self.save("basis", "The clamp held.")
+        _, (doubt,) = self.save("doubt", "The clamp bent.")
+        self.link(link(basis, "supports", self.steady), link(doubt, "challenges", basis, "It bent."))
+        self.base = self.revision()
+        proposal = self.proposal()
+        _, (other,) = self.save("other", "Tape peels.")
+        self.link(link(other, "challenges", "tape-holds"), link(self.steady, "derives", basis),
+                  claims=[{**CLAIM, "name": "tape-holds"}])
+        self.assertEqual(self.publish(proposal, expect=self.revision())["status"], "partial")
+
+    def test_a_review_is_stale_when_a_corrected_reading_brings_its_own_objection(self):
+        old, new = self.reread("doubt", "The jig bent.", "The jig broke.")
+        self.link(link(old, "challenges", "jig-holds"))
+        self.base = self.revision()
+        proposal = self.proposal()
+        self.settle_reading()
+        new = new()
+        self.link(link(new, "challenges", "jig-holds"))
+        self.assertEqual(self.refuse(proposal, 5, new, expect=self.revision())["records"], [new])
+
+    def test_a_finding_that_relies_on_a_stale_one_is_stale(self):
+        def supersede(old):
+            _, (corrected,) = self.save("erratum", "The clamp slipped.")
+            self.link(link(corrected, "supersedes", old))
+
+        def revise(old):
+            self.add(self.write("basis.md", "The clamp slipped.\n"), "--locator", "basis.md")
+
+        def replace(old):
+            self.settle_reading()
+        path = Path(self.synth("library", "show", "Studio")["path"])
+        saved = self.work / "saved.sqlite"
+        shutil.copyfile(path, saved)
+        for kind in ("derives", "reports"):
+            for change in (supersede, revise, replace):
+                with self.subTest(kind, change=change.__name__):
+                    shutil.copyfile(saved, path)
+                    old, _ = self.reread("basis", "The clamp held.", "The clamp slipped.")
+                    _, (middle,) = self.save("middle", "They say the clamp held.")
+                    _, (outer,) = self.save("outer", "The jig held, they say.")
+                    self.link(link(middle, kind, old), link(outer, kind, middle), link(outer, "supports", "jig-holds"))
+                    change(old)
+                    now = self.revision()
+                    proposal = self.premise(evidence=[outer])
+                    proposal["arguments"][0]["premises"][0]["reviews"][0]["revision"] = now
+                    refused = self.refuse(proposal, 5, outer, old, expect=now)
+                    self.assertEqual((refused["status"], refused["records"]), ("stale", [old]))
+                    proposal["arguments"][0]["premises"][0]["evidence"] = [self.steady]
+                    self.assertEqual(self.publish(proposal, expect=now)["status"], "partial")
+
+    def test_a_correction_that_derives_from_what_it_corrects_can_be_evidence(self):
+        _, (first,) = self.save("first", "The jig held for a day.")
+        _, (fixed,) = self.save("fixed", "The jig held for a week.")
+        self.add(self.write("first.md", "The jig held for a month.\n"), "--locator", "first.md")
+        revision = self.open(first)["source"]["later_revision"]
+        again, = self.accept(packet({"source_revision_id": revision}, 1, 1, [
+            finding("The jig held for a month.", 1)]))["receipts"][0]["findings"]
+        self.link(link(fixed, "supersedes", self.slipped), link(fixed, "derives", self.slipped),
+                  link(again, "derives", first), link(fixed, "supports", "jig-holds"),
+                  link(again, "supports", "jig-holds"))
+        self.base = self.revision()
+        proposal = self.premise(evidence=[fixed, again])
+        proposal["arguments"][0]["objections"] = []
+        self.assertEqual(self.publish(proposal)["status"], "partial")
+
+    def test_whether_a_claim_that_objects_is_answered_is_unknown(self):
+        _, (dropped,) = self.save("drop", "The jig dropped a dry board.")
+        self.link(link("jig-warps", "challenges", "jig-holds", "Heat bends it."),
+                  link(dropped, "challenges", "jig-holds", "It fell."),
+                  claims=[{**CLAIM, "name": "jig-warps", "text": "Heat warps the jig."}])
+        self.base = self.revision()
+        published = self.publish()
+        self.assertEqual({entry["reason"]: entry["answered"] for entry in published["opposition"]},
+                         {"Water let it slip.": True, "Heat bends it.": None, "It fell.": False})
+        said = {reason: line for line in self.export(published["published_revision"])["report.md"].decode().splitlines()
+                for reason in ("Water let it slip.", "Heat bends it.", "It fell.")
+                if reason in line and "says reader-1" in line}
+        self.assertNotIn("answer", said["Water let it slip."])
+        self.assertIn("The author does not answer this.", said["It fell."])
+        self.assertIn("not known whether the author answers", said["Heat bends it."])
+        self.assertIn("Heat warps the jig.", (self.work / "out/report.md").read_text())
 
     def test_support_that_a_newer_record_replaced_is_stale(self):
         def newer_source():
