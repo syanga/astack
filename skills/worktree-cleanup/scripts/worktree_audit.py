@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -19,7 +22,19 @@ if str(SCRIPT_DIR) not in sys.path:
 import retirements
 
 
-PR_FIELDS = 'number,state,headRefName,headRefOid,baseRefName,url,isCrossRepository'
+PR_FIELD_NAMES = (
+    'number',
+    'state',
+    'headRefName',
+    'headRefOid',
+    'baseRefName',
+    'url',
+    'isCrossRepository',
+)
+PR_FIELDS = ','.join(PR_FIELD_NAMES)
+GRAPHQL_BATCH_SIZE = 40
+GRAPHQL_BRANCH_PR_LIMIT = 100
+OID_RE = re.compile(r'^[0-9a-fA-F]{40,64}$')
 READONLY_GIT_ENV = {'GIT_OPTIONAL_LOCKS': '0', 'GIT_NO_LAZY_FETCH': '1'}
 
 
@@ -137,18 +152,32 @@ def worktree_branch(directory: Path) -> str | None:
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
-def verify_worktree_repo(wt_path: Path, common: Path) -> bool:
-    top_res = run_git(wt_path, 'rev-parse', '--show-toplevel')
-    common_res = run_git(wt_path, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-    if top_res.returncode != 0 or common_res.returncode != 0:
-        return False
+def _verify_worktree_and_branch(wt_path: Path, common: Path) -> tuple[bool, str | None]:
+    result = run_git(
+        wt_path,
+        'rev-parse',
+        '--path-format=absolute',
+        '--show-toplevel',
+        '--git-common-dir',
+        '--symbolic-full-name',
+        'HEAD',
+    )
+    lines = result.stdout.splitlines()
+    if len(lines) < 2:
+        return False, None
     try:
-        return (
-            Path(top_res.stdout.strip()).resolve() == wt_path
-            and Path(common_res.stdout.strip()).resolve() == common
+        valid = (
+            Path(lines[0]).resolve() == wt_path
+            and Path(lines[1]).resolve() == common
         )
     except OSError:
-        return False
+        return False, None
+    if not valid:
+        return False, None
+    if result.returncode == 0 and len(lines) >= 3:
+        sym = lines[2]
+        return True, None if (not sym or sym == 'HEAD') else sym
+    return True, worktree_branch(wt_path)
 
 
 def parse_status_z(raw: str) -> tuple[int, int, int]:
@@ -202,7 +231,11 @@ def format_size(size_kib: int | None) -> str:
     return '{} KiB'.format(size_kib)
 
 
-def fetch_prs(repo_dir: Path, limit: int) -> tuple[str, list[dict], str | None]:
+def _is_valid_oid(value: str) -> bool:
+    return bool(OID_RE.match(value)) and set(value) != {'0'}
+
+
+def _fetch_prs_list(repo_dir: Path, limit: int) -> tuple[str, list[dict], str | None]:
     try:
         result = subprocess.run(
             ['gh', 'pr', 'list', '--state', 'all', '--limit', str(limit + 1), '--json', PR_FIELDS],
@@ -227,6 +260,115 @@ def fetch_prs(repo_dir: Path, limit: int) -> tuple[str, list[dict], str | None]:
         return 'unavailable', [], 'unexpected gh output'
     truncated = len(parsed) > limit
     return ('truncated' if truncated else 'ok'), parsed[:limit], None
+
+
+def _fetch_prs_graphql(
+    repo_dir: Path,
+    limit: int,
+    branches: list[str],
+) -> tuple[str, list[dict], str | None] | None:
+    by_number: dict[int, dict] = {}
+    extra_prs: list[dict] = []
+
+    def add_pr(node: dict) -> None:
+        normalized = {field: node.get(field) for field in PR_FIELD_NAMES}
+        number = normalized.get('number')
+        if isinstance(number, int):
+            by_number.setdefault(number, normalized)
+        else:
+            extra_prs.append(normalized)
+
+    for start in range(0, len(branches), GRAPHQL_BATCH_SIZE):
+        batch = branches[start:start + GRAPHQL_BATCH_SIZE]
+        var_decls = ['$owner: String!', '$name: String!']
+        selections = ['pullRequests { totalCount }']
+        cmd = ['gh', 'api', 'graphql', '-F', 'owner=:owner', '-F', 'name=:repo']
+        branch_aliases: list[str] = []
+
+        for idx, name in enumerate(batch):
+            alias = f'b{idx}'
+            var_decls.append(f'${alias}: String!')
+            cmd.extend(['-f', f'{alias}={name}'])
+            selections.append(
+                f'{alias}: pullRequests(headRefName: ${alias}, first: {GRAPHQL_BRANCH_PR_LIMIT}) {{ '
+                'pageInfo { hasNextPage } '
+                'nodes { number state headRefName headRefOid baseRefName url isCrossRepository } '
+                '}'
+            )
+            branch_aliases.append(alias)
+
+        query = 'query({}) {{ repository(owner: $owner, name: $name) {{ {} }} }}'.format(
+            ', '.join(var_decls), ' '.join(selections)
+        )
+        cmd.extend(['-f', 'query=' + query])
+
+        try:
+            result = subprocess.run(
+                cmd,
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except FileNotFoundError:
+            return 'unavailable', [], 'gh not installed'
+        except subprocess.TimeoutExpired:
+            return 'unavailable', [], 'gh api graphql timed out'
+        except OSError as error:
+            return 'unavailable', [], str(error)
+
+        if result.returncode != 0:
+            return None
+        try:
+            payload = json.loads(result.stdout)
+        except ValueError:
+            return None
+        if not isinstance(payload, dict) or payload.get('errors'):
+            return None
+        data = payload.get('data')
+        repo_data = data.get('repository') if isinstance(data, dict) else None
+        if not isinstance(repo_data, dict):
+            return None
+        total_conn = repo_data.get('pullRequests')
+        total_count = total_conn.get('totalCount') if isinstance(total_conn, dict) else None
+        if not isinstance(total_count, int) or total_count > limit:
+            return None
+
+        for alias in branch_aliases:
+            conn = repo_data.get(alias)
+            if not isinstance(conn, dict):
+                return None
+            page_info = conn.get('pageInfo')
+            if not isinstance(page_info, dict) or page_info.get('hasNextPage') is not False:
+                return None
+            nodes = conn.get('nodes')
+            if not isinstance(nodes, list):
+                return None
+            for node in nodes:
+                if isinstance(node, dict):
+                    add_pr(node)
+
+    prs = list(by_number.values()) + extra_prs
+    return 'ok', prs, None
+
+
+def fetch_prs(
+    repo_dir: Path,
+    limit: int,
+    *,
+    branches: Iterable[str] | None = None,
+    commits: Iterable[str] | None = None,
+) -> tuple[str, list[dict], str | None]:
+    if branches is not None or commits is not None:
+        target_branches = sorted({name for name in (branches or ()) if isinstance(name, str) and name})
+        target_commits = sorted({
+            oid for oid in (commits or ()) if isinstance(oid, str) and _is_valid_oid(oid)
+        })
+        if target_branches and not target_commits:
+            graphql_result = _fetch_prs_graphql(repo_dir, limit, target_branches)
+            if graphql_result is not None:
+                return graphql_result
+    return _fetch_prs_list(repo_dir, limit)
 
 
 def is_same_repo_pr(pr: dict) -> bool:
@@ -290,14 +432,17 @@ def select_worktree_base(
     if pr is not None:
         pr_base = pr.get('baseRefName')
         if isinstance(pr_base, str) and pr_base:
+            origin_label = 'origin/' + pr_base
+            if default_base == origin_label and default_base_commit is not None:
+                return default_base, default_base_commit, False
             for label, full_ref in (
-                ('origin/' + pr_base, 'refs/remotes/origin/' + pr_base),
+                (origin_label, 'refs/remotes/origin/' + pr_base),
                 (pr_base, 'refs/heads/' + pr_base),
             ):
                 commit = resolve_commit(common, full_ref)
                 if commit is not None:
                     return label, commit, False
-            return 'origin/' + pr_base, None, True
+            return origin_label, None, True
     return default_base, default_base_commit, False
 
 
@@ -308,6 +453,267 @@ def is_ancestor(common: Path, head: str, target_commit: str) -> bool | None:
     if result.returncode == 1:
         return False
     return None
+
+
+def _collect_pr_targets(rows: list[dict]) -> tuple[list[str], list[str]]:
+    branches: set[str] = set()
+    commits: set[str] = set()
+    for row in rows[1:]:
+        if 'bare' in row:
+            continue
+        if not Path(row['worktree']).exists():
+            continue
+        branch = row.get('branch')
+        if isinstance(branch, str) and branch.startswith('refs/heads/'):
+            short = branch.removeprefix('refs/heads/')
+            if short:
+                branches.add(short)
+        else:
+            head = row.get('HEAD')
+            if isinstance(head, str) and _is_valid_oid(head):
+                commits.add(head)
+    return sorted(branches), sorted(commits)
+
+
+def _inspect_worktree_local(
+    index: int,
+    row: dict,
+    common: Path,
+    default_refs: set[str],
+    measure_size: bool,
+    current_ts: int,
+) -> dict:
+    wt_path = Path(row['worktree']).resolve()
+    primary = index == 0
+    bare = 'bare' in row
+    locked = 'locked' in row
+    prunable = 'prunable' in row
+    exists = wt_path.exists()
+
+    holds: list[str] = []
+    if primary:
+        holds.append('primary')
+    if bare:
+        holds.append('bare')
+    if locked:
+        holds.append('locked')
+    if prunable:
+        holds.append('prunable')
+    if not exists:
+        holds.append('missing_directory')
+
+    ref: str | None = None
+    branch_short: str | None = None
+    head: str | None = None
+    head_age_days: int | None = None
+    tracked_dirty: int | None = None
+    untracked: int | None = None
+    ignored: int | None = None
+    hidden_flags: int | None = None
+    retained_by_branch: bool | None = None
+    is_default = False
+    repo_valid = False
+    size_kib = measure_size_kib(wt_path) if (measure_size and exists) else None
+
+    if exists and not bare:
+        repo_valid, ref = _verify_worktree_and_branch(wt_path, common)
+        if not repo_valid:
+            holds.append('repo_mismatch')
+        else:
+            if ref is not None and ref.startswith('refs/heads/'):
+                branch_short = ref.removeprefix('refs/heads/')
+            is_default = ref in default_refs
+            if is_default:
+                holds.append('default_branch')
+
+            head_res = run_git(wt_path, 'log', '-1', '--no-show-signature', '--format=%H%n%ct', 'HEAD')
+            head_lines = head_res.stdout.splitlines() if head_res.returncode == 0 else []
+            if head_lines and _is_valid_oid(head_lines[0]):
+                head = head_lines[0]
+                if len(head_lines) >= 2 and head_lines[1].isdigit():
+                    head_age_days = max(0, int((current_ts - int(head_lines[1])) // 86400))
+            else:
+                head_fallback = run_git(wt_path, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}')
+                if head_fallback.returncode == 0 and head_fallback.stdout.strip():
+                    head = head_fallback.stdout.strip()
+            if head is not None:
+                if ref is not None and ref.startswith('refs/heads/'):
+                    retained_by_branch = True
+                else:
+                    retained_by_branch = bool(retirements.retaining_refs(common, head))
+                if ref is None and not retained_by_branch:
+                    holds.append('detached_unretained')
+            else:
+                holds.append('unborn_head')
+
+            status_res = run_git(
+                wt_path, 'status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=matching'
+            )
+            if status_res.returncode == 0:
+                tracked_dirty, untracked, ignored = parse_status_z(status_res.stdout)
+                if tracked_dirty > 0:
+                    holds.append('tracked_dirty')
+                if untracked > 0:
+                    holds.append('untracked')
+            else:
+                holds.append('status_error')
+
+            hidden_flags = hidden_index_flag_count(wt_path)
+            if hidden_flags is None:
+                holds.append('hidden_index_error')
+            elif hidden_flags > 0:
+                holds.append('hidden_index_flags')
+
+    return {
+        'wt_key': str(wt_path),
+        'primary': primary,
+        'bare': bare,
+        'exists': exists,
+        'locked': locked,
+        'prunable': prunable,
+        'ref': ref,
+        'branch_short': branch_short,
+        'is_default': is_default,
+        'repo_valid': repo_valid,
+        'head': head,
+        'head_age_days': head_age_days,
+        'size_kib': size_kib,
+        'tracked_dirty': tracked_dirty,
+        'untracked': untracked,
+        'ignored': ignored,
+        'hidden_flags': hidden_flags,
+        'retained_by_branch': retained_by_branch,
+        'holds': holds,
+    }
+
+
+def _finalize_worktree_entry(
+    local: dict,
+    common: Path,
+    explicit_base: str | None,
+    default_base: str | None,
+    default_base_commit: str | None,
+    prs: list[dict],
+    pr_lookup: str,
+    retirement: dict | None,
+) -> dict:
+    primary = local['primary']
+    bare = local['bare']
+    repo_valid = local['repo_valid']
+    head = local['head']
+    holds = list(local['holds'])
+
+    matched_pr = None if (primary or bare or not repo_valid) else match_pr(prs, local['branch_short'], head)
+    base_ref, base_commit, pr_base_missing = select_worktree_base(
+        common, explicit_base, default_base, default_base_commit, matched_pr
+    )
+    if pr_base_missing:
+        holds.append('pr_base_ref_missing')
+    elif base_commit is None and not primary and not bare and repo_valid:
+        holds.append('missing_base_ref')
+
+    if head is not None and base_commit is not None:
+        ancestor: bool | None = True if head == base_commit else is_ancestor(common, head, base_commit)
+    else:
+        ancestor = None
+    post_squash_commits = False
+    merged_state = 'unknown'
+
+    if matched_pr is not None:
+        pr_state = str(matched_pr.get('state', '')).upper()
+        pr_head = matched_pr.get('headRefOid')
+        if pr_state == 'OPEN':
+            holds.append('open_pr')
+            merged_state = 'no'
+        elif pr_state == 'CLOSED':
+            holds.append('closed_unmerged_pr')
+            merged_state = 'closed'
+        elif pr_state == 'MERGED':
+            if head is not None and isinstance(pr_head, str) and pr_head and head != pr_head and ancestor is not True:
+                pr_head_commit = resolve_commit(common, pr_head)
+                if pr_head_commit is None:
+                    holds.append('merged_pr_head_unavailable')
+                    merged_state = 'unknown'
+                else:
+                    head_behind = is_ancestor(common, head, pr_head_commit)
+                    head_ahead = is_ancestor(common, pr_head_commit, head)
+                    if head_behind is True:
+                        merged_state = 'pr_merged'
+                    elif head_ahead is True:
+                        post_squash_commits = True
+                        holds.append('post_squash_commits')
+                        merged_state = 'post_squash'
+                    elif head_behind is False and head_ahead is False:
+                        holds.append('diverged_from_merged_pr')
+                        merged_state = 'diverged'
+                    else:
+                        holds.append('merged_pr_ancestry_unknown')
+                        merged_state = 'unknown'
+            else:
+                merged_state = 'pr_merged'
+        else:
+            holds.append('unknown_pr_state')
+    elif not primary and not bare and repo_valid:
+        if pr_lookup == 'unavailable':
+            holds.append('pr_status_unavailable')
+        elif pr_lookup == 'truncated':
+            holds.append('pr_list_truncated')
+        elif pr_lookup == 'skipped':
+            holds.append('pr_status_skipped')
+
+        if head is not None and base_commit is not None:
+            if head == base_commit:
+                merged_state = 'at_base'
+                holds.append('at_base_no_pr')
+            elif ancestor is True:
+                merged_state = 'ancestor'
+            elif ancestor is False:
+                merged_state = 'no'
+                holds.append('not_merged')
+
+    if retirement is not None and retirement['status'] in ('held', 'changed'):
+        holds.append('retirement_' + retirement['status'])
+
+    pr_summary = None
+    if matched_pr is not None:
+        pr_summary = {
+            'number': matched_pr.get('number'),
+            'state': str(matched_pr.get('state', '')).upper(),
+            'base_ref': matched_pr.get('baseRefName'),
+            'head_oid': matched_pr.get('headRefOid'),
+            'url': matched_pr.get('url'),
+        }
+
+    return {
+        'path': local['wt_key'],
+        'primary': primary,
+        'bare': bare,
+        'exists': local['exists'],
+        'locked': local['locked'],
+        'prunable': local['prunable'],
+        'branch': local['ref'],
+        'branch_short': local['branch_short'],
+        'is_default_branch': local['is_default'],
+        'head': head,
+        'head_age_days': local['head_age_days'],
+        'size_kib': local['size_kib'],
+        'tracked_dirty': local['tracked_dirty'],
+        'untracked': local['untracked'],
+        'ignored': local['ignored'],
+        'hidden_index_flags': local['hidden_flags'],
+        'retained_by_branch': local['retained_by_branch'],
+        'base_ref': base_ref,
+        'ancestor_of_base': ancestor,
+        'merged': merged_state,
+        'post_squash_commits': post_squash_commits,
+        'pr': pr_summary,
+        'retirement': (
+            {k: v for k, v in retirement.items() if k not in ('worktree', 'common')}
+            if retirement is not None
+            else None
+        ),
+        'holds': sorted(set(holds)),
+    }
 
 
 def audit_repository(
@@ -336,213 +742,92 @@ def audit_repository(
         default_refs = default_branch_refs(common)
         default_base, default_base_commit = resolve_default_base(common, explicit_base)
 
-        if use_gh:
-            gh_cwd = primary_path if primary_path.exists() and 'bare' not in rows[0] else repo
-            pr_lookup, prs, pr_error = fetch_prs(gh_cwd, pr_limit)
-        else:
-            pr_lookup, prs, pr_error = 'skipped', [], None
-
         resolved_state = (
             state_dir.expanduser().resolve()
             if state_dir is not None
             else Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'astack/worktree-cleanup'
         )
-        retirement_map, retirement_errors = load_retirements(resolved_state)
         current_ts = int(datetime.now(timezone.utc).timestamp()) if now_ts is None else now_ts
+        max_workers = min(os.cpu_count() or 4, 8)
 
-        matched_retirements: set[str] = set()
-        entries = []
-        for index, row in enumerate(rows):
-            wt_path = Path(row['worktree']).resolve()
-            primary = index == 0
-            bare = 'bare' in row
-            locked = 'locked' in row
-            prunable = 'prunable' in row
-            exists = wt_path.exists()
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            gh_cwd = primary_path if primary_path.exists() and 'bare' not in rows[0] else repo
+            target_branches: list[str] = []
+            target_commits: list[str] = []
+            if use_gh:
+                target_branches, target_commits = _collect_pr_targets(rows)
+                pr_future = pool.submit(
+                    fetch_prs,
+                    gh_cwd,
+                    pr_limit,
+                    branches=target_branches,
+                    commits=target_commits,
+                )
+            else:
+                pr_future = None
 
-            holds: list[str] = []
-            if primary:
-                holds.append('primary')
-            if bare:
-                holds.append('bare')
-            if locked:
-                holds.append('locked')
-            if prunable:
-                holds.append('prunable')
-            if not exists:
-                holds.append('missing_directory')
+            retirements_future = pool.submit(load_retirements, resolved_state)
+            local_futures = [
+                pool.submit(
+                    _inspect_worktree_local,
+                    index,
+                    row,
+                    common,
+                    default_refs,
+                    measure_size,
+                    current_ts,
+                )
+                for index, row in enumerate(rows)
+            ]
 
-            ref: str | None = None
-            branch_short: str | None = None
-            head: str | None = None
-            head_age_days: int | None = None
-            tracked_dirty: int | None = None
-            untracked: int | None = None
-            ignored: int | None = None
-            hidden_flags: int | None = None
-            retained_by_branch: bool | None = None
-            is_default = False
-            repo_valid = False
-            size_kib = measure_size_kib(wt_path) if (measure_size and exists) else None
+            if pr_future is not None:
+                pr_lookup, prs, pr_error = pr_future.result()
+            else:
+                pr_lookup, prs, pr_error = 'skipped', [], None
 
-            if exists and not bare:
-                repo_valid = verify_worktree_repo(wt_path, common)
-                if not repo_valid:
-                    holds.append('repo_mismatch')
-                else:
-                    ref = worktree_branch(wt_path)
-                    if ref is not None and ref.startswith('refs/heads/'):
-                        branch_short = ref.removeprefix('refs/heads/')
-                    is_default = ref in default_refs
-                    if is_default:
-                        holds.append('default_branch')
+            retirement_map, retirement_errors = retirements_future.result()
+            local_results = [future.result() for future in local_futures]
 
-                    head_res = run_git(wt_path, 'rev-parse', '--verify', '--quiet', 'HEAD')
-                    if head_res.returncode == 0 and head_res.stdout.strip():
-                        head = head_res.stdout.strip()
-                        ts_res = run_git(wt_path, 'log', '-1', '--format=%ct', 'HEAD')
-                        if ts_res.returncode == 0 and ts_res.stdout.strip().isdigit():
-                            head_age_days = max(0, int((current_ts - int(ts_res.stdout.strip())) // 86400))
-                        retained_by_branch = bool(retirements.retaining_refs(common, head))
-                        if ref is None and not retained_by_branch:
-                            holds.append('detached_unretained')
-                    else:
-                        holds.append('unborn_head')
-
-                    status_res = run_git(
-                        wt_path, 'status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=matching'
+            if use_gh and pr_lookup == 'ok' and target_branches and not target_commits:
+                inspected_branches = sorted({
+                    local['branch_short']
+                    for local in local_results
+                    if not local['primary'] and not local['bare'] and local['repo_valid'] and local['branch_short']
+                })
+                inspected_commits = sorted({
+                    local['head']
+                    for local in local_results
+                    if not local['primary'] and not local['bare'] and local['repo_valid']
+                    and local['branch_short'] is None and local['head']
+                })
+                if inspected_commits or (set(inspected_branches) - set(target_branches)):
+                    pr_lookup, prs, pr_error = fetch_prs(
+                        gh_cwd,
+                        pr_limit,
+                        branches=inspected_branches,
+                        commits=inspected_commits,
                     )
-                    if status_res.returncode == 0:
-                        tracked_dirty, untracked, ignored = parse_status_z(status_res.stdout)
-                        if tracked_dirty > 0:
-                            holds.append('tracked_dirty')
-                        if untracked > 0:
-                            holds.append('untracked')
-                    else:
-                        holds.append('status_error')
 
-                    hidden_flags = hidden_index_flag_count(wt_path)
-                    if hidden_flags is None:
-                        holds.append('hidden_index_error')
-                    elif hidden_flags > 0:
-                        holds.append('hidden_index_flags')
-
-            matched_pr = None if (primary or bare or not repo_valid) else match_pr(prs, branch_short, head)
-            base_ref, base_commit, pr_base_missing = select_worktree_base(
-                common, explicit_base, default_base, default_base_commit, matched_pr
-            )
-            if pr_base_missing:
-                holds.append('pr_base_ref_missing')
-            elif base_commit is None and not primary and not bare and repo_valid:
-                holds.append('missing_base_ref')
-
-            ancestor = (
-                is_ancestor(common, head, base_commit)
-                if (head is not None and base_commit is not None)
-                else None
-            )
-            post_squash_commits = False
-            merged_state = 'unknown'
-
-            if matched_pr is not None:
-                pr_state = str(matched_pr.get('state', '')).upper()
-                pr_head = matched_pr.get('headRefOid')
-                if pr_state == 'OPEN':
-                    holds.append('open_pr')
-                    merged_state = 'no'
-                elif pr_state == 'CLOSED':
-                    holds.append('closed_unmerged_pr')
-                    merged_state = 'closed'
-                elif pr_state == 'MERGED':
-                    if head is not None and isinstance(pr_head, str) and pr_head and head != pr_head and ancestor is not True:
-                        pr_head_commit = resolve_commit(common, pr_head)
-                        if pr_head_commit is None:
-                            holds.append('merged_pr_head_unavailable')
-                            merged_state = 'unknown'
-                        else:
-                            head_behind = is_ancestor(common, head, pr_head_commit)
-                            head_ahead = is_ancestor(common, pr_head_commit, head)
-                            if head_behind is True:
-                                merged_state = 'pr_merged'
-                            elif head_ahead is True:
-                                post_squash_commits = True
-                                holds.append('post_squash_commits')
-                                merged_state = 'post_squash'
-                            elif head_behind is False and head_ahead is False:
-                                holds.append('diverged_from_merged_pr')
-                                merged_state = 'diverged'
-                            else:
-                                holds.append('merged_pr_ancestry_unknown')
-                                merged_state = 'unknown'
-                    else:
-                        merged_state = 'pr_merged'
-                else:
-                    holds.append('unknown_pr_state')
-            elif not primary and not bare and repo_valid:
-                if pr_lookup == 'unavailable':
-                    holds.append('pr_status_unavailable')
-                elif pr_lookup == 'truncated':
-                    holds.append('pr_list_truncated')
-                elif pr_lookup == 'skipped':
-                    holds.append('pr_status_skipped')
-
-                if head is not None and base_commit is not None:
-                    if head == base_commit:
-                        merged_state = 'at_base'
-                        holds.append('at_base_no_pr')
-                    elif ancestor is True:
-                        merged_state = 'ancestor'
-                    elif ancestor is False:
-                        merged_state = 'no'
-                        holds.append('not_merged')
-
-            wt_key = str(wt_path)
-            retirement = retirement_map.get(wt_key)
-            if retirement is not None:
-                matched_retirements.add(wt_key)
-                if retirement['status'] in ('held', 'changed'):
-                    holds.append('retirement_' + retirement['status'])
-
-            pr_summary = None
-            if matched_pr is not None:
-                pr_summary = {
-                    'number': matched_pr.get('number'),
-                    'state': str(matched_pr.get('state', '')).upper(),
-                    'base_ref': matched_pr.get('baseRefName'),
-                    'head_oid': matched_pr.get('headRefOid'),
-                    'url': matched_pr.get('url'),
-                }
-
-            entries.append({
-                'path': wt_key,
-                'primary': primary,
-                'bare': bare,
-                'exists': exists,
-                'locked': locked,
-                'prunable': prunable,
-                'branch': ref,
-                'branch_short': branch_short,
-                'is_default_branch': is_default,
-                'head': head,
-                'head_age_days': head_age_days,
-                'size_kib': size_kib,
-                'tracked_dirty': tracked_dirty,
-                'untracked': untracked,
-                'ignored': ignored,
-                'hidden_index_flags': hidden_flags,
-                'retained_by_branch': retained_by_branch,
-                'base_ref': base_ref,
-                'ancestor_of_base': ancestor,
-                'merged': merged_state,
-                'post_squash_commits': post_squash_commits,
-                'pr': pr_summary,
-                'retirement': (
-                    {k: v for k, v in retirement.items() if k not in ('worktree', 'common')}
-                    if retirement is not None
-                    else None
-                ),
-                'holds': sorted(set(holds)),
-            })
+            matched_retirements = {
+                local['wt_key']
+                for local in local_results
+                if local['wt_key'] in retirement_map
+            }
+            entry_futures = [
+                pool.submit(
+                    _finalize_worktree_entry,
+                    local,
+                    common,
+                    explicit_base,
+                    default_base,
+                    default_base_commit,
+                    prs,
+                    pr_lookup,
+                    retirement_map.get(local['wt_key']),
+                )
+                for local in local_results
+            ]
+            entries = [future.result() for future in entry_futures]
 
         unmatched_retirements = [
             {k: v for k, v in rec.items() if k != 'common'}
