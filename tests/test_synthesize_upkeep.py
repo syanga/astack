@@ -14,6 +14,7 @@ import sys
 
 from synthesize_scale import python_path_without_fts5
 from test_synthesize_library import ARTICLE, SYNTH, IntakeFixture, finding, packet
+from test_synthesize_links import CLAIM, QUESTION, LinkFixture, link
 
 WRITER = """import sqlite3, sys
 connection = sqlite3.connect(sys.argv[1], isolation_level=None)
@@ -1039,3 +1040,82 @@ class PreservationTests(UpkeepFixture):
         restored = self.restore(self.copy_of_backup("DROP TABLE passage_index"))
         self.assertEqual(records(restored["path"]), rows)
         self.assertEqual(self.views(env=self.new_home), seen)
+
+
+class LinkedUpkeepTests(UpkeepFixture, LinkFixture):
+    def reading(self, source, text, **more):
+        return packet(source, 1, 1, [finding(text, 1, kind="reported result")], **more)
+
+    def settle(self, name, source, first, later):
+        """Accept a first reading, then replace it with a reviewed later one. Return both findings."""
+        old, = self.accept(self.reading(source, first, assignment=name))["receipts"][0]["findings"]
+        held = self.accept(self.reading(source, later, assignment=name), code=5)["receipts"][0]
+        new, = self.accept(self.reading(source, later, assignment=name), flags=(
+            "--reason", "The first reading was wrong.", "--assignment-version", held["assignment_version"]
+        ))["receipts"][0]["findings"]
+        return old, new
+
+    def fill_linked(self):
+        """Add what readers and linkers save: a replaced reading that a claim still names, a held packet, work that
+        was handed out, a study, a correction, a challenge, and an excluded source."""
+        _, corrected = self.fill()
+        self.paper, self.team, self.stray = (self.add(self.write(name + ".md", "The frame held.\n"), "--locator",
+                                                      name + ".md") for name in ("paper", "team", "stray"))
+        self.old, self.new = self.settle("paper", self.paper, "The frame held wobbling.", "The frame held steady.")
+        self.doubt, = self.accept(self.reading(self.team, "The frame slipped once.", assignment="team"))[
+            "receipts"][0]["findings"]
+        self.held = self.accept(self.reading(self.team, "The frame slipped twice.", assignment="team"), code=5)[
+            "receipts"][0]["held_id"]
+        self.synth("assign", "--library", "Studio", "--readers", 1)
+        self.link(link(self.paper["source_id"], "reports", "forty"), link(self.old, "supports", CLAIM["name"]),
+                  link(self.new, "supports", CLAIM["name"]), link(self.doubt, "challenges", CLAIM["name"]),
+                  link("narrow", "supersedes", CLAIM["name"]),
+                  questions=[QUESTION], claims=[CLAIM, {**CLAIM, "name": "narrow", "text": "One pass, indoors."}],
+                  studies=[{"name": "forty", "text": "Forty sessions."}],
+                  exclusions=[{"question": QUESTION["name"], "record": self.stray["source_id"], "reason": "Off topic."}])
+
+    def linked_views(self, env=None):
+        ids = (self.old, self.new, self.doubt, self.held)
+        return {**self.views(env=env), "dossier": self.dossier(env=env), "trace": self.trace(CLAIM["name"], env=env),
+                "status": self.synth("status", "--library", "Studio", env=env), "frame": self.search("frame", env=env),
+                "opened": [self.synth("open", "--library", "Studio", record, env=env)["id"] for record in ids],
+                "replaced": self.search(self.old, env=env)["hits"]}
+
+    def test_reader_work_and_links_survive_a_lost_index_a_rebuild_and_a_restore(self):
+        self.fill_linked()
+        path = self.library_file()
+        rows, seen = records(path), self.linked_views()
+        for table in ("assignments", "assignment_steps", "held_packets", "questions", "claims", "studies", "links",
+                      "exclusions"):
+            self.assertTrue(rows[table], table)
+        claim = next(entry for entry in seen["dossier"]["claims"] if entry["claim"] == CLAIM["name"])
+        self.assertEqual((self.evidence(claim["supports"]), self.evidence(claim["challenges"])),
+                         ([self.new], [self.doubt]))
+        self.assertNotIn(self.old, [hit["id"] for hit in seen["frame"]["hits"]])
+        self.assertEqual((seen["replaced"][0]["id"], seen["replaced"][0]["replaced"]), (self.old, True))
+        self.assertEqual([item["held_id"] for entry in seen["status"]["held"] for item in entry["held"]], [self.held])
+
+        edit(path, "DROP TABLE passage_index")
+        self.synth("reindex", "--library", "Studio")
+        self.assertEqual((records(path), self.linked_views()), (rows, seen))
+
+        self.save_backup()
+        restored = self.restore(self.copy_of_backup("DROP TABLE passage_index"))
+        self.assertEqual(records(restored["path"]), rows)
+        self.assertEqual(self.linked_views(env=self.new_home), seen)
+        self.assertEqual(self.synth("audit", "--library", "Studio", env=self.new_home)["problems"], [])
+
+    def test_an_audit_names_a_link_or_an_exclusion_whose_record_is_gone(self):
+        self.fill_linked()
+        self.assertEqual(self.synth("audit", "--library", "Studio")["references"], [])
+        self.save_backup()
+        for statement, expected in (
+                ("UPDATE links SET to_id = 'clm-000000000000' WHERE kind = 'challenges'", ("links", "claims")),
+                ("UPDATE links SET from_id = 'fnd-000000000000' WHERE kind = 'challenges'", ("links", "findings")),
+                ("UPDATE exclusions SET record_id = 'src-000000000000'", ("exclusions", "sources")),
+                ("UPDATE exclusions SET record_id = 'garbled'", ("exclusions", "unknown"))):
+            with self.subTest(statement):
+                shutil.copyfile(self.backup / "library.sqlite", self.library_file())
+                edit(self.library_file(), statement)
+                report = self.synth("audit", "--library", "Studio", code=6)
+                self.assertEqual([(entry["table"], entry["refers_to"]) for entry in report["references"]], [expected])

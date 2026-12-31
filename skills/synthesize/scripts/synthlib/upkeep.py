@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 import tempfile
 
-from . import Refusal, root, search, store
+from . import Refusal, links, root, search, store
 
 MANIFEST, FORMAT = "manifest.json", 1
 SEALED = """SELECT type, name, tbl_name, sql FROM sqlite_master
@@ -125,6 +125,20 @@ def kept_files(connection):
             WHERE stored_file IS NOT NULL ORDER BY rowid"""):
         files.setdefault(row[0], (row[1], []))[1].append(row[2])
     return files
+
+
+def loose_ends(connection):
+    """Return the links and exclusions that name a record that is gone. Their ends can be records of any type, so the
+    schema cannot declare them as foreign keys, and SQLite does not check them."""
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'links'").fetchone():
+        return []
+    known = " UNION ALL ".join("SELECT {1} AS id FROM {0}".format(table, column)
+                               for _, table, column in links.RECORDS.values())
+    return [{"table": table, "rowid": row["rowid"], "refers_to": links.RECORDS.get(row["id"][:3], ("", "unknown"))[1]}
+            for table, column in (("links", "from_id"), ("links", "to_id"), ("exclusions", "record_id"))
+            for row in connection.execute(
+                "SELECT rowid, {1} AS id FROM {0} WHERE NOT EXISTS (SELECT 1 FROM ({2}) AS known WHERE known.id = {1})"
+                .format(table, column, known))]
 
 
 def compare_sources(folder, kept, found):
@@ -341,7 +355,7 @@ def run_audit(arguments):
             index = examine_index(scratch)
         revision = store.current_revision(connection)
         references = [{"table": row[0], "rowid": row[1], "refers_to": row[2]}
-                      for row in connection.execute("PRAGMA foreign_key_check")]
+                      for row in connection.execute("PRAGMA foreign_key_check")] + loose_ends(connection)
         kept = kept_files(connection)
     found = {name: store.file_digest(library.sources / name) for name in kept if (library.sources / name).is_file()}
     sources = compare_sources(library.sources, kept, found)

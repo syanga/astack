@@ -1,14 +1,16 @@
 """Search the passages of one library, open any record by its ID, and report what is still unread."""
 
+from functools import cached_property
+import itertools
 import json
 import math
 import re
 import sqlite3
 import unicodedata
 
-from . import Refusal, root, store
+from . import Refusal, links, root, store
 
-TEXT_LIMIT, GAP_LIMIT = 1500, 10
+TEXT_LIMIT, GAP_LIMIT, NEARBY, CANDIDATE_INLINE = 1500, 10, 150, 5000
 STATES = ("unread", "partial", "unknown extent", "read", "synthesis")
 LATEST = """NOT EXISTS (SELECT 1 FROM source_revisions AS later WHERE later.source_id = source_revisions.source_id
     AND later.revision > source_revisions.revision)"""
@@ -112,7 +114,7 @@ def open_passage(connection, library, row):
     context = [{**outline(part), "text": part["text"]}
                for part in overlapping_segments(connection, row["source_revision_id"], around)
                if part["passage_id"] != row["passage_id"]]
-    return {**passage, "passages": context, "source": {
+    return {**passage, **history_mark(connection, passage.get("receipt_id")), "passages": context, "source": {
         **describe_source(connection, library, row["source_revision_id"]),
         "original": describe_original(library, revision)}}
 
@@ -142,7 +144,8 @@ def open_source(connection, library, row):
 def open_packet(connection, library, row):
     findings = connection.execute("SELECT finding_id FROM findings WHERE packet_id = ? ORDER BY rowid",
                                   (row["packet_id"],))
-    return {"packet": json.loads(row["packet"]), "findings": [finding["finding_id"] for finding in findings]}
+    return {**history_mark(connection, row["packet_id"]), "packet": json.loads(row["packet"]),
+            "findings": [finding["finding_id"] for finding in findings]}
 
 
 def words(text):
@@ -162,19 +165,34 @@ def read_query(text):
     return [phrase for phrase in map(words, quoted) if phrase], every
 
 
-SCOPE = """AND {} IN (SELECT passage_no FROM passages JOIN source_revisions USING (source_revision_id)
-    WHERE source_id = ?)"""
+IN_SOURCE = "SELECT passage_no FROM passages JOIN source_revisions USING (source_revision_id) WHERE source_id = ?"
 
 
-def search_index(connection, phrases, every, source_id, limit):
-    """Return the count and the best passages for the exact matches, then for the other matches."""
-    exact = " AND ".join('"{}"'.format(" ".join(phrase)) for phrase in phrases)
+def narrow(column, scopes):
+    """Return the condition that keeps the passages that count and that every scope selects, and its values."""
+    return (" AND {} NOT IN (SELECT passage_no FROM replaced_findings)".format(column)
+            + "".join(" AND {} IN ({})".format(column, sql) for sql, _ in scopes),
+            [value for _, values in scopes for value in values])
+
+
+def fts_tiers(phrases, every, exclude_exact=True):
+    """Return the exact and related FTS5 queries, omitting the related tier when every matching passage is exact."""
+    exact = " AND ".join('"{}"'.format(" ".join(phrase)) for phrase in phrases) or None
     ranked = " OR ".join('"{}"'.format(word) for word in every)
-    tiers = [exact, "({}) NOT ({})".format(ranked, exact)] if exact else [None, ranked]
-    where = "FROM passage_index WHERE passage_index MATCH ? " + (SCOPE.format("rowid") if source_id else "")
+    if not exact:
+        return None, ranked
+    if len(every) == 1 and all(len(phrase) == 1 for phrase in phrases):
+        return exact, None
+    return exact, "({}) NOT ({})".format(ranked, exact) if exclude_exact else ranked
+
+
+def search_index(connection, phrases, every, scopes, limit):
+    """Return the count and the best passages for the exact matches, then for the other matches."""
+    condition, scoped = narrow("+rowid", scopes)
+    where = "FROM passage_index WHERE passage_index MATCH ?" + condition
     results = []
-    for expression in tiers:
-        values = (expression, source_id) if source_id else (expression,)
+    for expression in fts_tiers(phrases, every):
+        values = (expression, *scoped)
         results.append((0, []) if expression is None else (
             connection.execute("SELECT count(*) " + where, values).fetchone()[0],
             [row["rowid"] for row in connection.execute(
@@ -183,12 +201,56 @@ def search_index(connection, phrases, every, source_id, limit):
     return results
 
 
-def scan(connection, phrases, every, source_id, limit):
+def best_in_ids(connection, expression, ids):
+    counts, _ = narrow("+rowid", [])
+    if len(ids) <= CANDIDATE_INLINE:
+        row = connection.execute(
+            "SELECT rowid FROM passage_index WHERE passage_index MATCH ? AND +rowid IN ({}){} "
+            "ORDER BY bm25(passage_index, 2.0, 1.0), rowid LIMIT 1".format(
+                ",".join(str(int(number)) for number in ids), counts),
+            (expression,)).fetchone()
+        return row["rowid"] if row else None
+    best = None
+    for start in range(0, len(ids), CANDIDATE_INLINE):
+        batch = ids[start:start + CANDIDATE_INLINE]
+        row = connection.execute(
+            "SELECT rowid, bm25(passage_index, 2.0, 1.0) AS score FROM passage_index "
+            "WHERE passage_index MATCH ? AND +rowid IN ({}){} ORDER BY score, rowid LIMIT 1".format(
+                ",".join(str(int(number)) for number in batch), counts), (expression,)).fetchone()
+        if row and (best is None or (row["score"], row["rowid"]) < best):
+            best = (row["score"], row["rowid"])
+    return best[1] if best else None
+
+
+def best_candidate_in_index(connection, phrases, every, exact_count, ranked_count, checked, ids):
+    """Return the highest-ranked matching passage_no among ids, skipping counts and redundant tiers."""
+    if not ids:
+        return None
+    exact_expr, ranked_expr = fts_tiers(phrases, every, exclude_exact=False)
+    if exact_expr and exact_count > checked:
+        found = best_in_ids(connection, exact_expr, ids)
+        if found is not None:
+            return found
+    if ranked_count > 0 and ranked_expr is not None:
+        return best_in_ids(connection, ranked_expr, ids)
+    return None
+
+
+def matching_numbers(connection, phrases, every, scopes, ranked_count):
+    """Return the number of every match in the index, in no useful order. A related match can share any word, so the
+    related query finds the exact matches too."""
+    exact_expr, ranked_expr = fts_tiers(phrases, every, exclude_exact=False)
+    condition, scoped = narrow("+rowid", scopes)
+    return (row["rowid"] for row in connection.execute(
+        "SELECT rowid FROM passage_index WHERE passage_index MATCH ?" + condition,
+        (ranked_expr if ranked_count else exact_expr, *scoped)))
+
+
+def scan(connection, phrases, every, scopes, limit):
     """Find the same matches as the index by reading every passage. Its order is a simpler ranking."""
     sought, tiers, found_in = set(every), ([], []), dict.fromkeys(every, 0)
-    rows = connection.execute("SELECT * FROM searchable " + (
-        "WHERE true " + SCOPE.format("passage_no") if source_id else ""), (source_id,) if source_id else ())
-    for row in rows:
+    condition, scoped = narrow("passage_no", scopes)
+    for row in connection.execute("SELECT * FROM searchable WHERE true" + condition, scoped):
         fields = [words(row["heading"] or ""), words(row["body"])]
         present = sought.intersection(fields[0] + fields[1])
         if not present:
@@ -207,17 +269,17 @@ def scan(connection, phrases, every, source_id, limit):
             for tier in tiers]
 
 
-def find_passages(connection, phrases, every, source_id, limit):
+def find_passages(connection, phrases, every, scopes, limit):
     indexed = connection.execute("""SELECT 1 FROM text_index WHERE indexed_through =
         (SELECT coalesce(max(passage_no), 0) FROM passages) AND EXISTS (
           SELECT 1 FROM sqlite_master WHERE name = 'passage_index')""").fetchone()
     if indexed:
         try:
-            return "fts5", search_index(connection, phrases, every, source_id, limit)
+            return "fts5", search_index(connection, phrases, every, scopes, limit)
         except sqlite3.OperationalError as error:
             if "no such module" not in str(error):
                 raise
-    return "scan", scan(connection, phrases, every, source_id, limit)
+    return "scan", scan(connection, phrases, every, scopes, None)
 
 
 def describe_hit(connection, library, revision, passage_id, label):
@@ -233,7 +295,34 @@ def describe_hit(connection, library, revision, passage_id, label):
            "title": source["title"], "role": source["role"], "later_revision": source["later_revision"]}
     if len(hit["text"]) > TEXT_LIMIT:
         hit.update(text=hit["text"][:TEXT_LIMIT], truncated=True)
+    if connection.execute("SELECT 1 FROM replaced_findings WHERE finding_id = ?", (passage_id,)).fetchone():
+        hit["replaced"] = True
     return hit
+
+
+def best_candidate_in_scan(first, rest, ids):
+    wanted = set(ids)
+    for tier in (first, rest):
+        for passage_no in tier:
+            if passage_no in wanted:
+                return passage_no
+    return None
+
+
+class RemainingMatches:
+    """Every match of one query, for when some lie past the nearby ones. `best` takes candidates and the number of
+    nearby matches already checked, and returns the best candidate that matches."""
+
+    def __init__(self, best, load_numbers):
+        self.best, self.load_numbers = best, load_numbers
+
+    @cached_property
+    def numbers(self):
+        return frozenset(self.load_numbers())
+
+    def includes_any(self, candidates):
+        """Say whether a candidate matches. The matches are read once, when the first candidates come."""
+        return bool(candidates) and not self.numbers.isdisjoint(candidates)
 
 
 def run_search(arguments):
@@ -246,19 +335,39 @@ def run_search(arguments):
             "SELECT passage_id FROM passages JOIN source_revisions USING (source_revision_id) "
             "WHERE passage_id = ? AND text IS NOT NULL AND source_id = coalesce(?, source_id)",
             (arguments.query.strip().lower(), arguments.source)).fetchall()
+        links.set_replaced_apart(connection, named[0]["passage_id"] if named else None)
         if named:
-            method, exact, ranked, chosen = "id", 1, 0, [(named[0]["passage_id"], "exact")]
+            method, exact, ranked = "id", 1, 0
+            hit_pairs, nearby_nos, remaining = [(named[0]["passage_id"], "exact")], [], None
         else:
-            method, ((exact, first), (ranked, rest)) = find_passages(connection, phrases, every, arguments.source,
-                                                                     arguments.limit)
-            chosen = [(connection.execute("SELECT passage_id FROM passages WHERE passage_no = ?",
-                                          (number,)).fetchone()["passage_id"], label)
-                      for number, label in ([(number, "exact") for number in first] +
-                                            [(number, "ranked") for number in rest])[:arguments.limit]]
-        hits = [describe_hit(connection, library, revision, passage_id, label) for passage_id, label in chosen]
+            scopes = [(IN_SOURCE, (arguments.source,))] if arguments.source else []
+            window = arguments.limit + NEARBY
+            method, ((exact, first), (ranked, rest)) = find_passages(connection, phrases, every, scopes, window)
+            labeled = ([(number, "exact") for number in first[:window]]
+                       + [(number, "ranked") for number in rest[:window]])[:window]
+            top_ids = {row["passage_no"]: row["passage_id"] for row in links.select(
+                connection, "SELECT passage_no, passage_id FROM passages WHERE passage_no IN ({})",
+                [number for number, _ in labeled[:arguments.limit]])}
+            hit_pairs = [(top_ids[number], label) for number, label in labeled[:arguments.limit]]
+            nearby_nos = [number for number, _ in labeled[arguments.limit:]]
+            if exact + ranked > len(labeled):
+                if method == "fts5":
+                    remaining = RemainingMatches(
+                        lambda ids, checked_nearby: best_candidate_in_index(
+                            connection, phrases, every, exact, ranked, len(hit_pairs) + checked_nearby, ids),
+                        lambda: matching_numbers(connection, phrases, every, scopes, ranked))
+                else:
+                    remaining = RemainingMatches(lambda ids, _checked: best_candidate_in_scan(first, rest, ids),
+                                                 lambda: itertools.chain(first, rest))
+            else:
+                remaining = None
+        hits = [describe_hit(connection, library, revision, passage_id, label)
+                for passage_id, label in hit_pairs]
+        connected = links.connect_hits(
+            connection, library, revision, hits, arguments.limit, arguments.source, nearby_nos, remaining)
         unfinished = describe_unfinished(connection, library, arguments.source)
     return {**library.describe(revision), "query": arguments.query, "method": method,
-            "counts": {"exact": exact, "ranked": ranked}, "hits": hits, "unfinished": unfinished}
+            "counts": {"exact": exact, "ranked": ranked}, **connected, "unfinished": unfinished}
 
 
 def extents_of(connection, source_revision_id):
@@ -272,17 +381,46 @@ def overlaps(one, other):
         (one["last"] is None or other["first"] <= one["last"])
 
 
-def subtract(extent, spans):
-    """Return the parts of the extent that no span holds. An unknown end stays open."""
-    left, position = [], extent["first"]
-    matching = [span for span in spans if span["channel"] == extent["channel"]]
-    for span in sorted(matching, key=lambda span: span["first"]):
+def remainder(whole, spans):
+    """Return the parts of one range that no span holds. A span without an end holds everything after its start."""
+    left, position, end = [], whole["first"], whole["last"]
+    for span in sorted((span for span in spans if span["channel"] == whole["channel"]), key=lambda span: span["first"]):
+        if position is None or end is not None and position > end:
+            break
         if span["first"] > position:
-            left.append({"channel": extent["channel"], "first": position, "last": span["first"] - 1})
-        position = max(position, span["last"] + 1)
-    if extent["last"] is None or position <= extent["last"]:
-        left.append({"channel": extent["channel"], "first": position, "last": extent["last"]})
+            last = span["first"] - 1 if end is None else min(span["first"] - 1, end)
+            left.append({"channel": whole["channel"], "first": position, "last": last})
+        position = None if span["last"] is None else max(position, span["last"] + 1)
+    if position is not None and (end is None or position <= end):
+        left.append({"channel": whole["channel"], "first": position, "last": end})
     return left
+
+
+def replaced(connection):
+    """Return the packets that no longer count. A packet counts until packets that were chosen after it, under the same
+    assignment and in the same source revision, account for all of its ranges, as read or as gaps."""
+    rows = connection.execute(
+        """SELECT packet_id, assignment, source_revision_id, (
+             SELECT coalesce(max(version), 0) FROM assignment_steps AS step
+             WHERE step.assignment = packets.assignment AND step.packet_id = packets.packet_id) AS turn
+           FROM packets WHERE assignment IN (SELECT assignment FROM packets GROUP BY assignment HAVING count(*) > 1)
+           ORDER BY turn DESC""").fetchall()
+    ranges, later, found = {row["packet_id"]: [] for row in rows}, {}, set()
+    if rows:
+        for span in connection.execute("SELECT packet_id, channel, first, last FROM coverage"):
+            if span["packet_id"] in ranges:
+                ranges[span["packet_id"]].append(span)
+    for row in rows:
+        newer = later.setdefault((row["assignment"], row["source_revision_id"]), [])
+        if not any(remainder(span, newer) for span in ranges[row["packet_id"]]):
+            found.add(row["packet_id"])
+        newer += ranges[row["packet_id"]]
+    return found
+
+
+def history_mark(connection, packet_id):
+    """Return the field that marks a record looked up by ID when its packet no longer counts."""
+    return {"replaced": True} if packet_id and packet_id in replaced(connection) else {}
 
 
 def survey(connection, condition, *values):
@@ -294,8 +432,9 @@ def survey(connection, condition, *values):
         if row["source_revision_id"] in extents:
             extents[row["source_revision_id"]].append(
                 {name: row[name] for name in ("channel", "unit", "first", "last")})
+    past = replaced(connection)
     for row in connection.execute("SELECT * FROM coverage ORDER BY first"):
-        if row["source_revision_id"] in read:
+        if row["source_revision_id"] in read and row["packet_id"] not in past:
             span = {name: row[name] for name in ("channel", "first", "last")}
             if row["gap_reason"] is None:
                 read[row["source_revision_id"]].append(span)
@@ -307,7 +446,7 @@ def survey(connection, condition, *values):
 
 
 def compare(row, extents, read, gaps):
-    unread = [span for extent in extents for span in subtract(extent, read)]
+    unread = [span for extent in extents for span in remainder(extent, read)]
     if row["role"] == "synthesis":
         state, unread = "synthesis", []
     elif not extents:
@@ -365,7 +504,8 @@ def run_open(arguments):
     library = root.find(arguments.library)
     prefix = arguments.id.partition("-")[0]
     if prefix not in RECORDS:
-        raise Refusal(2, "open takes a record ID that starts with one of: " + ", ".join(RECORDS))
+        raise Refusal(2, "open takes a record ID that starts with one of: {}. For a study, a question, or a claim, "
+                         "use trace".format(", ".join(RECORDS)))
     table, column, opener = RECORDS[prefix]
     with store.reading(library) as (connection, revision):
         row = require(connection, library, table, column, arguments.id)
@@ -375,8 +515,13 @@ def run_open(arguments):
 def register(commands):
     searching = commands.add_parser("search", help="find passages by ID, quoted phrase, or words", description=(
         "Passages that hold a quoted phrase, or a query of one word or ID, come first and are labeled exact. Passages "
-        "that share some of the words follow and are labeled ranked. The counts cover every match in the library. "
-        "The unfinished part names what nobody has read yet."))
+        "that share some of the words follow and are labeled ranked. A challenge to what the matches support takes "
+        "the last place when it is not among the hits, and is labeled linked. The counts cover every match in the "
+        "library. The opposition counts cover the hits. When a match further down leads to a stronger challenge, they "
+        "include that one too. A hit is known when at least one of its original studies is, and its unknown_studies "
+        "give the reason for each study that is not. "
+        "The unfinished part names what nobody has read yet. A search for text leaves out findings that later reviewed "
+        "work replaced. A search for the exact ID of such a finding still returns it, with replaced set to true."))
     searching.add_argument("query")
     root.library_option(searching)
     searching.add_argument("--source", metavar="ID", help="search one source")
