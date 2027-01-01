@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import itertools
 import json
 import math
@@ -19,7 +20,7 @@ import time
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "skills/synthesize/scripts"
 LIMITS = {"search": ("p95_ms", 500), "accept": ("max_ms", 5000), "contended-accept": ("max_ms", 30000),
-          "dossier": ("p95_ms", 1000)}
+          "dossier": ("p95_ms", 1000), "backup-restore": ("max_ms", 60000)}
 AGAINST_RATIO = 1.2
 FINDINGS_PER_SOURCE = 40
 NO_FTS5 = '''
@@ -209,6 +210,47 @@ class Scale:
             times.append(elapsed)
         return times
 
+    def content_digest(self, path):
+        """Digest the records in a new process, because this one can hold the modules of the checkout to compare."""
+        code = "import pathlib, sys; from synthlib import upkeep; print(upkeep.content_digest(pathlib.Path(sys.argv[1])))"
+        return subprocess.run([sys.executable, "-c", code, str(path)], cwd=self.scripts, env=self.environment,
+                              check=True, capture_output=True, text=True).stdout
+
+    def measure_backup_restore(self, runs):
+        """Time a backup, a restore into an empty data root, an audit of what came back, and a plain copy of the
+        same folder. Return the times and every difference between the library and what came back. Each run removes
+        its copies."""
+        shown = self.command("library", "show", "Scale")[1]
+        library = Path(shown["path"]).parent
+        digests = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (library / "sources").iterdir()}
+        records = self.content_digest(library / "library.sqlite")
+        times, differences = {name: [] for name in ("backup", "restore", "backup-restore", "audit", "plain-copy")}, []
+        for run in range(runs):
+            backup, home, plain = (self.folder / "{}-{}".format(name, run) for name in ("backup", "home", "plain"))
+            times["backup"].append(self.command("backup", backup, "--library", "Scale")[0])
+            elapsed, restored = self.command("restore", backup, env={**self.environment, "XDG_DATA_HOME": str(home)})
+            times["restore"].append(elapsed)
+            times["backup-restore"].append(times["backup"][-1] + elapsed)
+            folder = Path(restored["path"]).parent
+            found = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                     for path in (folder / "sources").iterdir()}
+            if found != digests or {Path(name).stem for name in found} != set(found.values()):
+                differences.append("run {}: the restored source files differ".format(run))
+            if self.content_digest(folder / "library.sqlite") != records:
+                differences.append("run {}: the restored records differ".format(run))
+            if (restored["library_id"], restored["revision"], restored["text_index"]) != (
+                    shown["library_id"], shown["revision"], "current"):
+                differences.append("run {}: the restored library is {}".format(run, restored))
+            times["audit"].append(self.command(
+                "audit", "--library", "Scale", env={**self.environment, "XDG_DATA_HOME": str(home)})[0])
+            shutil.rmtree(backup)
+            shutil.rmtree(home)
+            started = time.perf_counter()
+            subprocess.run(["cp", "-R", str(library), str(plain)], check=True)
+            times["plain-copy"].append((time.perf_counter() - started) * 1000)
+            shutil.rmtree(plain)
+        return times, differences
+
     def stage_packets(self, count, size):
         """Hand out `count` ranges that nobody read, and write the packet of a reader who read each one."""
         assigned = self.command("assign", "--library", "Scale", "--readers", count, "--size", size)[1]["assigned"]
@@ -281,12 +323,14 @@ def main():
     parser.add_argument("--claims", type=int, default=0)
     parser.add_argument("--links", type=int, default=0)
     parser.add_argument("--measure", action="append", required=True,
-                        choices=("search", "accept", "search-without-fts5", "contended-accept", "dossier"))
+                        choices=("search", "accept", "search-without-fts5", "contended-accept", "dossier",
+                                 "backup-restore"))
     parser.add_argument("--against", type=Path, metavar="CHECKOUT",
                         help="time each search on this checkout too, on the same library before its links")
     parser.add_argument("--writers", type=int, default=8, help="accept commands that run at one time")
     parser.add_argument("--packets", type=int, default=200, help="packets in one contended run")
-    parser.add_argument("--repeat", type=int, default=5, help="contended runs, each paired with a one-writer run")
+    parser.add_argument("--repeat", type=int, default=5, help=(
+        "contended runs, each paired with a one-writer run, or how many times to back up and restore"))
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args()
     if bool(arguments.claims) != bool(arguments.links) or "dossier" in arguments.measure and not arguments.links:
@@ -314,7 +358,12 @@ def main():
             subprocess.run([sys.executable, "-c", "pass"], check=True)
             floor.append((time.perf_counter() - started) * 1000)
         report["results"]["python_start"] = summary(floor)
+        differences = []
         for name in arguments.measure:
+            if name == "backup-restore":
+                parts, differences = scale.measure_backup_restore(arguments.repeat)
+                report["results"].update({part: summary(times) for part, times in parts.items()})
+                continue
             if name == "search-without-fts5":
                 env = {**scale.environment, "PYTHONPATH": python_path_without_fts5(scale.folder)}
                 times = scale.measure_search(runs=10, env=env, method="scan")
@@ -343,11 +392,11 @@ def main():
                 if name in results and results[name][field] > limit]
     failures += ["contended-accept {} {} packets".format(field, results["contended-accept"][field])
                  for field in ("lost", "repeated") if results.get("contended-accept", {}).get(field)]
-    report["failures"] = failures
+    report["failures"] = failures + differences
     arguments.out.parent.mkdir(parents=True, exist_ok=True)
     arguments.out.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=1))
-    return 1 if failures else 0
+    return 1 if report["failures"] else 0
 
 
 if __name__ == "__main__":

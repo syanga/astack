@@ -529,10 +529,6 @@ def open_held(connection, library, row):
             "packet": json.loads(row["packet"])}
 
 
-search.RECORDS.update(asg=("assignments", "assignment_id", open_assignment),
-                      hld=("held_packets", "held_id", open_held))
-
-
 def whole(text):
     value = int(text)
     if value < 0:
@@ -547,6 +543,8 @@ def label(text):
 
 
 def register(commands):
+    search.RECORDS.update(asg=("assignments", "assignment_id", open_assignment),
+                          hld=("held_packets", "held_id", open_held))
     assign = commands.add_parser("assign", help="hand unread ranges to readers, one owner per range", description=(
         "Each new assignment owns one range of one source revision and shows some context on both sides. A reader "
         "covers and quotes only what the assignment owns, and names the assignment in its packet. Run assign again "
