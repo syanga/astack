@@ -939,7 +939,7 @@ class StatusTests(ReaderFixture):
                     tables = {row[0] for row in backup.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
                     self.assertNotIn("poison", tables)
                     self.assertEqual([row[0] for row in backup.execute("SELECT name FROM migrations")],
-                                     ["0001_library.sql"])
+                                     ["0001_library.sql", "0003_links.sql"])
 
     def test_an_abandoned_partial_backup_respects_locks_and_permissions_and_never_masks_real_errors(self):
         source = self.add_article()
