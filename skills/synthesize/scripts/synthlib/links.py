@@ -357,9 +357,9 @@ def group_by_study(behind, basis):
 
 
 def replacements(connection, records):
-    """Map each superseded record to the ones that supersede it. A finding also goes with its source."""
+    """Map each superseded record to the ones that supersede it. A finding or a segment also goes with its source."""
     records = set(records)
-    sources = sources_of(connection, of_type(records, "fnd"))
+    sources = sources_of(connection, of_type(records, "fnd", "seg"))
     newer = {}
     for row in links_at(connection, "to_id", records | set(sources.values()), ("supersedes",)):
         newer.setdefault(row["to_id"], []).append(row["from_id"])

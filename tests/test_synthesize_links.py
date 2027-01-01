@@ -517,6 +517,16 @@ class LinkedSearchTests(LinkFixture):
         self.assertIn(old, [hit["id"] for hit in found["hits"]])
         self.assertEqual((found["hits"][-1]["id"], found["hits"][-1]["label"]), (self.contrary, "linked"))
 
+    def test_a_segment_and_a_finding_name_the_source_that_supersedes_theirs(self):
+        old, _ = self.save("old", "Quartz prototype uses the old setting.")
+        new, _ = self.save("new", "The updated prototype uses a new setting.")
+        other, _ = self.save("other", "Quartz lamp stays in use.")
+        self.link(link(new, "supersedes", old))
+        hits = self.search("Quartz")["hits"]
+        self.assertEqual({(hit["source_id"], hit["type"]): hit["superseded_by"] for hit in hits},
+                         {(old, "segment"): [new], (old, "finding"): [new],
+                          (other, "segment"): [], (other, "finding"): []})
+
     def test_one_hit_or_one_source_stays_as_asked_and_still_counts_the_challenge(self):
         self.challenge()
         for flags in (("--limit", 1), ("--source", self.paper)):
