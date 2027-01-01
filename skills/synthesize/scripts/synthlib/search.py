@@ -109,7 +109,7 @@ def open_passage(connection, library, row):
     context = [{**outline(part), "text": part["text"]}
                for part in overlapping_segments(connection, row["source_revision_id"], around)
                if part["passage_id"] != row["passage_id"]]
-    return {**passage, "passages": context, "source": {
+    return {**passage, **history_mark(connection, passage.get("receipt_id")), "passages": context, "source": {
         **describe_source(connection, library, row["source_revision_id"]),
         "original": describe_original(library, revision)}}
 
@@ -139,7 +139,8 @@ def open_source(connection, library, row):
 def open_packet(connection, library, row):
     findings = connection.execute("SELECT finding_id FROM findings WHERE packet_id = ? ORDER BY rowid",
                                   (row["packet_id"],))
-    return {"packet": json.loads(row["packet"]), "findings": [finding["finding_id"] for finding in findings]}
+    return {**history_mark(connection, row["packet_id"]), "packet": json.loads(row["packet"]),
+            "findings": [finding["finding_id"] for finding in findings]}
 
 
 def words(text):
@@ -163,12 +164,13 @@ SCOPE = """AND {} IN (SELECT passage_no FROM passages JOIN source_revisions USIN
     WHERE source_id = ?)"""
 
 
-def search_index(connection, phrases, every, source_id, limit):
+def search_index(connection, phrases, every, source_id, limit, hidden):
     """Return the count and the best passages for the exact matches, then for the other matches."""
     exact = " AND ".join('"{}"'.format(" ".join(phrase)) for phrase in phrases)
     ranked = " OR ".join('"{}"'.format(word) for word in every)
     tiers = [exact, "({}) NOT ({})".format(ranked, exact)] if exact else [None, ranked]
-    where = "FROM passage_index WHERE passage_index MATCH ? " + (SCOPE.format("rowid") if source_id else "")
+    where = "FROM passage_index WHERE passage_index MATCH ? AND rowid NOT IN ({}) ".format(
+        ", ".join(map(str, hidden))) + (SCOPE.format("rowid") if source_id else "")
     results = []
     for expression in tiers:
         values = (expression, source_id) if source_id else (expression,)
@@ -180,12 +182,14 @@ def search_index(connection, phrases, every, source_id, limit):
     return results
 
 
-def scan(connection, phrases, every, source_id, limit):
+def scan(connection, phrases, every, source_id, limit, hidden):
     """Find the same matches as the index by reading every passage. Its order is a simpler ranking."""
     sought, tiers, found_in = set(every), ([], []), dict.fromkeys(every, 0)
     rows = connection.execute("SELECT * FROM searchable " + (
         "WHERE true " + SCOPE.format("passage_no") if source_id else ""), (source_id,) if source_id else ())
     for row in rows:
+        if row["passage_no"] in hidden:
+            continue
         fields = [words(row["heading"] or ""), words(row["body"])]
         present = sought.intersection(fields[0] + fields[1])
         if not present:
@@ -205,16 +209,18 @@ def scan(connection, phrases, every, source_id, limit):
 
 
 def find_passages(connection, phrases, every, source_id, limit):
+    hidden = {row["passage_no"] for packet_id in replaced(connection) for row in connection.execute(
+        "SELECT passage_no FROM findings JOIN passages ON passage_id = finding_id WHERE packet_id = ?", (packet_id,))}
     indexed = connection.execute("""SELECT 1 FROM text_index WHERE indexed_through =
         (SELECT coalesce(max(passage_no), 0) FROM passages) AND EXISTS (
           SELECT 1 FROM sqlite_master WHERE name = 'passage_index')""").fetchone()
     if indexed:
         try:
-            return "fts5", search_index(connection, phrases, every, source_id, limit)
+            return "fts5", search_index(connection, phrases, every, source_id, limit, hidden)
         except sqlite3.OperationalError as error:
             if "no such module" not in str(error):
                 raise
-    return "scan", scan(connection, phrases, every, source_id, limit)
+    return "scan", scan(connection, phrases, every, source_id, limit, hidden)
 
 
 def describe_hit(connection, library, revision, passage_id, label):
@@ -253,6 +259,8 @@ def run_search(arguments):
                       for number, label in ([(number, "exact") for number in first] +
                                             [(number, "ranked") for number in rest])[:arguments.limit]]
         hits = [describe_hit(connection, library, revision, passage_id, label) for passage_id, label in chosen]
+        if named:
+            hits[0].update(history_mark(connection, hits[0].get("receipt_id")))
         unfinished = describe_unfinished(connection, library, arguments.source)
     return {**library.describe(revision), "query": arguments.query, "method": method,
             "counts": {"exact": exact, "ranked": ranked}, "hits": hits, "unfinished": unfinished}
@@ -269,17 +277,46 @@ def overlaps(one, other):
         (one["last"] is None or other["first"] <= one["last"])
 
 
-def subtract(extent, spans):
-    """Return the parts of the extent that no span holds. An unknown end stays open."""
-    left, position = [], extent["first"]
-    matching = [span for span in spans if span["channel"] == extent["channel"]]
-    for span in sorted(matching, key=lambda span: span["first"]):
+def remainder(whole, spans):
+    """Return the parts of one range that no span holds. A span without an end holds everything after its start."""
+    left, position, end = [], whole["first"], whole["last"]
+    for span in sorted((span for span in spans if span["channel"] == whole["channel"]), key=lambda span: span["first"]):
+        if position is None or end is not None and position > end:
+            break
         if span["first"] > position:
-            left.append({"channel": extent["channel"], "first": position, "last": span["first"] - 1})
-        position = max(position, span["last"] + 1)
-    if extent["last"] is None or position <= extent["last"]:
-        left.append({"channel": extent["channel"], "first": position, "last": extent["last"]})
+            last = span["first"] - 1 if end is None else min(span["first"] - 1, end)
+            left.append({"channel": whole["channel"], "first": position, "last": last})
+        position = None if span["last"] is None else max(position, span["last"] + 1)
+    if position is not None and (end is None or position <= end):
+        left.append({"channel": whole["channel"], "first": position, "last": end})
     return left
+
+
+def replaced(connection):
+    """Return the packets that no longer count. A packet counts until packets that were chosen after it, under the same
+    assignment and in the same source revision, account for all of its ranges, as read or as gaps."""
+    rows = connection.execute(
+        """SELECT packet_id, assignment, source_revision_id, (
+             SELECT coalesce(max(version), 0) FROM assignment_steps AS step
+             WHERE step.assignment = packets.assignment AND step.packet_id = packets.packet_id) AS turn
+           FROM packets WHERE assignment IN (SELECT assignment FROM packets GROUP BY assignment HAVING count(*) > 1)
+           ORDER BY turn DESC""").fetchall()
+    ranges, later, found = {row["packet_id"]: [] for row in rows}, {}, set()
+    if rows:
+        for span in connection.execute("SELECT packet_id, channel, first, last FROM coverage"):
+            if span["packet_id"] in ranges:
+                ranges[span["packet_id"]].append(span)
+    for row in rows:
+        newer = later.setdefault((row["assignment"], row["source_revision_id"]), [])
+        if not any(remainder(span, newer) for span in ranges[row["packet_id"]]):
+            found.add(row["packet_id"])
+        newer += ranges[row["packet_id"]]
+    return found
+
+
+def history_mark(connection, packet_id):
+    """Return the field that marks a record looked up by ID when its packet no longer counts."""
+    return {"replaced": True} if packet_id and packet_id in replaced(connection) else {}
 
 
 def survey(connection, condition, *values):
@@ -291,8 +328,9 @@ def survey(connection, condition, *values):
         if row["source_revision_id"] in extents:
             extents[row["source_revision_id"]].append(
                 {name: row[name] for name in ("channel", "unit", "first", "last")})
+    past = replaced(connection)
     for row in connection.execute("SELECT * FROM coverage ORDER BY first"):
-        if row["source_revision_id"] in read:
+        if row["source_revision_id"] in read and row["packet_id"] not in past:
             span = {name: row[name] for name in ("channel", "first", "last")}
             if row["gap_reason"] is None:
                 read[row["source_revision_id"]].append(span)
@@ -304,7 +342,7 @@ def survey(connection, condition, *values):
 
 
 def compare(row, extents, read, gaps):
-    unread = [span for extent in extents for span in subtract(extent, read)]
+    unread = [span for extent in extents for span in remainder(extent, read)]
     if row["role"] == "synthesis":
         state, unread = "synthesis", []
     elif not extents:
@@ -373,7 +411,8 @@ def register(commands):
     searching = commands.add_parser("search", help="find passages by ID, quoted phrase, or words", description=(
         "Passages that hold a quoted phrase, or a query of one word or ID, come first and are labeled exact. Passages "
         "that share some of the words follow and are labeled ranked. The counts cover every match in the library. "
-        "The unfinished part names what nobody has read yet."))
+        "The unfinished part names what nobody has read yet. A search for text leaves out findings that later reviewed "
+        "work replaced. A search for the exact ID of such a finding still returns it, with replaced set to true."))
     searching.add_argument("query")
     root.library_option(searching)
     searching.add_argument("--source", metavar="ID", help="search one source")
