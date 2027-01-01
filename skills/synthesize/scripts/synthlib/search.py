@@ -1,0 +1,392 @@
+"""Search the passages of one library, open any record by its ID, and report what is still unread."""
+
+import json
+import math
+import re
+import sqlite3
+import unicodedata
+
+from . import Refusal, root, store
+
+TEXT_LIMIT, GAP_LIMIT = 1500, 10
+STATES = ("unread", "partial", "unknown extent", "read", "synthesis")
+LATEST = """NOT EXISTS (SELECT 1 FROM source_revisions AS later WHERE later.source_id = source_revisions.source_id
+    AND later.revision > source_revisions.revision)"""
+
+
+def index_new_passages(connection):
+    """A Python without FTS5 leaves the index behind. The next writer that has FTS5 catches it up."""
+    try:
+        connection.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS passage_index
+            USING fts5(heading, body, content='searchable', content_rowid='passage_no')""")
+        connection.execute("""INSERT INTO passage_index (rowid, heading, body) SELECT passage_no, heading, body
+            FROM searchable WHERE passage_no > (SELECT indexed_through FROM text_index)""")
+    except sqlite3.OperationalError as error:
+        if "no such module" not in str(error):
+            raise
+        return
+    connection.execute("UPDATE text_index SET indexed_through = (SELECT coalesce(max(passage_no), 0) FROM passages)")
+
+
+def require(connection, library, table, column, value):
+    row = connection.execute("SELECT * FROM {} WHERE {} = ?".format(table, column), (value,)).fetchone()
+    if row is None:
+        raise Refusal(3, "{} has no record {}".format(library.name, value))
+    return row
+
+
+def passage_text(connection, source_revision_id, anchor):
+    """Return the text of every segment the anchor touches, cut to its lines where possible, and the part of that text
+    that is surely inside the anchor. Both are None when text is missing."""
+    units = {extent["channel"]: extent["unit"] for extent in extents_of(connection, source_revision_id)}
+    around, inside = [], []
+    for row in overlapping_segments(connection, source_revision_id, anchor):
+        if row["text"] is None:
+            return None, None
+        lines = row["text"].split("\n")
+        if row["first"] < anchor["first"] or row["last"] > anchor["last"]:
+            if units[anchor["channel"]] != "line" or len(lines) != row["last"] - row["first"] + 1:
+                around += lines
+                continue
+            lines = lines[max(0, anchor["first"] - row["first"]):anchor["last"] - row["first"] + 1]
+        around += lines
+        inside += lines
+    return ("\n".join(around), "\n".join(inside)) if around else (None, None)
+
+
+def overlapping_segments(connection, source_revision_id, anchor):
+    return connection.execute(
+        """SELECT * FROM passages WHERE source_revision_id = ? AND channel = ? AND first <= ? AND last >= ?
+           AND NOT EXISTS (SELECT 1 FROM findings WHERE finding_id = passage_id) ORDER BY first""",
+        (source_revision_id, anchor["channel"], anchor["last"], anchor["first"])).fetchall()
+
+
+def describe_source(connection, library, source_revision_id):
+    row = connection.execute(
+        """SELECT source_id, source_revision_id, label AS source_revision, title, author, published, role, origin,
+             access,
+             (SELECT locator FROM locators WHERE locators.source_id = this.source_id ORDER BY rowid LIMIT 1) AS locator,
+             (SELECT source_revision_id FROM source_revisions AS later WHERE later.source_id = this.source_id
+              AND later.revision > this.revision ORDER BY later.revision DESC LIMIT 1) AS later_revision
+           FROM source_revisions AS this WHERE source_revision_id = ?""", (source_revision_id,)).fetchone()
+    return dict(row)
+
+
+def describe_original(library, revision):
+    if revision["stored_file"] is None:
+        return {"state": "not kept"}
+    path = library.sources / revision["stored_file"]
+    if not path.is_file():
+        return {"state": "missing", "path": str(path)}
+    same = store.file_digest(path) == revision["content_sha256"]
+    return {"state": "kept" if same else "changed", "path": str(path)}
+
+
+def describe_passage(connection, passage_id):
+    row = connection.execute(
+        """SELECT passage_id AS id, passages.source_revision_id, channel, unit, passages.first, passages.last, region,
+             heading, text, kind, conditions, limits, quote_check, packet_id AS receipt_id,
+             passages.revision AS added_in_revision
+           FROM passages JOIN extents USING (source_revision_id, channel) LEFT JOIN findings ON finding_id = passage_id
+           WHERE passage_id = ?""", (passage_id,)).fetchone()
+    passage = {name: row[name] for name in row.keys() if name not in ("channel", "unit", "first", "last", "region")}
+    passage["type"] = "finding" if row["kind"] else "segment"
+    passage["anchor"] = {name: row[name] for name in ("channel", "unit", "first", "last", "region")}
+    if not row["kind"]:
+        for name in ("kind", "conditions", "limits", "quote_check", "receipt_id"):
+            del passage[name]
+    return passage
+
+
+def outline(row):
+    return {"id": row["passage_id"], **{name: row[name] for name in ("channel", "first", "last", "heading")}}
+
+
+def open_passage(connection, library, row):
+    passage = describe_passage(connection, row["passage_id"])
+    revision = require(connection, library, "source_revisions", "source_revision_id", row["source_revision_id"])
+    around = {**passage["anchor"], "first": row["first"] - 1, "last": row["last"] + 1}
+    context = [{**outline(part), "text": part["text"]}
+               for part in overlapping_segments(connection, row["source_revision_id"], around)
+               if part["passage_id"] != row["passage_id"]]
+    return {**passage, "passages": context, "source": {
+        **describe_source(connection, library, row["source_revision_id"]),
+        "original": describe_original(library, revision)}}
+
+
+def open_source_revision(connection, library, row):
+    key = (row["source_revision_id"],)
+    segments = connection.execute(
+        """SELECT * FROM passages WHERE source_revision_id = ?
+           AND NOT EXISTS (SELECT 1 FROM findings WHERE finding_id = passage_id) ORDER BY passage_no""", key)
+    receipts = connection.execute("SELECT packet_id FROM packets WHERE source_revision_id = ? ORDER BY rowid", key)
+    return {"source": {**describe_source(connection, library, row["source_revision_id"]),
+                       "original": describe_original(library, row)},
+            "extent": extents_of(connection, row["source_revision_id"]),
+            "segments": [outline(part) for part in segments],
+            "receipts": [receipt["packet_id"] for receipt in receipts]}
+
+
+def open_source(connection, library, row):
+    key = (row["source_id"],)
+    revisions = connection.execute(
+        "SELECT source_revision_id FROM source_revisions WHERE source_id = ? ORDER BY revision", key)
+    locators = connection.execute("SELECT locator FROM locators WHERE source_id = ? ORDER BY rowid", key)
+    return {"locators": [locator["locator"] for locator in locators],
+            "revisions": [describe_source(connection, library, row["source_revision_id"]) for row in revisions]}
+
+
+def open_packet(connection, library, row):
+    findings = connection.execute("SELECT finding_id FROM findings WHERE packet_id = ? ORDER BY rowid",
+                                  (row["packet_id"],))
+    return {"packet": json.loads(row["packet"]), "findings": [finding["finding_id"] for finding in findings]}
+
+
+def words(text):
+    """Split text the way the index does, into runs of letters and digits without case or accents."""
+    if not text.isascii():
+        text = "".join(part for part in unicodedata.normalize("NFD", text) if not unicodedata.combining(part))
+    return re.findall(r"[^\W_]+", text.lower())
+
+
+def read_query(text):
+    """Return the phrases that make a match exact, and every word. A query of one word or ID is its own phrase."""
+    text = re.sub("[“”]", '"', text)
+    quoted = re.findall(r'"([^"]*)"', text) if '"' in text else [text] if len(text.split()) == 1 else []
+    every = list(dict.fromkeys(words(text)))
+    if not every:
+        raise Refusal(2, "the query has no letters or digits to search for")
+    return [phrase for phrase in map(words, quoted) if phrase], every
+
+
+SCOPE = """AND {} IN (SELECT passage_no FROM passages JOIN source_revisions USING (source_revision_id)
+    WHERE source_id = ?)"""
+
+
+def search_index(connection, phrases, every, source_id, limit):
+    """Return the count and the best passages for the exact matches, then for the other matches."""
+    exact = " AND ".join('"{}"'.format(" ".join(phrase)) for phrase in phrases)
+    ranked = " OR ".join('"{}"'.format(word) for word in every)
+    tiers = [exact, "({}) NOT ({})".format(ranked, exact)] if exact else [None, ranked]
+    where = "FROM passage_index WHERE passage_index MATCH ? " + (SCOPE.format("rowid") if source_id else "")
+    results = []
+    for expression in tiers:
+        values = (expression, source_id) if source_id else (expression,)
+        results.append((0, []) if expression is None else (
+            connection.execute("SELECT count(*) " + where, values).fetchone()[0],
+            [row["rowid"] for row in connection.execute(
+                "SELECT rowid {} ORDER BY bm25(passage_index, 2.0, 1.0), rowid LIMIT ?".format(where),
+                (*values, limit))]))
+    return results
+
+
+def scan(connection, phrases, every, source_id, limit):
+    """Find the same matches as the index by reading every passage. Its order is a simpler ranking."""
+    sought, tiers, found_in = set(every), ([], []), dict.fromkeys(every, 0)
+    rows = connection.execute("SELECT * FROM searchable " + (
+        "WHERE true " + SCOPE.format("passage_no") if source_id else ""), (source_id,) if source_id else ())
+    for row in rows:
+        fields = [words(row["heading"] or ""), words(row["body"])]
+        present = sought.intersection(fields[0] + fields[1])
+        if not present:
+            continue
+        for word in present:
+            found_in[word] += 1
+        spaced = [" {} ".format(" ".join(field)) for field in fields]
+        exact = phrases and all(any(" {} ".format(" ".join(phrase)) in field for field in spaced) for phrase in phrases)
+        counts = {word: 2 * fields[0].count(word) + fields[1].count(word) for word in present}
+        tiers[0 if exact else 1].append((row["passage_no"], counts, len(fields[1])))
+
+    def score(match):
+        _, counts, length = match
+        return sum(count / (count + 1 + length / 200) / math.log(2 + found_in[word]) for word, count in counts.items())
+    return [(len(tier), [match[0] for match in sorted(tier, key=lambda match: (-score(match), match[0]))[:limit]])
+            for tier in tiers]
+
+
+def find_passages(connection, phrases, every, source_id, limit):
+    indexed = connection.execute("""SELECT 1 FROM text_index WHERE indexed_through =
+        (SELECT coalesce(max(passage_no), 0) FROM passages) AND EXISTS (
+          SELECT 1 FROM sqlite_master WHERE name = 'passage_index')""").fetchone()
+    if indexed:
+        try:
+            return "fts5", search_index(connection, phrases, every, source_id, limit)
+        except sqlite3.OperationalError as error:
+            if "no such module" not in str(error):
+                raise
+    return "scan", scan(connection, phrases, every, source_id, limit)
+
+
+def describe_hit(connection, library, revision, passage_id, label):
+    passage = describe_passage(connection, passage_id)
+    source = describe_source(connection, library, passage["source_revision_id"])
+    anchor = passage["anchor"]
+    place = "{}, {} {}-{}".format(anchor["channel"], anchor["unit"], anchor["first"], anchor["last"])
+    if anchor["region"]:
+        place += ", " + anchor["region"]
+    hit = {"id": passage_id, "label": label, **passage, "library": library.name, "library_id": library.library_id,
+           "library_revision": revision, "source_id": source["source_id"], "source_revision": source["source_revision"],
+           "locator": "{} ({})".format(source["locator"], place),
+           "title": source["title"], "role": source["role"], "later_revision": source["later_revision"]}
+    if len(hit["text"]) > TEXT_LIMIT:
+        hit.update(text=hit["text"][:TEXT_LIMIT], truncated=True)
+    return hit
+
+
+def run_search(arguments):
+    phrases, every = read_query(arguments.query)
+    library = root.find(arguments.library)
+    with store.reading(library) as (connection, revision):
+        if arguments.source:
+            require(connection, library, "sources", "source_id", arguments.source)
+        named = connection.execute(
+            "SELECT passage_id FROM passages JOIN source_revisions USING (source_revision_id) "
+            "WHERE passage_id = ? AND text IS NOT NULL AND source_id = coalesce(?, source_id)",
+            (arguments.query.strip().lower(), arguments.source)).fetchall()
+        if named:
+            method, exact, ranked, chosen = "id", 1, 0, [(named[0]["passage_id"], "exact")]
+        else:
+            method, ((exact, first), (ranked, rest)) = find_passages(connection, phrases, every, arguments.source,
+                                                                     arguments.limit)
+            chosen = [(connection.execute("SELECT passage_id FROM passages WHERE passage_no = ?",
+                                          (number,)).fetchone()["passage_id"], label)
+                      for number, label in ([(number, "exact") for number in first] +
+                                            [(number, "ranked") for number in rest])[:arguments.limit]]
+        hits = [describe_hit(connection, library, revision, passage_id, label) for passage_id, label in chosen]
+        unfinished = describe_unfinished(connection, library, arguments.source)
+    return {**library.describe(revision), "query": arguments.query, "method": method,
+            "counts": {"exact": exact, "ranked": ranked}, "hits": hits, "unfinished": unfinished}
+
+
+def extents_of(connection, source_revision_id):
+    return [dict(row) for row in connection.execute(
+        "SELECT channel, unit, first, last FROM extents WHERE source_revision_id = ? ORDER BY rowid",
+        (source_revision_id,))]
+
+
+def overlaps(one, other):
+    return one["channel"] == other["channel"] and (other["last"] is None or one["first"] <= other["last"]) and \
+        (one["last"] is None or other["first"] <= one["last"])
+
+
+def subtract(extent, spans):
+    """Return the parts of the extent that no span holds. An unknown end stays open."""
+    left, position = [], extent["first"]
+    matching = [span for span in spans if span["channel"] == extent["channel"]]
+    for span in sorted(matching, key=lambda span: span["first"]):
+        if span["first"] > position:
+            left.append({"channel": extent["channel"], "first": position, "last": span["first"] - 1})
+        position = max(position, span["last"] + 1)
+    if extent["last"] is None or position <= extent["last"]:
+        left.append({"channel": extent["channel"], "first": position, "last": extent["last"]})
+    return left
+
+
+def survey(connection, condition, *values):
+    """Compare what each chosen source revision holds with what the packets say was read, the least read first."""
+    chosen = connection.execute("""SELECT source_revision_id, role FROM source_revisions WHERE {}
+        ORDER BY revision""".format(condition), values).fetchall()
+    extents, read, gaps = ({row["source_revision_id"]: [] for row in chosen} for _ in range(3))
+    for row in connection.execute("SELECT source_revision_id, channel, unit, first, last FROM extents ORDER BY rowid"):
+        if row["source_revision_id"] in extents:
+            extents[row["source_revision_id"]].append(
+                {name: row[name] for name in ("channel", "unit", "first", "last")})
+    for row in connection.execute("SELECT * FROM coverage ORDER BY first"):
+        if row["source_revision_id"] in read:
+            span = {name: row[name] for name in ("channel", "first", "last")}
+            if row["gap_reason"] is None:
+                read[row["source_revision_id"]].append(span)
+            else:
+                gaps[row["source_revision_id"]].append({**span, "reason": row["gap_reason"], "affects": row["affects"]})
+    return sorted((compare(row, extents[row["source_revision_id"]], read[row["source_revision_id"]],
+                           gaps[row["source_revision_id"]]) for row in chosen),
+                  key=lambda entry: STATES.index(entry["state"]))
+
+
+def compare(row, extents, read, gaps):
+    unread = [span for extent in extents for span in subtract(extent, read)]
+    if row["role"] == "synthesis":
+        state, unread = "synthesis", []
+    elif not extents:
+        state = "unknown extent"
+    elif not unread:
+        state = "read"
+    else:
+        state = "partial" if read else "unread"
+    return {"state": state, "source_revision_id": row["source_revision_id"], "extent": extents, "unread": unread,
+            "gaps": [gap for gap in gaps if any(overlaps(gap, span) for span in unread)]}
+
+
+def count_states(entries):
+    return {state: sum(entry["state"] == state for entry in entries) for state in STATES}
+
+
+def describe_unfinished(connection, library, source_id):
+    """A reader who only searches still learns what the library has not seen and which decision that could change."""
+    entries = survey(connection, LATEST + " AND source_id = coalesce(?, source_id)", source_id)
+    counts = count_states(entries)
+    gaps = sorted(((entry["source_revision_id"], gap) for entry in entries for gap in entry["gaps"]),
+                  key=lambda pair: pair[1]["affects"] is None)
+    listed = []
+    for source_revision_id, gap in gaps[:GAP_LIMIT]:
+        source = describe_source(connection, library, source_revision_id)
+        listed.append({**{name: source[name] for name in ("source_id", "title", "locator")}, **gap})
+    return {**{state: counts[state] for state in STATES[:3]}, "gaps": listed,
+            "gaps_not_listed": len(gaps) - len(listed)}
+
+
+def run_coverage(arguments):
+    library = root.find(arguments.library)
+    with store.reading(library) as (connection, revision):
+        if arguments.source:
+            require(connection, library, "sources", "source_id", arguments.source)
+            entries = survey(connection, "source_id = ?", arguments.source)
+        else:
+            entries = survey(connection, LATEST)
+        listed = [{**describe_source(connection, library, entry["source_revision_id"]), **entry}
+                  for entry in entries[:arguments.limit]]
+    return {**library.describe(revision), "counts": count_states(entries), "sources": listed,
+            "not_listed": len(entries) - len(listed)}
+
+
+RECORDS = {
+    "src": ("sources", "source_id", open_source),
+    "rev": ("source_revisions", "source_revision_id", open_source_revision),
+    "pkt": ("packets", "packet_id", open_packet),
+    "seg": ("passages", "passage_id", open_passage),
+    "fnd": ("passages", "passage_id", open_passage),
+}
+
+
+def run_open(arguments):
+    library = root.find(arguments.library)
+    prefix = arguments.id.partition("-")[0]
+    if prefix not in RECORDS:
+        raise Refusal(2, "open takes a record ID that starts with one of: " + ", ".join(RECORDS))
+    table, column, opener = RECORDS[prefix]
+    with store.reading(library) as (connection, revision):
+        row = require(connection, library, table, column, arguments.id)
+        return {**library.describe(revision), "id": arguments.id, **opener(connection, library, row)}
+
+
+def register(commands):
+    searching = commands.add_parser("search", help="find passages by ID, quoted phrase, or words", description=(
+        "Passages that hold a quoted phrase, or a query of one word or ID, come first and are labeled exact. Passages "
+        "that share some of the words follow and are labeled ranked. The counts cover every match in the library. "
+        "The unfinished part names what nobody has read yet."))
+    searching.add_argument("query")
+    root.library_option(searching)
+    searching.add_argument("--source", metavar="ID", help="search one source")
+    searching.add_argument("--limit", type=root.count, default=10, help="how many hits to list")
+    searching.set_defaults(run=run_search)
+
+    opening = commands.add_parser("open", help="show one record with its source, its passage, and the text around it")
+    opening.add_argument("id")
+    root.library_option(opening)
+    opening.set_defaults(run=run_open)
+
+    coverage = commands.add_parser("coverage", help="count and list what was read and what is still unread")
+    root.library_option(coverage)
+    coverage.add_argument("--source", metavar="ID", help="show every revision of one source")
+    coverage.add_argument("--limit", type=root.count, default=50, help="how many sources to list")
+    coverage.set_defaults(run=run_coverage)
