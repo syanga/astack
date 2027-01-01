@@ -856,7 +856,7 @@ def connect_hits(connection, library, revision, hits, limit, source_id, nearby_n
     without = [hit for hit in evidence if own[hit]["study"] is None]
     if without:
         studies.append({"study": None, "dependence": "unknown", "hits": without})
-    relations, later = {}, replacements(connection, evidence)
+    relations, later = {}, replacements(connection, [hit["id"] for hit in hits])
     names = {row["record_id"]: row["name"] for row in select(
         connection, "SELECT record_id, name FROM named_records WHERE record_id IN ({})", of_type(touched, "clm"))}
     for row in links_at(connection, "from_id", evidence, BEARS_ON):

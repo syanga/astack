@@ -20,7 +20,7 @@ import time
 SCRIPTS = Path(__file__).resolve().parent.parent / "skills/synthesize/scripts"
 LIMITS = {"search": ("p95_ms", 500), "accept": ("max_ms", 5000), "contended-accept": ("max_ms", 30000),
           "dossier": ("p95_ms", 1000)}
-AGAINST_LIMIT_MS, AGAINST_RATIO = 750, 1.2
+AGAINST_RATIO = 1.2
 FINDINGS_PER_SOURCE = 40
 NO_FTS5 = '''
 import re, sqlite3
@@ -338,7 +338,7 @@ def main():
     if "search_at_parent" in results:
         ratio = results["search"]["p95_ms"] / results["search_at_parent"]["p95_ms"]
         report["search_p95_ratio"] = round(ratio, 3)
-        limits["search"] = ("p95_ms", min(AGAINST_LIMIT_MS, AGAINST_RATIO * results["search_at_parent"]["p95_ms"]))
+        limits["search"] = ("p95_ms", min(LIMITS["search"][1], AGAINST_RATIO * results["search_at_parent"]["p95_ms"]))
     failures = ["{} {} is over {:.0f} ms".format(name, field, limit) for name, (field, limit) in limits.items()
                 if name in results and results[name][field] > limit]
     failures += ["contended-accept {} {} packets".format(field, results["contended-accept"][field])

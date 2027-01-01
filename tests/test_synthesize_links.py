@@ -829,9 +829,13 @@ class LinkedSearchTests(LinkFixture):
                                        for group in found["studies"]], groups)
 
     def test_an_earlier_answer_is_not_evidence_from_any_study(self):
-        self.add(self.write("answer.md", "The locked pass is our answer."), "--role", "synthesis")
-        hit = next(hit for hit in self.search("answer")["hits"] if hit["role"] == "synthesis")
-        self.assertEqual((hit["study"], hit["dependence"], hit["unknown_studies"]), (None, None, []))
+        old, new = (self.add(self.write(name, text), "--role", "synthesis")["source_id"] for name, text in (
+            ("answer.md", "The locked pass is our answer."), ("revised.md", "Two passes are our answer.")))
+        self.link(link(new, "supersedes", old))
+        hits = [hit for hit in self.search("answer")["hits"] if hit["role"] == "synthesis"]
+        self.assertEqual({hit["source_id"]: hit["superseded_by"] for hit in hits}, {old: [new], new: []})
+        for hit in hits:
+            self.assertEqual((hit["study"], hit["dependence"], hit["unknown_studies"]), (None, None, []))
 
     def test_repeated_word_phrases_keep_ranked_evidence_and_opposition(self):
         self.save("exact-phrase", "Exact phrase one one held.")
