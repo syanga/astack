@@ -98,7 +98,7 @@ class Scale:
         os.environ["XDG_DATA_HOME"] = self.environment["XDG_DATA_HOME"]
         import synth
         self.command("library", "create", "Scale")
-        self.paragraphs, self.sources = list(make_paragraphs(passages)), []
+        self.paragraphs, self.sources, self.findings = list(make_paragraphs(passages)), [], []
         for number in range(sources):
             part = self.paragraphs[number * passages // sources:(number + 1) * passages // sources]
             path = self.folder / "source-{}.md".format(number)

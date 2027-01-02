@@ -361,6 +361,7 @@ class ScaleTests(SemanticFixture):
                         else os.environ.update(XDG_DATA_HOME=before))
         self.addCleanup(sys.path.__setitem__, slice(None), path)
         scale.fill(20, 2)
+        scale = scale.copy(self.folder / "head", synthesize_scale.SCRIPTS)
         times, stalled, facts = scale.measure_semantic(runs=2, stalled_runs=1)
         self.assertEqual((len(times), len(stalled)), (2, 1))
         self.assertGreater(facts["peak_memory_megabytes"], 1)
