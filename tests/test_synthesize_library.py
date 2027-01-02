@@ -557,12 +557,19 @@ class LocatorTests(IntakeFixture):
         pdf = self.note("https://arxiv.org/pdf/2401.12345v2.pdf", "Paper v2.")
         self.assertEqual((pdf["source_id"], pdf["status"]), (arxiv["source_id"], "locator added"))
 
+        hf_alias = self.note("https://export.arxiv.org/pdf/2401.12345v2.pdf", "HF v2 copy.")
+        self.assertEqual((hf_alias["source_id"], hf_alias["status"]), (legacy_hf["source_id"], "locator added"))
+
         retry_hf_after = self.note("https://huggingface.co/papers/2401.12345v2.md", "HF v2 copy.")
         self.assertEqual((retry_hf_after["source_id"], retry_hf_after["status"]), (legacy_hf["source_id"], "unchanged"))
 
         retry_hf_tracked = self.note("https://huggingface.co/papers/2401.12345v2.md?utm_source=x", "HF v2 revised.")
         self.assertEqual((retry_hf_tracked["source_id"], retry_hf_tracked["status"]), (legacy_hf["source_id"], "added"))
         self.assertEqual(retry_hf_tracked["earlier_revisions"], [legacy_hf["source_revision_id"]])
+
+        port_zero = self.note("https://arxiv.org:0/abs/2401.12345v2", "Port zero text.")
+        self.assertNotIn(port_zero["source_id"], (arxiv["source_id"], legacy_hf["source_id"]))
+        self.assertEqual(port_zero["candidates"], [])
 
         encoded_slash = self.note("https://arxiv.org/abs%2F2401.12345v2", "Encoded route separator.")
         self.assertNotIn(encoded_slash["source_id"], (arxiv["source_id"], legacy_hf["source_id"]))

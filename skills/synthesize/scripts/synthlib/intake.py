@@ -87,7 +87,7 @@ def read_url(parts, port, removed):
     shown = parts._replace(query="&".join(kept), fragment=fragment)
 
     host = parts.hostname
-    if port and port != {"http": 80, "https": 443}.get(parts.scheme):
+    if port is not None and port != {"http": 80, "https": 443}.get(parts.scheme):
         host += ":{}".format(port)
     named = [piece for piece in kept if not TRACKING.fullmatch(unquote_plus(piece.partition("=")[0]).lower())]
     exact_paper = parse_paper_url(parts.scheme, parts.hostname, port, parts.path)
@@ -473,31 +473,42 @@ def legacy_paper_keys(row):
 
 def known_source(connection, locator, request):
     """An address that lost a secret may have named another document, so it matches only an identical request."""
+    def has_request(source_id):
+        return connection.execute(
+            "SELECT 1 FROM source_revisions WHERE source_id = ? AND request_sha256 = ?",
+            (source_id, request)).fetchone() is not None
+
     def by_key(key, versions):
         row = connection.execute(
             """SELECT source_id FROM locators WHERE key_version IN ({}) AND key = ? AND (
                  key NOT LIKE 'incomplete:%' OR EXISTS (
                    SELECT 1 FROM source_revisions
                    WHERE source_revisions.source_id = locators.source_id AND request_sha256 = ?))
-               ORDER BY key_version DESC, rowid LIMIT 1""".format(", ".join("?" * len(versions))),
-            (*versions, key, request)).fetchone()
+               ORDER BY EXISTS (
+                 SELECT 1 FROM source_revisions
+                 WHERE source_revisions.source_id = locators.source_id AND request_sha256 = ?) DESC,
+                 key_version DESC, rowid LIMIT 1""".format(", ".join("?" * len(versions))),
+            (*versions, key, request, request)).fetchone()
         return row and row["source_id"]
 
     earlier = tuple(range(1, KEY_VERSION))
     if locator.legacy_key and earlier:
         if found := by_key(locator.legacy_key, earlier):
             return found
-    if found := by_key(locator.key, (*earlier, KEY_VERSION)):
-        return found
-    if locator.key.startswith(("arxiv:", "incomplete:arxiv:")):
-        for row in connection.execute(
-                "SELECT source_id, locator, key FROM locators WHERE key_version < ? ORDER BY rowid", (KEY_VERSION,)):
-            key, _ = legacy_paper_keys(row)
-            if key == locator.key and (not key.startswith("incomplete:") or connection.execute(
-                    "SELECT 1 FROM source_revisions WHERE source_id = ? AND request_sha256 = ?",
-                    (row["source_id"], request)).fetchone()):
-                return row["source_id"]
-    return None
+    stored = by_key(locator.key, (*earlier, KEY_VERSION))
+    if not locator.key.startswith(("arxiv:", "incomplete:arxiv:")) or stored and has_request(stored):
+        return stored
+    fallback = stored
+    for row in connection.execute(
+            "SELECT source_id, locator, key FROM locators WHERE key_version < ? ORDER BY rowid", (KEY_VERSION,)):
+        key, _ = legacy_paper_keys(row)
+        if key != locator.key:
+            continue
+        if has_request(row["source_id"]):
+            return row["source_id"]
+        if fallback is None and not key.startswith("incomplete:"):
+            fallback = row["source_id"]
+    return fallback
 
 
 def similar_sources(connection, locator, digest, source_id):
