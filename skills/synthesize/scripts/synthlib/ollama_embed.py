@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import http.client
+import io
 import json
 import math
 import os
@@ -145,16 +146,11 @@ def normalize_vector(vector):
             raise Failure("invalid embedding vector")
         values.append(number)
     largest = max(abs(v) for v in values)
-    if not largest or not math.isfinite(largest):
+    if not largest:
         raise Failure("invalid embedding vector")
     scaled = [v / largest for v in values]
     length = math.sqrt(sum(v * v for v in scaled))
-    if not length or not math.isfinite(length):
-        raise Failure("invalid embedding vector")
-    normalized = [v / length for v in scaled]
-    if not all(math.isfinite(v) for v in normalized):
-        raise Failure("invalid embedding vector")
-    return normalized
+    return [v / length for v in scaled]
 
 
 def validate_embed_payload(payload, expected_count):
@@ -282,6 +278,22 @@ def _read_stdin_bounded(stream, limit):
     return b"".join(chunks)
 
 
+def _write_output(stream, payload):
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        if isinstance(stream, io.TextIOBase) or hasattr(stream, "encoding"):
+            stream.write(payload.decode("ascii"))
+        else:
+            stream.write(payload)
+        stream.flush()
+        return
+    view = memoryview(payload)
+    written = 0
+    while written < len(view):
+        written += os.write(fd, view[written:])
+
+
 def main(role_name, argv=None, stdin=None, stdout=None, stderr=None, environ=None):
     argv = sys.argv if argv is None else argv
     stdin = sys.stdin.buffer if stdin is None else stdin
@@ -325,10 +337,8 @@ def main(role_name, argv=None, stdin=None, stdout=None, stderr=None, environ=Non
         if remaining <= 0:
             raise Failure("deadline exceeded")
         result = embed_texts(role_name, texts, port=port, deadline_seconds=remaining)
-        serialized = json.dumps(result, separators=(",", ":"), allow_nan=False) + "\n"
-        _disarm_alarm()
-        stdout.write(serialized)
-        stdout.flush()
+        payload = json.dumps(result, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
+        _write_output(stdout, payload)
         return 0
     except Failure as failure:
         _disarm_alarm()
@@ -342,3 +352,9 @@ def main(role_name, argv=None, stdin=None, stdout=None, stderr=None, environ=Non
         return 1
     finally:
         _disarm_alarm()
+
+
+if __name__ == "__main__":
+    role = sys.argv[1] if len(sys.argv) >= 2 else None
+    cli_argv = [sys.argv[0], *sys.argv[2:]] if len(sys.argv) >= 2 else [sys.argv[0]]
+    raise SystemExit(main(role, argv=cli_argv))

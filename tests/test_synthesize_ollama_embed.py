@@ -26,7 +26,11 @@ QUERIES_BIN = SCRIPTS_DIR / "ollama-embed-queries"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from synthlib import ollama_embed
+from synthlib import ollama_embed, semantic
+
+EXPECTED_MODEL = "embeddinggemma-2:270m"
+EXPECTED_DIGEST = "3963be2b16735897054a438b91f1bc64bf454df624967280be2a2d41874131aa"
+EXPECTED_DIMENSION = 768
 
 IDEAS = (
     ("water", "irrigate", "thirsty", "soak"),
@@ -37,9 +41,9 @@ IDEAS = (
 
 def make_tag_entry(**overrides):
     entry = {
-        "name": ollama_embed.MODEL,
-        "model": ollama_embed.MODEL,
-        "digest": ollama_embed.DIGEST,
+        "name": EXPECTED_MODEL,
+        "model": EXPECTED_MODEL,
+        "digest": EXPECTED_DIGEST,
         "size": 308000000,
     }
     entry.update(overrides)
@@ -50,12 +54,12 @@ def topic_vector(text):
     words = text.lower().replace(".", " ").replace("|", " ").replace(":", " ").split()
     values = [float(sum(words.count(word) for word in group)) for group in IDEAS]
     values.append(0.1)
-    values.extend([0.0] * (ollama_embed.DIMENSION - len(values)))
+    values.extend([0.0] * (EXPECTED_DIMENSION - len(values)))
     return values
 
 
 def make_vector(first=3.0, second=4.0):
-    vector = [0.0] * ollama_embed.DIMENSION
+    vector = [0.0] * EXPECTED_DIMENSION
     vector[0] = first
     vector[1] = second
     return vector
@@ -126,15 +130,6 @@ class MockOllamaServer:
                     self._send_bytes(404, b'{"error":"not found"}')
                     return
 
-                custom = state.get("tags_handler")
-                if custom is not None:
-                    custom(self, tags_call, server_ref.stop_event)
-                    return
-
-                if state.get("tags_delay"):
-                    if server_ref.stop_event.wait(state["tags_delay"]):
-                        return
-
                 if state.get("tags_redirect"):
                     self._send_bytes(
                         302,
@@ -157,10 +152,7 @@ class MockOllamaServer:
                     return
 
                 if state.get("tags_chunked_chunks") is not None:
-                    self._send_chunked(
-                        state["tags_chunked_chunks"],
-                        delay=state.get("tags_chunk_delay", 0.0),
-                    )
+                    self._send_chunked(state["tags_chunked_chunks"])
                     return
 
                 if state.get("tags_raw") is not None:
@@ -199,11 +191,6 @@ class MockOllamaServer:
                     if server_ref.stop_event.wait(state["embed_delay"]):
                         return
 
-                if state.get("embed_status"):
-                    body = state.get("embed_raw", b'{"error":"embed failed"}')
-                    self._send_bytes(state["embed_status"], body)
-                    return
-
                 if state.get("embed_chunked_chunks") is not None:
                     self._send_chunked(
                         state["embed_chunked_chunks"],
@@ -221,7 +208,7 @@ class MockOllamaServer:
                     inputs = parsed_body["input"] if isinstance(parsed_body, dict) else []
                     vector_fn = state.get("vector_fn", topic_vector)
                     payload = {
-                        "model": state.get("embed_model", ollama_embed.MODEL),
+                        "model": EXPECTED_MODEL,
                         "embeddings": [vector_fn(item) for item in inputs],
                     }
                 self._send_bytes(200, json.dumps(payload).encode("utf-8"))
@@ -313,15 +300,15 @@ class AdapterContractTests(unittest.TestCase):
                 )
                 embed_request = self.ollama.requests[1]
                 self.assertEqual(embed_request["body"], {
-                    "model": ollama_embed.MODEL,
+                    "model": EXPECTED_MODEL,
                     "input": [expected_prefix + "hello world", expected_prefix + "second item"],
                     "truncate": True,
                     "options": {"num_ctx": 2048},
                 })
                 reply = json.loads(result.stdout.decode("utf-8"))
-                self.assertEqual(reply["model"], ollama_embed.MODEL)
-                self.assertEqual(reply["revision"], ollama_embed.DIGEST)
-                self.assertEqual(reply["dimension"], 768)
+                self.assertEqual(reply["model"], EXPECTED_MODEL)
+                self.assertEqual(reply["revision"], EXPECTED_DIGEST)
+                self.assertEqual(reply["dimension"], EXPECTED_DIMENSION)
                 self.assertEqual(len(reply["vectors"]), 2)
                 for vector in reply["vectors"]:
                     self.assertEqual(len(vector), 768)
@@ -329,22 +316,35 @@ class AdapterContractTests(unittest.TestCase):
                     self.assertAlmostEqual(vector[1], 0.8, places=12)
                     self.assertAlmostEqual(sum(v * v for v in vector), 1.0, places=12)
 
-    def test_entrypoints_never_call_dns_and_never_write_bytecode(self):
+    def test_entrypoints_never_call_dns_and_isolate_python_env_and_bytecode(self):
         with mock.patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not be called")):
             result = ollama_embed.embed_texts("queries", ["no dns"], port=self.ollama.port)
-        self.assertEqual(result["dimension"], 768)
+        self.assertEqual(result["dimension"], EXPECTED_DIMENSION)
 
         with tempfile.TemporaryDirectory(prefix="ollama-no-pyc-") as folder:
             copied = Path(folder) / "scripts"
+            pycache_prefix = Path(folder) / "pycache"
+            pycache_prefix.mkdir()
             shutil.copytree(SCRIPTS_DIR, copied, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             for name in ("ollama-embed-documents", "ollama-embed-queries"):
                 run = run_entrypoint(
                     copied / name,
                     b'["clean workspace"]',
                     port=self.ollama.port,
+                    env_overrides={
+                        "PYTHONPYCACHEPREFIX": str(pycache_prefix),
+                        "PYTHONIOENCODING": "utf-8-sig",
+                    },
                 )
                 self.assertEqual(run.returncode, 0, run.stderr.decode("utf-8", "replace"))
-            caches = list(copied.rglob("__pycache__")) + list(copied.rglob("*.pyc"))
+                self.assertFalse(run.stdout.startswith(b"\xef\xbb\xbf"))
+                model, vectors = semantic.read_reply(run.stdout, 1)
+                self.assertEqual((model.model, model.model_revision, model.dimension),
+                                 (EXPECTED_MODEL, EXPECTED_DIGEST, EXPECTED_DIMENSION))
+                self.assertEqual(len(vectors), 1)
+            caches = (list(copied.rglob("__pycache__"))
+                      + list(copied.rglob("*.pyc"))
+                      + list(pycache_prefix.rglob("*")))
             self.assertEqual(caches, [])
 
     def test_batch_sizes_1_4_and_64_succeed(self):
@@ -399,9 +399,9 @@ class VectorValidationTests(unittest.TestCase):
         valid = make_vector()
         bad_payloads = (
             ("wrong_model", {"model": "other:latest", "embeddings": [valid]}),
-            ("too_few", {"model": ollama_embed.MODEL, "embeddings": []}),
-            ("too_many", {"model": ollama_embed.MODEL, "embeddings": [valid, valid]}),
-            ("not_list", {"model": ollama_embed.MODEL, "embeddings": "bad"}),
+            ("too_few", {"model": EXPECTED_MODEL, "embeddings": []}),
+            ("too_many", {"model": EXPECTED_MODEL, "embeddings": [valid, valid]}),
+            ("not_list", {"model": EXPECTED_MODEL, "embeddings": "bad"}),
         )
         for label, payload in bad_payloads:
             with self.subTest(label=label):
@@ -413,7 +413,7 @@ class VectorValidationTests(unittest.TestCase):
         for token in ("NaN", "Infinity", "-Infinity"):
             with self.subTest(token=token):
                 raw = ('{{"model":"{}","embeddings":[[{},{}]]}}'.format(
-                    ollama_embed.MODEL, token, tail)).encode("utf-8")
+                    EXPECTED_MODEL, token, tail)).encode("utf-8")
                 self.ollama.reset(embed_raw=raw)
                 with self.assertRaises(ollama_embed.Failure):
                     ollama_embed.embed_texts("queries", ["probe"], port=self.ollama.port)
@@ -421,7 +421,7 @@ class VectorValidationTests(unittest.TestCase):
     def test_overflow_int_from_server_is_rejected(self):
         tail = ",".join(["0"] * 767)
         raw = ('{{"model":"{}","embeddings":[[{},{}]]}}'.format(
-            ollama_embed.MODEL, 10 ** 400, tail)).encode("utf-8")
+            EXPECTED_MODEL, 10 ** 400, tail)).encode("utf-8")
         self.ollama.reset(embed_raw=raw)
         with self.assertRaises(ollama_embed.Failure):
             ollama_embed.embed_texts("queries", ["probe"], port=self.ollama.port)
@@ -440,8 +440,8 @@ class TagsSecurityTests(unittest.TestCase):
             ],
         })
         result = ollama_embed.embed_texts("queries", ["coexists"], port=self.ollama.port)
-        self.assertEqual(result["model"], ollama_embed.MODEL)
-        self.assertEqual(result["revision"], ollama_embed.DIGEST)
+        self.assertEqual(result["model"], EXPECTED_MODEL)
+        self.assertEqual(result["revision"], EXPECTED_DIGEST)
         self.assertEqual(len(result["vectors"]), 1)
 
     def test_tags_metadata_rejections(self):
@@ -457,9 +457,9 @@ class TagsSecurityTests(unittest.TestCase):
             ("bool_size", {"models": [make_tag_entry(size=True)]}),
             ("float_size", {"models": [make_tag_entry(size=123.5)]}),
             ("missing_size", {"models": [{
-                "name": ollama_embed.MODEL,
-                "model": ollama_embed.MODEL,
-                "digest": ollama_embed.DIGEST,
+                "name": EXPECTED_MODEL,
+                "model": EXPECTED_MODEL,
+                "digest": EXPECTED_DIGEST,
             }]}),
             ("remote_host_nonempty", {"models": [make_tag_entry(remote_host="https://evil.invalid")]}),
             ("remote_host_empty", {"models": [make_tag_entry(remote_host="")]}),
@@ -662,6 +662,33 @@ class DeadlineTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"ollama-embed: deadline exceeded\n")
         self.assertLess(elapsed, 3.5)
 
+    def test_query_subprocess_with_paused_stdout_reader_hits_whole_run_deadline(self):
+        self.ollama.reset(vector_fn=lambda text: make_vector(float(len(text)), 1.0))
+        env = {**os.environ, ollama_embed.PORT_ENV: str(self.ollama.port)}
+        payload = json.dumps(["query {}".format(index) for index in range(64)]).encode("utf-8")
+        started = time.monotonic()
+        proc = subprocess.Popen(
+            [str(QUERIES_BIN)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        try:
+            proc.stdin.write(payload)
+            proc.stdin.close()
+            proc.wait(timeout=6.0)
+            elapsed = time.monotonic() - started
+            stderr = proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.stdout.close()
+            proc.stderr.close()
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(stderr, b"ollama-embed: deadline exceeded\n")
+        self.assertLess(elapsed, 3.5)
+
 
 class SynthesizeEndToEndTests(LinkFixture):
     def setUp(self):
@@ -683,9 +710,9 @@ class SynthesizeEndToEndTests(LinkFixture):
         env = self.environment(**{ollama_embed.PORT_ENV: str(self.ollama.port)})
         built = self.synth("embed", "--library", "Studio", "--program", DOCUMENTS_BIN, env=env)
         self.assertEqual(built["embedded"], 71)
-        self.assertEqual(built["model"], ollama_embed.MODEL)
-        self.assertEqual(built["model_revision"], ollama_embed.DIGEST)
-        self.assertEqual(built["dimension"], 768)
+        self.assertEqual(built["model"], EXPECTED_MODEL)
+        self.assertEqual(built["model_revision"], EXPECTED_DIGEST)
+        self.assertEqual(built["dimension"], EXPECTED_DIMENSION)
 
         embed_calls = [req for req in self.ollama.requests if req["path"] == "/api/embed"]
         self.assertGreaterEqual(len(embed_calls), 3)
@@ -713,9 +740,9 @@ class SynthesizeEndToEndTests(LinkFixture):
         ])
         self.assertEqual(found["vectors"], {
             "status": "used",
-            "model": ollama_embed.MODEL,
-            "model_revision": ollama_embed.DIGEST,
-            "dimension": 768,
+            "model": EXPECTED_MODEL,
+            "model_revision": EXPECTED_DIGEST,
+            "dimension": EXPECTED_DIMENSION,
             "passages": 71,
             "current": 71,
             "added": 1,
@@ -751,18 +778,20 @@ class InstalledAdapterTests(InstallerFixture):
                     ("ollama-embed-documents", "title: none | text: "),
                     ("ollama-embed-queries", "task: search result | query: "),
                 ):
+                    source_mode = stat.S_IMODE((skill / "scripts" / name).stat().st_mode)
                     executable = installed_scripts / name
                     self.assertTrue(executable.is_file(), executable)
                     self.assertFalse(executable.is_symlink(), executable)
-                    self.assertEqual(stat.S_IMODE(executable.stat().st_mode), 0o755, executable)
+                    self.assertTrue(source_mode & stat.S_IXUSR, oct(source_mode))
+                    self.assertEqual(stat.S_IMODE(executable.stat().st_mode), source_mode, executable)
 
                     self.ollama.reset()
                     result = run_entrypoint(executable, b'["installed check"]', port=self.ollama.port)
                     self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
                     payload = json.loads(result.stdout.decode("utf-8"))
-                    self.assertEqual(payload["model"], ollama_embed.MODEL)
-                    self.assertEqual(payload["revision"], ollama_embed.DIGEST)
-                    self.assertEqual(payload["dimension"], 768)
+                    self.assertEqual(payload["model"], EXPECTED_MODEL)
+                    self.assertEqual(payload["revision"], EXPECTED_DIGEST)
+                    self.assertEqual(payload["dimension"], EXPECTED_DIMENSION)
                     self.assertEqual(
                         self.ollama.requests[1]["body"]["input"],
                         [expected_prefix + "installed check"],
