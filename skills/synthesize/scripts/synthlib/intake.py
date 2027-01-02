@@ -55,9 +55,9 @@ def read_locator(text):
         return Locator(shown, key, key.rstrip(PUNCTUATION), tuple(removed))
     arxiv = re.fullmatch(r"arxiv:\s*(\S+)", shown, re.IGNORECASE)
     if arxiv:
-        if exact := parse_arxiv_id(arxiv[1]):
+        if exact := match_arxiv_id(decode_paper_escapes(arxiv[1])):
             return Locator(shown, "arxiv:" + exact[0] + exact[1], "arxiv:" + exact[0], tuple(removed))
-        if loose := parse_arxiv_id(arxiv[1].rstrip(PUNCTUATION)):
+        if loose := match_arxiv_id(unquote(arxiv[1]).rstrip(PUNCTUATION)):
             return Locator(shown, "text:" + shown, "arxiv:" + loose[0], tuple(removed))
     try:
         parts = urlsplit(shown)
@@ -90,8 +90,7 @@ def read_url(parts, port, removed):
         host += ":{}".format(port)
     named = [piece for piece in kept if not TRACKING.fullmatch(unquote_plus(piece.partition("=")[0]).lower())]
     exact_paper = parse_paper_url(parts.scheme, parts.hostname, port, parts.path)
-    loose_paper = exact_paper or parse_paper_url(
-        parts.scheme, parts.hostname, port, plain_escapes(parts.path).rstrip("/" + PUNCTUATION))
+    loose_paper = exact_paper or parse_paper_url(parts.scheme, parts.hostname, port, parts.path, loose=True)
     if exact_paper and not named and not fragment:
         key = "arxiv:" + exact_paper[0] + exact_paper[1]
     else:
@@ -118,36 +117,35 @@ def decode_paper_escapes(text):
     return re.sub(r"%([0-9a-fA-F]{2})", rewrite, text)
 
 
-def parse_arxiv_id(text):
-    match = PAPER_ID.fullmatch(decode_paper_escapes(text))
+def match_arxiv_id(text):
+    match = PAPER_ID.fullmatch(text)
     if not match:
         return None
     paper_id = re.sub(r"\.[a-z]{2}/", "/", match[1].lower())
     return paper_id, match[2].lower() if match[2] else ""
 
 
-def parse_paper_url(scheme, host, port, path):
+def parse_paper_url(scheme, host, port, path, loose=False):
     if scheme not in ("http", "https") or port is not None and port != {"http": 80, "https": 443}[scheme]:
         return None
-    trimmed = path[:-1] if path.endswith("/") else path
-    normalized = plain_escapes(trimmed)
+    normalized = plain_escapes(path)
     if host in ARXIV_HOSTS:
         match = re.fullmatch(r"/(abs|pdf|html)/(.+)", normalized, re.IGNORECASE)
         if not match:
             return None
-        rest = decode_paper_escapes(match[2])
-        if match[1].lower() == "pdf" and rest.lower().endswith(".pdf"):
-            rest = rest[:-4]
-        return parse_arxiv_id(rest)
-    if host == "huggingface.co":
+        suffix, raw = ".pdf" if match[1].lower() == "pdf" else "", match[2]
+    elif host == "huggingface.co":
         match = re.fullmatch(r"/papers/(.+)", normalized, re.IGNORECASE)
         if not match:
             return None
-        rest = decode_paper_escapes(match[1])
-        if rest.lower().endswith(".md"):
-            rest = rest[:-3]
-        return parse_arxiv_id(rest)
-    return None
+        suffix, raw = ".md", match[1]
+    else:
+        return None
+    rest = unquote(raw).rstrip("/" + PUNCTUATION) if loose else decode_paper_escapes(
+        raw[:-1] if raw.endswith("/") else raw)
+    if suffix and rest.lower().endswith(suffix):
+        rest = rest[:-len(suffix)]
+    return match_arxiv_id(rest)
 
 
 def is_secret(name, value):
@@ -459,8 +457,10 @@ def save_source(change, file, locator, details, request, keep, extents, segments
             "earlier_revisions": [row["source_revision_id"] for row in earlier], "candidates": candidates}
 
 
-def legacy_keys(row):
+def legacy_paper_keys(row):
     parsed = read_locator(row["locator"])
+    if not parsed.loose_key.startswith("arxiv:"):
+        return None, None
     key = parsed.key
     if row["key"].startswith("incomplete:") and not key.startswith("incomplete:"):
         key = "incomplete:" + key
@@ -469,30 +469,47 @@ def legacy_keys(row):
 
 def known_source(connection, locator, request):
     """An address that lost a secret may have named another document, so it matches only an identical request."""
+    incomplete = int(locator.key.startswith("incomplete:"))
     row = connection.execute(
-        """SELECT source_id FROM locators WHERE key_version = ? AND key = ? AND (key NOT LIKE 'incomplete:%' OR EXISTS (
-             SELECT 1 FROM source_revisions
-             WHERE source_revisions.source_id = locators.source_id AND request_sha256 = ?))""",
-        (KEY_VERSION, locator.key, request)).fetchone()
+        """SELECT source_id FROM locators WHERE locator = ? AND (
+             (? = 0 AND key NOT LIKE 'incomplete:%') OR (? = 1 AND key LIKE 'incomplete:%' AND EXISTS (
+               SELECT 1 FROM source_revisions
+               WHERE source_revisions.source_id = locators.source_id AND request_sha256 = ?)))
+           ORDER BY rowid LIMIT 1""",
+        (locator.shown, incomplete, incomplete, request)).fetchone()
     if row:
         return row["source_id"]
-    for row in connection.execute("SELECT source_id, locator, key FROM locators WHERE key_version < ? ORDER BY rowid",
-                                  (KEY_VERSION,)):
-        key, _ = legacy_keys(row)
-        if key == locator.key and (not key.startswith("incomplete:") or connection.execute(
-                "SELECT 1 FROM source_revisions WHERE source_id = ? AND request_sha256 = ?",
-                (row["source_id"], request)).fetchone()):
-            return row["source_id"]
+    versions = tuple(range(1, KEY_VERSION + 1))
+    row = connection.execute(
+        """SELECT source_id FROM locators WHERE key_version IN ({}) AND key = ? AND (
+             key NOT LIKE 'incomplete:%' OR EXISTS (
+               SELECT 1 FROM source_revisions
+               WHERE source_revisions.source_id = locators.source_id AND request_sha256 = ?))
+           ORDER BY key_version DESC, rowid LIMIT 1""".format(", ".join("?" * len(versions))),
+        (*versions, locator.key, request)).fetchone()
+    if row:
+        return row["source_id"]
+    if locator.key.startswith(("arxiv:", "incomplete:arxiv:")):
+        for row in connection.execute(
+                "SELECT source_id, locator, key FROM locators WHERE key_version < ? ORDER BY rowid", (KEY_VERSION,)):
+            key, _ = legacy_paper_keys(row)
+            if key == locator.key and (not key.startswith("incomplete:") or connection.execute(
+                    "SELECT 1 FROM source_revisions WHERE source_id = ? AND request_sha256 = ?",
+                    (row["source_id"], request)).fetchone()):
+                return row["source_id"]
     return None
 
 
 def similar_sources(connection, locator, digest, source_id):
+    versions = tuple(range(1, KEY_VERSION + 1))
     similar = {row["source_id"] for row in connection.execute(
-        "SELECT DISTINCT source_id FROM locators WHERE key_version = ? AND loose_key = ?",
-        (KEY_VERSION, locator.loose_key))}
-    for row in connection.execute("SELECT source_id, locator, key FROM locators WHERE key_version < ?", (KEY_VERSION,)):
-        if legacy_keys(row)[1] == locator.loose_key:
-            similar.add(row["source_id"])
+        "SELECT DISTINCT source_id FROM locators WHERE key_version IN ({}) AND loose_key = ?".format(
+            ", ".join("?" * len(versions))), (*versions, locator.loose_key))}
+    if locator.loose_key.startswith("arxiv:"):
+        for row in connection.execute(
+                "SELECT source_id, locator, key FROM locators WHERE key_version < ?", (KEY_VERSION,)):
+            if legacy_paper_keys(row)[1] == locator.loose_key:
+                similar.add(row["source_id"])
     content = [row["source_id"] for row in connection.execute(
         "SELECT DISTINCT source_id FROM source_revisions WHERE content_sha256 = ? ORDER BY source_id", (digest,))]
     found = {"similar locator": sorted(similar), "content": content}

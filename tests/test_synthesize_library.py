@@ -441,7 +441,7 @@ class LocatorTests(IntakeFixture):
         self.assertEqual(updated["earlier_revisions"], [clean["source_revision_id"]])
 
         secret_query = self.note(
-            "https://arxiv.org/abs/2401.54321?access_token=s3cr3t&X-Amz-Signature=beef", "Secret paper A.")
+            "https://arxiv.org/abs/2401.54321?access_token=s3cr3t&X-Amz-Signature=sigtoken99", "Secret paper A.")
         self.assertEqual(secret_query["locator"], "https://arxiv.org/abs/2401.54321")
         self.assertEqual(secret_query["removed_from_locator"], ["access_token", "x-amz-signature"])
         same_secret = self.note("https://huggingface.co/papers/2401.54321.md?access_token=0ther", "Secret paper A.")
@@ -458,13 +458,15 @@ class LocatorTests(IntakeFixture):
         self.assertIn({"source_id": secret_frag["source_id"], "same": "similar locator"}, diff_frag["candidates"])
 
         stored = b"".join(path.read_bytes() for path in self.root.rglob("*") if path.is_file())
-        for secret in (b"hunter2", b"s3cr3t", b"beef", b"0ther", b"fragsec", b"frag2"):
+        for secret in (b"hunter2", b"s3cr3t", b"sigtoken99", b"0ther", b"fragsec", b"frag2"):
             self.assertNotIn(secret, stored)
 
     def test_paper_punctuation_fragments_and_query_variants_stay_candidates(self):
         base = self.note("https://arxiv.org/abs/2401.12345v2", "Canonical v2.")
         variants = (
             "https://arxiv.org/abs/2401.12345v2).",
+            "https://arxiv.org/abs/2401.12345v2”",
+            "https://arxiv.org/abs/2401.12345v2%29.",
             "https://huggingface.co/papers/2401.12345.md,",
             "arXiv:2401.12345v2.",
             "https://arxiv.org/abs/2401.12345v2#S3",
@@ -512,7 +514,9 @@ class LocatorTests(IntakeFixture):
     def test_pre_upgrade_key_version_one_locators_stay_compatible(self):
         regular = self.note("https://example.com/bench", "Bench note.")
         arxiv = self.note("https://arxiv.org/abs/2401.12345v2", "Paper v2.")
+        legacy_hf = self.note("https://example.com/placeholder-hf", "HF v2 copy.")
         secret = self.note("https://arxiv.org/abs/2401.55555?access_token=s3cr3t", "Secret paper.")
+        secret_doi = self.note("https://doi.org/10.1000/abc?access_token=s3cr3t", "Secret DOI.")
 
         database = Path(self.synth("library", "show", "Studio")["path"])
         with sqlite3.connect(database) as connection:
@@ -523,8 +527,16 @@ class LocatorTests(IntakeFixture):
                 "UPDATE locators SET key_version = 1, key = ?, loose_key = ? WHERE source_id = ?",
                 ("https://arxiv.org/abs/2401.12345v2", "url:arxiv.org///abs/2401.12345v2", arxiv["source_id"]))
             connection.execute(
+                "UPDATE locators SET locator = ?, key_version = 1, key = ?, loose_key = ? WHERE source_id = ?",
+                ("https://huggingface.co/papers/2401.12345v2.md",
+                 "https://huggingface.co/papers/2401.12345v2.md",
+                 "url:huggingface.co///papers/2401.12345v2.md", legacy_hf["source_id"]))
+            connection.execute(
                 "UPDATE locators SET key_version = 1, key = ?, loose_key = ? WHERE source_id = ?",
                 ("incomplete:https://arxiv.org/abs/2401.55555", "url:arxiv.org///abs/2401.55555", secret["source_id"]))
+            connection.execute(
+                "UPDATE locators SET key_version = 1, key = ?, loose_key = ? WHERE source_id = ?",
+                ("incomplete:https://doi.org/10.1000/abc", "url:doi.org///10.1000/abc", secret_doi["source_id"]))
 
         again = self.note("https://example.com/bench", "Bench note.")
         self.assertEqual((again["source_id"], again["status"]), (regular["source_id"], "unchanged"))
@@ -533,12 +545,25 @@ class LocatorTests(IntakeFixture):
                 "SELECT key_version FROM locators WHERE source_id = ?", (regular["source_id"],)).fetchone()
             self.assertEqual(version, 1)
 
+        retry_hf = self.note("https://huggingface.co/papers/2401.12345v2.md", "HF v2 copy.")
+        self.assertEqual((retry_hf["source_id"], retry_hf["status"]), (legacy_hf["source_id"], "unchanged"))
+        self.assertIn({"source_id": arxiv["source_id"], "same": "similar locator"}, retry_hf["candidates"])
+
         v1 = self.note("https://huggingface.co/papers/2401.12345v1.md", "Paper v1.")
         self.assertNotEqual(v1["source_id"], arxiv["source_id"])
-        self.assertEqual(v1["candidates"], [{"source_id": arxiv["source_id"], "same": "similar locator"}])
+        self.assertEqual(v1["candidates"], [
+            {"source_id": sid, "same": "similar locator"} for sid in sorted((arxiv["source_id"], legacy_hf["source_id"]))])
 
         pdf = self.note("https://arxiv.org/pdf/2401.12345v2.pdf", "Paper v2.")
         self.assertEqual((pdf["source_id"], pdf["status"]), (arxiv["source_id"], "locator added"))
+
+        retry_hf_after = self.note("https://huggingface.co/papers/2401.12345v2.md", "HF v2 copy.")
+        self.assertEqual((retry_hf_after["source_id"], retry_hf_after["status"]), (legacy_hf["source_id"], "unchanged"))
+
+        retry_doi_exact = self.note("https://doi.org/10.1000/abc?access_token=0ther", "Secret DOI.")
+        self.assertEqual((retry_doi_exact["source_id"], retry_doi_exact["status"]), (secret_doi["source_id"], "unchanged"))
+        retry_doi = self.note("https://doi.org/10.1000/abc?utm_source=x&access_token=0ther", "Secret DOI.")
+        self.assertEqual((retry_doi["source_id"], retry_doi["status"]), (secret_doi["source_id"], "locator added"))
 
         other_secret = self.note("https://arxiv.org/abs/2401.55555?access_token=0ther", "Different secret paper.")
         self.assertNotEqual(other_secret["source_id"], secret["source_id"])
