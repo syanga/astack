@@ -603,8 +603,10 @@ class NativeScoringTests(SemanticFixture):
             vectors.execute("UPDATE identity SET dimension = ?", (dimension,))
         vectors.close()
         self.plan(reply={"dimension": dimension, "vectors": [query_raw]})
-        expected = self.semantic("thirsty", "--limit", 1)
-        found = self.native("thirsty", "--limit", 1)
+        expected = self.semantic("seedlings", "--limit", 1)
+        found = self.native("seedlings", "--limit", 1)
+        self.assertEqual(found["vectors"]["status"], "used")
+        self.assertEqual(self.labels(expected), [(self.label, "semantic")])
         self.assertEqual(found, expected)
 
 
