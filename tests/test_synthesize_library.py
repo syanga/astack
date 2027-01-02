@@ -560,6 +560,14 @@ class LocatorTests(IntakeFixture):
         retry_hf_after = self.note("https://huggingface.co/papers/2401.12345v2.md", "HF v2 copy.")
         self.assertEqual((retry_hf_after["source_id"], retry_hf_after["status"]), (legacy_hf["source_id"], "unchanged"))
 
+        retry_hf_tracked = self.note("https://huggingface.co/papers/2401.12345v2.md?utm_source=x", "HF v2 revised.")
+        self.assertEqual((retry_hf_tracked["source_id"], retry_hf_tracked["status"]), (legacy_hf["source_id"], "added"))
+        self.assertEqual(retry_hf_tracked["earlier_revisions"], [legacy_hf["source_revision_id"]])
+
+        encoded_slash = self.note("https://arxiv.org/abs%2F2401.12345v2", "Encoded route separator.")
+        self.assertNotIn(encoded_slash["source_id"], (arxiv["source_id"], legacy_hf["source_id"]))
+        self.assertEqual(encoded_slash["candidates"], [])
+
         retry_doi_exact = self.note("https://doi.org/10.1000/abc?access_token=0ther", "Secret DOI.")
         self.assertEqual((retry_doi_exact["source_id"], retry_doi_exact["status"]), (secret_doi["source_id"], "unchanged"))
         retry_doi = self.note("https://doi.org/10.1000/abc?utm_source=x&access_token=0ther", "Secret DOI.")
