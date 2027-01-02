@@ -1,10 +1,16 @@
 """Search one library by meaning with a fake local embedding program. Every library is in a temporary directory."""
 
+from array import array
 import json
+import math
+from operator import mul
 import os
 from pathlib import Path
+import random
 import shlex
 import signal
+import sqlite3
+import struct
 import sys
 import time
 
@@ -30,6 +36,36 @@ for text in json.loads(received):
 reply = {"model": "fake-ideas", "revision": "1", "dimension": 4, "vectors": vectors, **plan.get("reply", {})}
 sys.stdout.write(plan.get("raw") or json.dumps(reply))
 sys.exit(plan.get("code", 0))
+"""
+
+FAKE_EXTENSION = """import array, math, pathlib, sqlite3, struct
+def float32(value):
+    return struct.unpack("f", struct.pack("f", value))[0]
+def distance(one, other):
+    if len(one) != len(other):
+        raise ValueError("sizes differ")
+    one, other = array.array("f", one), array.array("f", other)
+    dot = left = right = 0.0
+    for a, b in zip(one, other):
+        dot = float32(dot + float32(a * b))
+        left = float32(left + float32(a * a))
+        right = float32(right + float32(b * b))
+    norm = float32(float32(math.sqrt(left)) * float32(math.sqrt(right)))
+    return float32(1.0 - float32(dot / norm)) if norm else None
+class Connection(sqlite3.Connection):
+    def log(self, event):
+        with open(pathlib.Path(__file__).with_name("log"), "a") as log:
+            print(event, file=log)
+    def enable_load_extension(self, enabled):
+        self.log(enabled)
+    def load_extension(self, path):
+        self.log(path)
+        name = pathlib.Path(path).read_text()
+        if name == "damaged":
+            raise sqlite3.OperationalError("not a library")
+        self.create_function(name, 2, distance)
+connect = sqlite3.connect
+sqlite3.connect = lambda *values, **named: connect(*values, factory=Connection, **named)
 """
 
 
@@ -350,6 +386,228 @@ class VectorFileTests(SemanticFixture):
         built = self.synth("embed", "--library", "Empty", "--program", self.program)
         self.assertEqual((built["passages"], built["embedded"]), (0, 0))
         self.assertEqual(self.calls(), [])
+
+
+class NativeScoringTests(SemanticFixture):
+    def setUp(self):
+        super().setUp()
+        self.site = self.folder / "fake extension"
+        self.site.mkdir()
+        (self.site / "sitecustomize.py").write_text(FAKE_EXTENSION, encoding="utf-8")
+        self.env = self.environment(PYTHONPATH=str(self.site))
+        self.extension = self.write("vec0.so", "vec_distance_cosine")
+        self.source, self.beds = self.note("beds", "Irrigate raised beds.", "Irrigate water soak.", "Thirsty soak.")
+        _, (self.cover,) = self.note("cover", "Use fleece on freezing nights.")
+        _, (self.label,) = self.note("labels", "Plants need labels.")
+        self.embed()
+
+    def native(self, query, *flags, **options):
+        return self.semantic(query, "--sqlite-vec", self.extension, *flags, **{"env": self.env, **options})
+
+    def log(self):
+        return (self.site / "log").read_text().splitlines()
+
+    def change_vectors(self, statement, *values):
+        with sqlite3.connect(self.vectors_file()) as vectors:
+            vectors.execute(statement, values)
+        vectors.close()
+
+    def test_the_extension_gives_the_same_answer_and_loads_once_from_the_named_path(self):
+        for flags in (("--limit", 2), ("--limit", 50), ("--source", self.source)):
+            with self.subTest(flags):
+                (self.site / "log").unlink(missing_ok=True)
+                found = self.native("thirsty plants", *flags)
+                self.assertEqual(found["vectors"]["status"], "used")
+                self.assertEqual(found, self.semantic("thirsty plants", *flags))
+                self.assertEqual(self.log(), ["True", str(self.extension), "False"])
+
+    def test_sources_take_turns_and_equal_passages_keep_their_order(self):
+        self.change_vectors("UPDATE vectors SET vector = (SELECT vector FROM vectors ORDER BY passage_no LIMIT 1)")
+        found = self.native("thirsty", "--limit", 5)
+        ids = [hit["id"] for hit in found["hits"] if hit["label"] == "semantic"]
+        self.assertEqual(ids, [self.beds[0], self.cover, self.label, self.beds[1]])
+
+    def test_stale_and_wrong_sized_vectors_fall_back_only_where_the_search_looks(self):
+        self.note("new", "Plants wilt.")
+        found = self.native("thirsty plants")
+        self.assertEqual((found["vectors"]["status"], found["vectors"]["current"]), ("fallback", 5))
+        self.assertIn("stale", found["vectors"]["reason"])
+        self.embed()
+        for size in (0, 3, 4, 20):
+            with self.subTest(size):
+                self.change_vectors("UPDATE vectors SET vector = zeroblob(?) WHERE passage_no = "
+                                    "(SELECT max(passage_no) FROM vectors)", size)
+                found = self.native("thirsty plants")
+                self.assertIn("stale", found["vectors"]["reason"])
+                self.assertEqual(found, self.semantic("thirsty plants"))
+                found = self.native("thirsty plants", "--source", self.source)
+                self.assertEqual(found["vectors"]["status"], "used")
+
+    def test_an_extension_that_cannot_serve_falls_back_to_words_before_the_program_runs(self):
+        calls = len(self.calls())
+        for content, reason in ((None, "not a file"), ("damaged", "not a library"), ("other", "vec_distance_cosine")):
+            with self.subTest(content):
+                self.extension.unlink(missing_ok=True)
+                (self.site / "log").unlink(missing_ok=True)
+                if content:
+                    self.write("vec0.so", content)
+                found = self.native("thirsty plants")
+                vectors = found.pop("vectors")
+                self.assertEqual(vectors["status"], "fallback")
+                self.assertIn("sqlite-vec", vectors["reason"])
+                self.assertIn(reason, vectors["reason"])
+                self.assertEqual(found, self.search("thirsty plants"))
+                if content:
+                    self.assertEqual(self.log(), ["True", str(self.extension), "False"])
+        self.write("vec0.so", "vec_distance_cosine")
+        self.write("vec0.so.so", "vec_distance_cosine")
+        self.assertIn("vec0.so.so", self.native("thirsty plants")["vectors"]["reason"])
+        self.assertEqual(len(self.calls()), calls)
+
+    def test_a_late_program_still_falls_back(self):
+        self.plan(sleep=60)
+        found = self.native("thirsty plants")
+        self.assertIn("did not answer in", found.pop("vectors")["reason"])
+        self.assertEqual(found, self.search("thirsty plants"))
+
+    def test_the_extension_needs_an_absolute_path_and_a_semantic_search(self):
+        found = self.semantic("plants", "--sqlite-vec", "vec0.so", code=2)
+        self.assertIn("absolute path", found["error"])
+        self.assertIn("--semantic", self.search("plants", "--sqlite-vec", self.extension, code=2)["error"])
+
+    def test_near_ties_match_python_across_cutoffs_turns_scopes_and_word_interleaving(self):
+        def float32(value):
+            return struct.unpack("f", struct.pack("f", value))[0]
+
+        def unit32(values):
+            length = math.hypot(*values)
+            return array("f", [value / length for value in values])
+
+        def float32_cosine(one, other):
+            dot = left = right = 0.0
+            for a, b in zip(one, other):
+                dot = float32(dot + float32(a * b))
+                left = float32(left + float32(a * a))
+                right = float32(right + float32(b * b))
+            norm = float32(float32(math.sqrt(left)) * float32(math.sqrt(right)))
+            return float32(1.0 - float32(dot / norm))
+
+        many_source, _ = self.note(
+            "many",
+            "Raised beds hold moisture.",
+            "Water plants at dusk.",
+            "Mulch keeps soil cool.",
+            "Compost feeds roots.",
+            "Shade tender greens.",
+            "Prune late shoots.",
+        )
+        for index in range(6):
+            self.note("cluster{}".format(index), "Note {} part one.".format(index), "Note {} part two.".format(index))
+        self.note("single", "Standalone note.")
+        self.embed()
+
+        dimension = 64
+        chooser = random.Random(11)
+        base = [chooser.gauss(0, 1) for _ in range(dimension)]
+        with sqlite3.connect(self.vectors_file()) as vectors:
+            passage_nos = [row[0] for row in vectors.execute("SELECT passage_no FROM vectors ORDER BY passage_no")]
+            stored_vectors = {}
+            for passage_no in passage_nos:
+                noisy = [value + chooser.gauss(0, 1) * 1e-6 for value in base]
+                vec = unit32(noisy)
+                stored_vectors[passage_no] = vec
+                vectors.execute("UPDATE vectors SET vector = ? WHERE passage_no = ?", (vec.tobytes(), passage_no))
+            vectors.execute("UPDATE identity SET dimension = ?", (dimension,))
+        vectors.close()
+
+        query_raw = [chooser.gauss(0, 1) for _ in range(dimension)]
+        query_vec = unit32(query_raw)
+        py_order = sorted(passage_nos, key=lambda no: (-sum(map(mul, query_vec, stored_vectors[no])), no))
+        f32_order = sorted(passage_nos, key=lambda no: (float32_cosine(stored_vectors[no], query_vec), no))
+        self.assertNotEqual(py_order[:5], f32_order[:5])
+        self.assertNotEqual(set(py_order[:5]), set(f32_order[:5]))
+
+        self.plan(reply={"dimension": dimension, "vectors": [query_raw]})
+        cases = (
+            ("thirsty", ("--limit", 5)),
+            ("thirsty", ("--limit", 12)),
+            ("thirsty", ("--limit", 20)),
+            ("thirsty", ("--source", many_source, "--limit", 3)),
+            ('"raised beds" water plants', ("--limit", 6)),
+            ('"raised beds" water plants', ("--source", many_source, "--limit", 4)),
+        )
+        for query, flags in cases:
+            with self.subTest(query=query, flags=flags):
+                expected = self.semantic(query, *flags)
+                found = self.native(query, *flags)
+                self.assertEqual(found["vectors"]["status"], "used")
+                self.assertEqual(found, expected)
+
+    def test_candidate_selection_skips_distant_clusters_and_handles_large_float32_cancellation(self):
+        before = list(sys.path)
+        self.addCleanup(sys.path.__setitem__, slice(None), before)
+        sys.path.insert(0, str(synthesize_scale.SCRIPTS))
+        from synthlib import semantic as semantic_module
+
+        by_source = {}
+        passage_no = 1
+        for source_index in range(200):
+            base = 0.05 + source_index * 0.02 if source_index < 5 else 0.50
+            by_source["src-{}".format(source_index)] = [
+                (base + step * 1e-8 + (source_index * 1e-9 if source_index >= 5 else 0.0), passage_no + step)
+                for step in range(10)
+            ]
+            passage_no += 10
+        margin = semantic_module.distance_margin(768)
+        picked = semantic_module.select_candidates(by_source, 2000, 5, margin)
+        self.assertEqual({source for _, source in picked}, {"src-{}".format(index) for index in range(5)})
+        self.assertEqual(len(picked), 50)
+
+        separated = {
+            "src-{}".format(source_index): [
+                ((0.05 + source_index * 0.02 if source_index < 5 else 0.50 + source_index * 1e-9)
+                 + (step * 0.05 if source_index < 5 else step * 1e-9), source_index * 10 + step + 1)
+                for step in range(10)
+            ]
+            for source_index in range(200)
+        }
+        picked_separated = semantic_module.select_candidates(separated, 2000, 5, margin)
+        self.assertEqual(len(picked_separated), 5)
+
+        single = {"src-only": [(0.10 + step * 0.05 if step < 3 else 0.80 + step * 1e-9, step + 1) for step in range(50)]}
+        self.assertEqual(len(semantic_module.select_candidates(single, 50, 3, margin)), 3)
+        self.assertEqual(len(semantic_module.select_candidates(single, 50, None, margin)), 50)
+        self.assertTrue(math.isinf(semantic_module.distance_margin(10 ** 7)))
+
+        dimension = 768
+        query_raw = [1.0] + [1e-3] * (dimension - 1)
+        near_a = [1.0] + [-1e-3] * (dimension - 1)
+        query_vec = semantic_module.unit(query_raw, dimension)
+        vec_a = semantic_module.unit(near_a, dimension)
+        dot_a = sum(map(mul, query_vec, vec_a))
+        low, high = 0.0, 0.2
+        for _ in range(60):
+            mid = (low + high) / 2
+            trial = semantic_module.unit([1.0, -mid] + [0.0] * (dimension - 2), dimension)
+            if sum(map(mul, query_vec, trial)) > dot_a - 2e-6:
+                low = mid
+            else:
+                high = mid
+        vec_b = semantic_module.unit([1.0, -high] + [0.0] * (dimension - 2), dimension)
+        self.assertLess(-sum(map(mul, query_vec, vec_a)), -sum(map(mul, query_vec, vec_b)))
+        with sqlite3.connect(self.vectors_file()) as vectors:
+            nos = [row[0] for row in vectors.execute("SELECT passage_no FROM vectors ORDER BY passage_no")]
+            for index, no in enumerate(nos):
+                vec = vec_a if index == len(nos) - 1 else vec_b
+                vectors.execute("UPDATE vectors SET vector = ? WHERE passage_no = ?", (vec.tobytes(), no))
+            vectors.execute("UPDATE identity SET dimension = ?", (dimension,))
+        vectors.close()
+        self.plan(reply={"dimension": dimension, "vectors": [query_raw]})
+        expected = self.semantic("seedlings", "--limit", 1)
+        found = self.native("seedlings", "--limit", 1)
+        self.assertEqual(found["vectors"]["status"], "used")
+        self.assertEqual(self.labels(expected), [(self.label, "semantic")])
+        self.assertEqual(found, expected)
 
 
 class ScaleTests(SemanticFixture):

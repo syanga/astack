@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 import hashlib
+import heapq
 import json
 import math
 from operator import mul
@@ -21,6 +22,7 @@ FORMAT = 1
 TEXT_CHARS = 8000
 PREPROCESSING = "1: heading, newline, searchable text; single spaces; first {} characters".format(TEXT_CHARS)
 BATCH_PASSAGES, BATCH_SECONDS, QUERY_SECONDS, LOCK_SECONDS = 64, 120, 3, 1
+FLOAT32_ROUNDOFF, RESCORE_BATCH = 2 ** -24, 500
 SCHEMA = (
     "DROP TABLE IF EXISTS identity",
     "DROP TABLE IF EXISTS vectors",
@@ -134,24 +136,62 @@ def read_model(vectors, library):
     return Model(row["model"], row["model_revision"], row["dimension"])
 
 
-def stored(vectors):
+def load_extension(vectors, path):
+    """Let this connection run the native code in one file that the user trusts, and no other. When SQLite cannot open
+    that file, it tries the same name with a suffix, so a file with such a name is refused."""
+    if not os.path.isfile(path):
+        raise Unusable("the sqlite-vec extension {!r} is not a file".format(path))
+    for other in (path + ".dylib", path + ".so"):
+        if os.path.lexists(other):
+            raise Unusable("SQLite could load {!r} instead of the sqlite-vec extension that was named".format(other))
+    try:
+        try:
+            vectors.enable_load_extension(True)
+            vectors.load_extension(path)
+        finally:
+            vectors.enable_load_extension(False)
+        one = array("f", [1]).tobytes()
+        vectors.execute("SELECT vec_distance_cosine(?, ?)", (one, one)).fetchone()
+    except AttributeError as error:
+        raise Unusable("this Python cannot load the sqlite-vec extension, because its sqlite3 module was built without "
+                       "extension loading") from error
+    except (sqlite3.Error, UnicodeError) as error:
+        raise Unusable("the sqlite-vec extension {!r} cannot be used: {}".format(path, error)) from error
+
+
+def stored(vectors, wanted, native):
+    """Yield the vectors in order of number. Native code adds each distance, or null for a vector of another size."""
+    columns, values = "*", ()
+    if native:
+        columns = """passage_no, passage_sha256,
+            CASE WHEN length(vector) = ? THEN vec_distance_cosine(vector, ?) END AS distance"""
+        values = (len(wanted) * wanted.itemsize, wanted.tobytes())
     with vector_faults():
-        yield from vectors.execute("SELECT * FROM vectors ORDER BY passage_no")
+        yield from vectors.execute("SELECT {} FROM vectors ORDER BY passage_no".format(columns), values)
 
 
-def nearest(connection, library, program, query, condition, values):
+def distance_margin(dimension):
+    """Upper bound on how much float32 cosine distance can shift two normalized float32 vectors relative to their
+    float64 dot products."""
+    span = 2 * dimension * FLOAT32_ROUNDOFF
+    if span >= 0.25:
+        return math.inf
+    return 2 * (span / (1 - span) + 16 * FLOAT32_ROUNDOFF)
+
+
+def nearest(connection, library, program, extension, query, condition, values, limit=None):
     """Return the numbers of the passages that the condition selects, and a report. The most similar passage comes
     first. Sources take turns, so the best passage of each source comes before the second best of any source. Without a
     current vector for every one of those passages there are no numbers, and the report gives the reason."""
     try:
-        model, numbers, total = rank(connection, library, program, query, condition, values)
+        model, numbers, total = rank(connection, library, program, extension, query, condition, values, limit)
     except Unusable as error:
         return [], {"status": "fallback", "reason": "{}. These are the word matches only.".format(error),
                     **error.details}
     return numbers, {"status": "used", **vars(model), "passages": total, "current": total}
 
 
-def rank(connection, library, program, query, condition, values):
+def rank(connection, library, program, extension, query, condition, values, limit=None):
     path = vectors_path(library)
     if not path.exists():
         raise Unusable("this library has no vectors. The embed command builds them")
@@ -163,38 +203,105 @@ def rank(connection, library, program, query, condition, values):
             model = read_model(vectors, library)
         if model is None:
             raise Unusable("the vectors are from another library or another version of the skill")
+        if extension:
+            load_extension(vectors, extension)
         asked, (wanted,) = ask(program, [prepare(query)], QUERY_SECONDS)
         if asked != model:
             raise Unusable("the vectors are from another model than the program uses", built_with=vars(model),
                            program=vars(asked))
-        numbers, total = compare(passages(connection, condition, values), stored(vectors), wanted)
-    return model, numbers, total
+        with closing(stored(vectors, wanted, extension)) as held:
+            found, total = compare(passages(connection, condition, values), held, wanted, extension)
+        if extension:
+            picked = select_candidates(found, total, limit, distance_margin(len(wanted)))
+            found = rescore(vectors, picked, wanted)
+    return model, rotate(found, limit if extension else None), total
 
 
-def compare(wanted_passages, held, wanted):
+def compare(wanted_passages, held, wanted, native):
     """Walk the passages and their vectors together, both in order of number, so that neither is all in memory."""
-    found, total, current, entry = [], 0, 0, next(held, None)
+    found, total, current, entry = ({} if native else []), 0, 0, next(held, None)
     for number, source, digest, _ in wanted_passages:
         total += 1
         while entry and entry["passage_no"] < number:
             entry = next(held, None)
         if entry and entry["passage_no"] == number and entry["passage_sha256"] == digest and \
-                len(entry["vector"]) == len(wanted) * wanted.itemsize:
+                (entry["distance"] is not None if native else len(entry["vector"]) == len(wanted) * wanted.itemsize):
             current += 1
             if current == total:
-                vector = array("f")
-                vector.frombytes(entry["vector"])
-                found.append((-sum(map(mul, wanted, vector)), number, source))
+                if native:
+                    found.setdefault(source, []).append((entry["distance"], number))
+                else:
+                    vector = array("f")
+                    vector.frombytes(entry["vector"])
+                    found.append((-sum(map(mul, wanted, vector)), number, source))
     if current < total:
         raise Unusable("the vectors are stale. The embed command adds the missing ones", passages=total,
                        current=current)
+    return found, total
+
+
+def select_candidates(by_source, total, limit, margin):
+    """Return every passage that can still affect the first `limit` rotated hits once float32 cosine distances are
+    replaced by float64 dot products within `margin`."""
+    keep = total if limit is None else min(limit, total)
+    if keep <= 0:
+        return []
+    if keep == total or math.isinf(margin):
+        return [(number, source) for source, items in by_source.items() for _, number in items]
+    by_size = Counter(len(items) for items in by_source.values())
+    turn, left, active = 0, keep, len(by_source)
+    while left > active:
+        left -= active
+        turn += 1
+        active -= by_size[turn]
+    top_by_source = {
+        source: heapq.nsmallest(turn + 1, (distance for distance, _ in items))
+        for source, items in by_source.items() if len(items) > turn
+    }
+    cutoff = heapq.nsmallest(left, (top[-1] for top in top_by_source.values()))[-1]
+    candidates = []
+    for source, items in by_source.items():
+        if len(items) <= turn:
+            candidates.extend((number, source) for _, number in items)
+            continue
+        top = top_by_source[source]
+        bound = min(cutoff, top[-1])
+        if turn:
+            bound = max(top[-2], bound)
+        threshold = bound + margin
+        candidates.extend((number, source) for distance, number in items if distance <= threshold)
+    return candidates
+
+
+def rescore(vectors, candidates, wanted):
+    """Score only the boundary candidates with the original float64 dot product on stored float32 vectors."""
+    sources = dict(candidates)
+    numbers = sorted(sources)
+    found = []
+    with vector_faults():
+        for start in range(0, len(numbers), RESCORE_BATCH):
+            batch = numbers[start:start + RESCORE_BATCH]
+            rows = vectors.execute(
+                "SELECT passage_no, vector FROM vectors WHERE passage_no IN ({})".format(
+                    ", ".join("?" * len(batch))),
+                batch)
+            for row in rows:
+                vector = array("f")
+                vector.frombytes(row["vector"])
+                number = row["passage_no"]
+                found.append((-sum(map(mul, wanted, vector)), number, sources[number]))
+    return found
+
+
+def rotate(found, limit=None):
     found.sort()
     turns, placed = Counter(), []
     for _, number, source in found:
         placed.append((turns[source], number))
         turns[source] += 1
     placed.sort(key=lambda place: place[0])
-    return [number for _, number in placed], total
+    numbers = [number for _, number in placed]
+    return numbers if limit is None else numbers[:limit]
 
 
 def open_to_build(path):
@@ -262,9 +369,9 @@ def run_embed(arguments):
     return {**report, "embedded": done, **vars(model), "preprocessing": PREPROCESSING, "path": str(path)}
 
 
-def program_path(text):
+def absolute_path(text):
     if not os.path.isabs(text):
-        raise argparse.ArgumentTypeError("the program needs an absolute path")
+        raise argparse.ArgumentTypeError("an absolute path is needed")
     return text
 
 
@@ -282,6 +389,6 @@ def register(commands):
         "revision replaces every vector. Backups leave the vectors out. To start over, delete vectors.sqlite."
         .format(BATCH_PASSAGES, TEXT_CHARS, BATCH_SECONDS)))
     root.library_option(embedding)
-    embedding.add_argument("--program", type=program_path, required=True, metavar="PATH",
+    embedding.add_argument("--program", type=absolute_path, required=True, metavar="PATH",
                            help="absolute path of the local program")
     embedding.set_defaults(run=run_embed)
