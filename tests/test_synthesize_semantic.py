@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import signal
+import sqlite3
 import sys
 import time
 
@@ -30,6 +31,28 @@ for text in json.loads(received):
 reply = {"model": "fake-ideas", "revision": "1", "dimension": 4, "vectors": vectors, **plan.get("reply", {})}
 sys.stdout.write(plan.get("raw") or json.dumps(reply))
 sys.exit(plan.get("code", 0))
+"""
+
+FAKE_EXTENSION = """import array, math, pathlib, sqlite3
+def distance(one, other):
+    if len(one) != len(other):
+        raise ValueError("sizes differ")
+    one, other = array.array("f", one), array.array("f", other)
+    return 1 - sum(a * b for a, b in zip(one, other)) / math.hypot(*one) / math.hypot(*other)
+class Connection(sqlite3.Connection):
+    def log(self, event):
+        with open(pathlib.Path(__file__).with_name("log"), "a") as log:
+            print(event, file=log)
+    def enable_load_extension(self, enabled):
+        self.log(enabled)
+    def load_extension(self, path):
+        self.log(path)
+        name = pathlib.Path(path).read_text()
+        if name == "damaged":
+            raise sqlite3.OperationalError("not a library")
+        self.create_function(name, 2, distance)
+connect = sqlite3.connect
+sqlite3.connect = lambda *values, **named: connect(*values, factory=Connection, **named)
 """
 
 
@@ -350,6 +373,94 @@ class VectorFileTests(SemanticFixture):
         built = self.synth("embed", "--library", "Empty", "--program", self.program)
         self.assertEqual((built["passages"], built["embedded"]), (0, 0))
         self.assertEqual(self.calls(), [])
+
+
+class NativeScoringTests(SemanticFixture):
+    def setUp(self):
+        super().setUp()
+        self.site = self.folder / "fake extension"
+        self.site.mkdir()
+        (self.site / "sitecustomize.py").write_text(FAKE_EXTENSION, encoding="utf-8")
+        self.env = self.environment(PYTHONPATH=str(self.site))
+        self.extension = self.write("vec0.so", "vec_distance_cosine")
+        self.source, self.beds = self.note("beds", "Irrigate raised beds.", "Irrigate water soak.", "Thirsty soak.")
+        _, (self.cover,) = self.note("cover", "Use fleece on freezing nights.")
+        _, (self.label,) = self.note("labels", "Plants need labels.")
+        self.embed()
+
+    def native(self, query, *flags, **options):
+        return self.semantic(query, "--sqlite-vec", self.extension, *flags, **{"env": self.env, **options})
+
+    def log(self):
+        return (self.site / "log").read_text().splitlines()
+
+    def change_vectors(self, statement, *values):
+        with sqlite3.connect(self.vectors_file()) as vectors:
+            vectors.execute(statement, values)
+        vectors.close()
+
+    def test_the_extension_gives_the_same_answer_and_loads_once_from_the_named_path(self):
+        for flags in (("--limit", 2), ("--limit", 50), ("--source", self.source)):
+            with self.subTest(flags):
+                (self.site / "log").unlink(missing_ok=True)
+                found = self.native("thirsty plants", *flags)
+                self.assertEqual(found["vectors"]["status"], "used")
+                self.assertEqual(found, self.semantic("thirsty plants", *flags))
+                self.assertEqual(self.log(), ["True", str(self.extension), "False"])
+
+    def test_sources_take_turns_and_equal_passages_keep_their_order(self):
+        self.change_vectors("UPDATE vectors SET vector = (SELECT vector FROM vectors ORDER BY passage_no LIMIT 1)")
+        found = self.native("thirsty", "--limit", 5)
+        ids = [hit["id"] for hit in found["hits"] if hit["label"] == "semantic"]
+        self.assertEqual(ids, [self.beds[0], self.cover, self.label, self.beds[1]])
+
+    def test_stale_and_wrong_sized_vectors_fall_back_only_where_the_search_looks(self):
+        self.note("new", "Plants wilt.")
+        found = self.native("thirsty plants")
+        self.assertEqual((found["vectors"]["status"], found["vectors"]["current"]), ("fallback", 5))
+        self.assertIn("stale", found["vectors"]["reason"])
+        self.embed()
+        for size in (0, 3, 4, 20):
+            with self.subTest(size):
+                self.change_vectors("UPDATE vectors SET vector = zeroblob(?) WHERE passage_no = "
+                                    "(SELECT max(passage_no) FROM vectors)", size)
+                found = self.native("thirsty plants")
+                self.assertIn("stale", found["vectors"]["reason"])
+                self.assertEqual(found, self.semantic("thirsty plants"))
+                found = self.native("thirsty plants", "--source", self.source)
+                self.assertEqual(found["vectors"]["status"], "used")
+
+    def test_an_extension_that_cannot_serve_falls_back_to_words_before_the_program_runs(self):
+        calls = len(self.calls())
+        for content, reason in ((None, "not a file"), ("damaged", "not a library"), ("other", "vec_distance_cosine")):
+            with self.subTest(content):
+                self.extension.unlink(missing_ok=True)
+                (self.site / "log").unlink(missing_ok=True)
+                if content:
+                    self.write("vec0.so", content)
+                found = self.native("thirsty plants")
+                vectors = found.pop("vectors")
+                self.assertEqual(vectors["status"], "fallback")
+                self.assertIn("sqlite-vec", vectors["reason"])
+                self.assertIn(reason, vectors["reason"])
+                self.assertEqual(found, self.search("thirsty plants"))
+                if content:
+                    self.assertEqual(self.log(), ["True", str(self.extension), "False"])
+        self.write("vec0.so", "vec_distance_cosine")
+        self.write("vec0.so.so", "vec_distance_cosine")
+        self.assertIn("vec0.so.so", self.native("thirsty plants")["vectors"]["reason"])
+        self.assertEqual(len(self.calls()), calls)
+
+    def test_a_late_program_still_falls_back(self):
+        self.plan(sleep=60)
+        found = self.native("thirsty plants")
+        self.assertIn("did not answer in", found.pop("vectors")["reason"])
+        self.assertEqual(found, self.search("thirsty plants"))
+
+    def test_the_extension_needs_an_absolute_path_and_a_semantic_search(self):
+        found = self.semantic("plants", "--sqlite-vec", "vec0.so", code=2)
+        self.assertIn("absolute path", found["error"])
+        self.assertIn("--semantic", self.search("plants", "--sqlite-vec", self.extension, code=2)["error"])
 
 
 class ScaleTests(SemanticFixture):

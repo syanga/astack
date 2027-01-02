@@ -134,24 +134,53 @@ def read_model(vectors, library):
     return Model(row["model"], row["model_revision"], row["dimension"])
 
 
-def stored(vectors):
+def load_extension(vectors, path):
+    """Let this connection run the native code in one file that the user trusts, and no other. When SQLite cannot open
+    that file, it tries the same name with a suffix, so a file with such a name is refused."""
+    if not os.path.isfile(path):
+        raise Unusable("the sqlite-vec extension {!r} is not a file".format(path))
+    for other in (path + ".dylib", path + ".so"):
+        if os.path.lexists(other):
+            raise Unusable("SQLite could load {!r} instead of the sqlite-vec extension that was named".format(other))
+    try:
+        try:
+            vectors.enable_load_extension(True)
+            vectors.load_extension(path)
+        finally:
+            vectors.enable_load_extension(False)
+        one = array("f", [1]).tobytes()
+        vectors.execute("SELECT vec_distance_cosine(?, ?)", (one, one)).fetchone()
+    except AttributeError as error:
+        raise Unusable("this Python cannot load the sqlite-vec extension, because its sqlite3 module was built without "
+                       "extension loading") from error
+    except (sqlite3.Error, UnicodeError) as error:
+        raise Unusable("the sqlite-vec extension {!r} cannot be used: {}".format(path, error)) from error
+
+
+def stored(vectors, wanted, native):
+    """Yield the vectors in order of number. Native code adds each distance, or null for a vector of another size."""
+    columns, values = "*", ()
+    if native:
+        columns = """passage_no, passage_sha256,
+            CASE WHEN length(vector) = ? THEN vec_distance_cosine(vector, ?) END AS distance"""
+        values = (len(wanted) * wanted.itemsize, wanted.tobytes())
     with vector_faults():
-        yield from vectors.execute("SELECT * FROM vectors ORDER BY passage_no")
+        yield from vectors.execute("SELECT {} FROM vectors ORDER BY passage_no".format(columns), values)
 
 
-def nearest(connection, library, program, query, condition, values):
+def nearest(connection, library, program, extension, query, condition, values):
     """Return the numbers of the passages that the condition selects, and a report. The most similar passage comes
     first. Sources take turns, so the best passage of each source comes before the second best of any source. Without a
     current vector for every one of those passages there are no numbers, and the report gives the reason."""
     try:
-        model, numbers, total = rank(connection, library, program, query, condition, values)
+        model, numbers, total = rank(connection, library, program, extension, query, condition, values)
     except Unusable as error:
         return [], {"status": "fallback", "reason": "{}. These are the word matches only.".format(error),
                     **error.details}
     return numbers, {"status": "used", **vars(model), "passages": total, "current": total}
 
 
-def rank(connection, library, program, query, condition, values):
+def rank(connection, library, program, extension, query, condition, values):
     path = vectors_path(library)
     if not path.exists():
         raise Unusable("this library has no vectors. The embed command builds them")
@@ -163,15 +192,18 @@ def rank(connection, library, program, query, condition, values):
             model = read_model(vectors, library)
         if model is None:
             raise Unusable("the vectors are from another library or another version of the skill")
+        if extension:
+            load_extension(vectors, extension)
         asked, (wanted,) = ask(program, [prepare(query)], QUERY_SECONDS)
         if asked != model:
             raise Unusable("the vectors are from another model than the program uses", built_with=vars(model),
                            program=vars(asked))
-        numbers, total = compare(passages(connection, condition, values), stored(vectors), wanted)
+        with closing(stored(vectors, wanted, extension)) as held:
+            numbers, total = compare(passages(connection, condition, values), held, wanted, extension)
     return model, numbers, total
 
 
-def compare(wanted_passages, held, wanted):
+def compare(wanted_passages, held, wanted, native):
     """Walk the passages and their vectors together, both in order of number, so that neither is all in memory."""
     found, total, current, entry = [], 0, 0, next(held, None)
     for number, source, digest, _ in wanted_passages:
@@ -179,9 +211,11 @@ def compare(wanted_passages, held, wanted):
         while entry and entry["passage_no"] < number:
             entry = next(held, None)
         if entry and entry["passage_no"] == number and entry["passage_sha256"] == digest and \
-                len(entry["vector"]) == len(wanted) * wanted.itemsize:
+                (entry["distance"] is not None if native else len(entry["vector"]) == len(wanted) * wanted.itemsize):
             current += 1
-            if current == total:
+            if native:
+                found.append((entry["distance"], number, source))
+            elif current == total:
                 vector = array("f")
                 vector.frombytes(entry["vector"])
                 found.append((-sum(map(mul, wanted, vector)), number, source))
@@ -262,9 +296,9 @@ def run_embed(arguments):
     return {**report, "embedded": done, **vars(model), "preprocessing": PREPROCESSING, "path": str(path)}
 
 
-def program_path(text):
+def absolute_path(text):
     if not os.path.isabs(text):
-        raise argparse.ArgumentTypeError("the program needs an absolute path")
+        raise argparse.ArgumentTypeError("an absolute path is needed")
     return text
 
 
@@ -282,6 +316,6 @@ def register(commands):
         "revision replaces every vector. Backups leave the vectors out. To start over, delete vectors.sqlite."
         .format(BATCH_PASSAGES, TEXT_CHARS, BATCH_SECONDS)))
     root.library_option(embedding)
-    embedding.add_argument("--program", type=program_path, required=True, metavar="PATH",
+    embedding.add_argument("--program", type=absolute_path, required=True, metavar="PATH",
                            help="absolute path of the local program")
     embedding.set_defaults(run=run_embed)

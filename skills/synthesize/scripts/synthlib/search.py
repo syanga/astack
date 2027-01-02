@@ -351,6 +351,8 @@ def count_wordless(connection, method, phrases, every, rest, near):
 
 
 def run_search(arguments):
+    if arguments.sqlite_vec and not arguments.semantic:
+        raise Refusal(2, "--sqlite-vec needs --semantic")
     phrases, every = read_query(arguments.query)
     library = root.find(arguments.library)
     added, near, vectors = 0, [], {"status": "not used", "reason": "exact matches fill the list"}
@@ -374,7 +376,8 @@ def run_search(arguments):
             shown = labeled[:arguments.limit]
             if arguments.semantic and exact < arguments.limit:
                 near, vectors = semantic.nearest(
-                    connection, library, arguments.semantic, arguments.query, *narrow("passage_no", scopes))
+                    connection, library, arguments.semantic, arguments.sqlite_vec, arguments.query,
+                    *narrow("passage_no", scopes))
                 if near:
                     shown = take_turns(labeled, near, arguments.limit)
             listed = {number for number, _ in shown}
@@ -570,9 +573,13 @@ def register(commands):
     root.library_option(searching)
     searching.add_argument("--source", metavar="ID", help="search one source")
     searching.add_argument("--limit", type=root.count, default=10, help="how many hits to list")
-    searching.add_argument("--semantic", type=semantic.program_path, metavar="PATH", help=(
+    searching.add_argument("--semantic", type=semantic.absolute_path, metavar="PATH", help=(
         "experimental: also rank by meaning, with the local program at this absolute path that built the vectors. See "
         "embed --help"))
+    searching.add_argument("--sqlite-vec", type=semantic.absolute_path, metavar="PATH", help=(
+        "experimental: with --semantic, compare vectors with the sqlite-vec extension at this absolute path, such as "
+        "vec0.dylib or vec0.so, instead of Python. It is native code that runs with your permissions, so name only a "
+        "file that you trust. If it cannot be used, the search falls back to words and the vectors part says why"))
     searching.set_defaults(run=run_search)
 
     opening = commands.add_parser("open", help="show one record with its source, its passage, and the text around it")
