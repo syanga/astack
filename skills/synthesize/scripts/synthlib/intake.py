@@ -480,23 +480,25 @@ def known_source(connection, locator, request):
 
     def by_key(key, versions):
         row = connection.execute(
-            """SELECT source_id FROM locators WHERE key_version IN ({}) AND key = ? AND (
+            """SELECT source_id, locator = ? AS exact FROM locators
+               WHERE key_version IN ({}) AND key = ? AND (
                  key NOT LIKE 'incomplete:%' OR EXISTS (
                    SELECT 1 FROM source_revisions
                    WHERE source_revisions.source_id = locators.source_id AND request_sha256 = ?))
-               ORDER BY EXISTS (
+               ORDER BY exact DESC, EXISTS (
                  SELECT 1 FROM source_revisions
                  WHERE source_revisions.source_id = locators.source_id AND request_sha256 = ?) DESC,
                  key_version DESC, rowid LIMIT 1""".format(", ".join("?" * len(versions))),
-            (*versions, key, request, request)).fetchone()
-        return row and row["source_id"]
+            (locator.shown, *versions, key, request, request)).fetchone()
+        return (row["source_id"], bool(row["exact"])) if row else (None, False)
 
     earlier = tuple(range(1, KEY_VERSION))
     if locator.legacy_key and earlier:
-        if found := by_key(locator.legacy_key, earlier):
+        found, _ = by_key(locator.legacy_key, earlier)
+        if found:
             return found
-    stored = by_key(locator.key, (*earlier, KEY_VERSION))
-    if not locator.key.startswith(("arxiv:", "incomplete:arxiv:")) or stored and has_request(stored):
+    stored, exact = by_key(locator.key, (*earlier, KEY_VERSION))
+    if exact or not locator.key.startswith(("arxiv:", "incomplete:arxiv:")) or stored and has_request(stored):
         return stored
     fallback = stored
     for row in connection.execute(
