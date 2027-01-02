@@ -377,7 +377,7 @@ def run_search(arguments):
             if arguments.semantic and exact < arguments.limit:
                 near, vectors = semantic.nearest(
                     connection, library, arguments.semantic, arguments.sqlite_vec, arguments.query,
-                    *narrow("passage_no", scopes))
+                    *narrow("passage_no", scopes), arguments.limit)
                 if near:
                     shown = take_turns(labeled, near, arguments.limit)
             listed = {number for number, _ in shown}
