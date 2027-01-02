@@ -355,6 +355,201 @@ class LocatorTests(IntakeFixture):
         for secret in (b"hunter2", b"s3cr3t", b"beef", b"0ther"):
             self.assertNotIn(secret, stored)
 
+    def test_arxiv_and_huggingface_spellings_of_one_paper_edition_are_one_source(self):
+        first = self.note("https://arxiv.org/abs/2401.12345v2", "Modern five-digit paper.")
+        spellings = (
+            "http://arxiv.org:80/abs/2401.12345v2/",
+            "HTTPS://WWW.ARXIV.ORG:443/ABS/2401.12345V2",
+            "https://export.arxiv.org/pdf/2401.12345v2",
+            "https://arxiv.org/pdf/2401.12345v2.pdf",
+            "https://arxiv.org/pdf/2401.12345v2.PDF/",
+            "https://arxiv.org/html/2401.12345v2?utm_source=feed",
+            "https://arxiv.org/%61bs/2401%2E12345v2",
+            "https://huggingface.co/papers/2401.12345v2",
+            "https://huggingface.co/papers/2401.12345v2.md",
+            "http://HUGGINGFACE.CO:80/PAPERS/2401.12345V2.MD/?utm_medium=social",
+            "arXiv:2401.12345v2",
+            "arxiv: 2401.12345V2",
+        )
+        for locator in spellings:
+            with self.subTest(locator=locator):
+                again = self.note(locator, "Modern five-digit paper.")
+                self.assertEqual((again["source_id"], again["status"]), (first["source_id"], "locator added"))
+                self.assertEqual(again["candidates"], [])
+        self.assertEqual(len(self.open(first["source_id"])["locators"]), len(spellings) + 1)
+
+        four_digit = self.note("https://arxiv.org/abs/0704.0001", "Early four-digit paper.")
+        for locator in ("https://export.arxiv.org/pdf/0704.0001.pdf", "https://huggingface.co/papers/0704.0001.md",
+                        "arXiv:0704.0001"):
+            with self.subTest(locator=locator):
+                again = self.note(locator, "Early four-digit paper.")
+                self.assertEqual((again["source_id"], again["status"]), (four_digit["source_id"], "locator added"))
+                self.assertEqual(again["candidates"], [])
+
+    def test_legacy_arxiv_ids_and_percent_encoded_paper_paths_canonicalize(self):
+        cs = self.note("https://arxiv.org/abs/cs/0601001", "Legacy CS paper.")
+        for locator in (
+            "https://arxiv.org/abs/cs.LG/0601001",
+            "https://export.arxiv.org/pdf/cs%2F0601001.pdf",
+            "https://www.arxiv.org/abs/cs.LG%2F0601001",
+            "https://huggingface.co/papers/cs/0601001",
+            "https://huggingface.co/papers/cs.LG/0601001.md",
+            "arXiv:cs.LG/0601001",
+            "arxiv: cs%2F0601001",
+        ):
+            with self.subTest(locator=locator):
+                again = self.note(locator, "Legacy CS paper.")
+                self.assertEqual((again["source_id"], again["status"]), (cs["source_id"], "locator added"))
+                self.assertEqual(again["candidates"], [])
+
+        hep = self.note("https://arxiv.org/abs/hep-th/9901001", "Legacy hep-th paper.")
+        self.assertEqual(self.note("https://huggingface.co/papers/hep-th/9901001.md", "Legacy hep-th paper.")["source_id"],
+                         hep["source_id"])
+        self.assertEqual(self.note("arXiv:hep-th/9901001", "Legacy hep-th paper.")["source_id"], hep["source_id"])
+
+        math_gt = self.note("https://arxiv.org/abs/math.GT/0309136v2", "Legacy math paper.")
+        for locator in (
+            "https://arxiv.org/pdf/math%2F0309136v2%2Epdf",
+            "https://huggingface.co/papers/math/0309136v2.md",
+            "arXiv:math.GT/0309136v2",
+        ):
+            with self.subTest(locator=locator):
+                again = self.note(locator, "Legacy math paper.")
+                self.assertEqual((again["source_id"], again["status"]), (math_gt["source_id"], "locator added"))
+
+        encoded_pdf = self.note("https://arxiv.org/pdf/2401%2E12345v2%2Epdf", "Encoded five-digit paper.")
+        self.assertEqual(self.note("arXiv:2401.12345v2", "Encoded five-digit paper.")["source_id"],
+                         encoded_pdf["source_id"])
+
+    def test_paper_editions_stay_apart_and_flag_each_other_as_similar(self):
+        unversioned = self.note("https://arxiv.org/abs/2401.12345", "Unversioned text.")
+        v1 = self.note("https://arxiv.org/abs/2401.12345v1", "Version 1 text.")
+        v2 = self.note("https://huggingface.co/papers/2401.12345v2.md", "Version 2 text.")
+        self.assertEqual(len({unversioned["source_id"], v1["source_id"], v2["source_id"]}), 3)
+        self.assertEqual(v1["candidates"], [{"source_id": unversioned["source_id"], "same": "similar locator"}])
+        self.assertEqual(v2["candidates"], [
+            {"source_id": sid, "same": "similar locator"} for sid in sorted((unversioned["source_id"], v1["source_id"]))])
+
+    def test_secrets_and_signin_on_paper_urls_are_stripped_safely(self):
+        clean = self.note("https://arxiv.org/abs/2401.12345v2", "Signed-in paper.")
+        signed = self.note("https://me:hunter2@huggingface.co/papers/2401.12345v2.md", "Signed-in paper.")
+        self.assertEqual(signed["source_id"], clean["source_id"])
+        self.assertEqual(signed["locator"], "https://huggingface.co/papers/2401.12345v2.md")
+        self.assertEqual(signed["removed_from_locator"], ["sign-in"])
+        updated = self.note("https://me:hunter2@arxiv.org/pdf/2401.12345v2.pdf", "Revised signed-in paper.")
+        self.assertEqual(updated["source_id"], clean["source_id"])
+        self.assertEqual(updated["earlier_revisions"], [clean["source_revision_id"]])
+
+        secret_query = self.note(
+            "https://arxiv.org/abs/2401.54321?access_token=s3cr3t&X-Amz-Signature=beef", "Secret paper A.")
+        self.assertEqual(secret_query["locator"], "https://arxiv.org/abs/2401.54321")
+        self.assertEqual(secret_query["removed_from_locator"], ["access_token", "x-amz-signature"])
+        same_secret = self.note("https://huggingface.co/papers/2401.54321.md?access_token=0ther", "Secret paper A.")
+        self.assertEqual(same_secret["source_id"], secret_query["source_id"])
+        diff_secret = self.note("https://arxiv.org/abs/2401.54321?access_token=0ther", "Secret paper B.")
+        self.assertNotEqual(diff_secret["source_id"], secret_query["source_id"])
+        self.assertIn({"source_id": secret_query["source_id"], "same": "similar locator"}, diff_secret["candidates"])
+
+        secret_frag = self.note("https://huggingface.co/papers/2401.67890#access_token=fragsec", "Frag paper A.")
+        self.assertEqual(secret_frag["locator"], "https://huggingface.co/papers/2401.67890")
+        self.assertEqual(secret_frag["removed_from_locator"], ["fragment"])
+        diff_frag = self.note("https://arxiv.org/abs/2401.67890#access_token=frag2", "Frag paper B.")
+        self.assertNotEqual(diff_frag["source_id"], secret_frag["source_id"])
+        self.assertIn({"source_id": secret_frag["source_id"], "same": "similar locator"}, diff_frag["candidates"])
+
+        stored = b"".join(path.read_bytes() for path in self.root.rglob("*") if path.is_file())
+        for secret in (b"hunter2", b"s3cr3t", b"beef", b"0ther", b"fragsec", b"frag2"):
+            self.assertNotIn(secret, stored)
+
+    def test_paper_punctuation_fragments_and_query_variants_stay_candidates(self):
+        base = self.note("https://arxiv.org/abs/2401.12345v2", "Canonical v2.")
+        variants = (
+            "https://arxiv.org/abs/2401.12345v2).",
+            "https://huggingface.co/papers/2401.12345.md,",
+            "arXiv:2401.12345v2.",
+            "https://arxiv.org/abs/2401.12345v2#S3",
+            "https://arxiv.org/abs/2401.12345v2?context=cs",
+            "https://huggingface.co/papers/2401.12345v2?s=20",
+        )
+        for number, locator in enumerate(variants):
+            with self.subTest(locator=locator):
+                other = self.note(locator, "Variant {}.".format(number))
+                self.assertNotEqual(other["source_id"], base["source_id"])
+                self.assertIn({"source_id": base["source_id"], "same": "similar locator"}, other["candidates"])
+
+    def test_non_paper_urls_on_arxiv_and_huggingface_are_not_canonicalized(self):
+        paper = self.note("https://arxiv.org/abs/2401.12345", "Real paper.")
+        non_papers = (
+            "https://arxiv.org/list/cs.LG/recent",
+            "https://arxiv.org/search/?query=2401.12345",
+            "https://arxiv.org/src/2401.12345",
+            "https://arxiv.org/abs/2401.12345.pdf",
+            "https://arxiv.org/html/2401.12345v1/x1.png",
+            "https://arxiv.org/abs/2401.12345v0",
+            "https://arxiv.org/abs/2401.12345v01",
+            "https://arxiv.org/abs%2F2401.12345",
+            "https://arxiv.org/abs/2401%252E12345",
+            "https://arxiv.org:8443/abs/2401.12345",
+            "https://arxiv.org:0/abs/2401.12345",
+            "https://arxiv.org/abs/\u0662\u0664\u0660\u0661.\u0661\u0662\u0663\u0664\u0665",
+            "https://huggingface.co/papers",
+            "https://huggingface.co/papers/date/2024-01-15",
+            "https://huggingface.co/papers/trending",
+            "https://huggingface.co/papers/2401.12345/comments",
+            "https://huggingface.co/papers/2401.12345.pdf",
+            "https://huggingface.co/models/meta-llama/Llama-3-8B",
+            "https://sub.arxiv.org/abs/2401.12345",
+            "arXiv:not-a-paper",
+        )
+        seen = {paper["source_id"]}
+        for number, locator in enumerate(non_papers):
+            with self.subTest(locator=locator):
+                other = self.note(locator, "Non-paper {}.".format(number))
+                self.assertNotIn(other["source_id"], seen)
+                seen.add(other["source_id"])
+                self.assertNotIn({"source_id": paper["source_id"], "same": "similar locator"}, other["candidates"])
+
+    def test_pre_upgrade_key_version_one_locators_stay_compatible(self):
+        regular = self.note("https://example.com/bench", "Bench note.")
+        arxiv = self.note("https://arxiv.org/abs/2401.12345v2", "Paper v2.")
+        secret = self.note("https://arxiv.org/abs/2401.55555?access_token=s3cr3t", "Secret paper.")
+
+        database = Path(self.synth("library", "show", "Studio")["path"])
+        with sqlite3.connect(database) as connection:
+            connection.execute(
+                "UPDATE locators SET key_version = 1, key = ?, loose_key = ? WHERE source_id = ?",
+                ("https://example.com/bench", "url:example.com///bench", regular["source_id"]))
+            connection.execute(
+                "UPDATE locators SET key_version = 1, key = ?, loose_key = ? WHERE source_id = ?",
+                ("https://arxiv.org/abs/2401.12345v2", "url:arxiv.org///abs/2401.12345v2", arxiv["source_id"]))
+            connection.execute(
+                "UPDATE locators SET key_version = 1, key = ?, loose_key = ? WHERE source_id = ?",
+                ("incomplete:https://arxiv.org/abs/2401.55555", "url:arxiv.org///abs/2401.55555", secret["source_id"]))
+
+        again = self.note("https://example.com/bench", "Bench note.")
+        self.assertEqual((again["source_id"], again["status"]), (regular["source_id"], "unchanged"))
+        with sqlite3.connect(database) as connection:
+            version, = connection.execute(
+                "SELECT key_version FROM locators WHERE source_id = ?", (regular["source_id"],)).fetchone()
+            self.assertEqual(version, 1)
+
+        v1 = self.note("https://huggingface.co/papers/2401.12345v1.md", "Paper v1.")
+        self.assertNotEqual(v1["source_id"], arxiv["source_id"])
+        self.assertEqual(v1["candidates"], [{"source_id": arxiv["source_id"], "same": "similar locator"}])
+
+        pdf = self.note("https://arxiv.org/pdf/2401.12345v2.pdf", "Paper v2.")
+        self.assertEqual((pdf["source_id"], pdf["status"]), (arxiv["source_id"], "locator added"))
+
+        other_secret = self.note("https://arxiv.org/abs/2401.55555?access_token=0ther", "Different secret paper.")
+        self.assertNotEqual(other_secret["source_id"], secret["source_id"])
+        self.assertIn({"source_id": secret["source_id"], "same": "similar locator"}, other_secret["candidates"])
+
+        same_secret = self.note("https://arxiv.org/pdf/2401.55555.pdf?access_token=0ther", "Secret paper.")
+        self.assertEqual((same_secret["source_id"], same_secret["status"]), (secret["source_id"], "locator added"))
+
+        audit = self.synth("audit", "--library", "Studio")
+        self.assertEqual(audit["problems"], [])
+
 
 class AcceptTests(IntakeFixture):
     def test_a_packet_is_stored_once_and_a_retry_returns_the_same_receipt(self):
