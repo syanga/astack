@@ -10,9 +10,9 @@ import argparse
 import json
 import os
 
-from synthlib import Refusal, assign, intake, links, report, root, search, upkeep
+from synthlib import Refusal, assign, intake, links, report, root, search, semantic, upkeep
 
-MODULES = (root, intake, search, assign, links, upkeep, report)
+MODULES = (root, intake, search, assign, links, upkeep, report, semantic)
 
 
 class Parser(argparse.ArgumentParser):

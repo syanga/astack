@@ -8,7 +8,7 @@ import re
 import sqlite3
 import unicodedata
 
-from . import Refusal, links, root, store
+from . import Refusal, links, root, semantic, store
 
 TEXT_LIMIT, GAP_LIMIT, NEARBY, CANDIDATE_INLINE = 1500, 10, 150, 5000
 STATES = ("unread", "partial", "unknown extent", "read", "synthesis")
@@ -325,9 +325,35 @@ class RemainingMatches:
         return bool(candidates) and not self.numbers.isdisjoint(candidates)
 
 
+def take_turns(labeled, near, limit):
+    """Fill the places after the exact matches with the next word match and the next semantic match in turn."""
+    shown = {number: label for number, label in labeled if label == "exact"}
+    turns = [("ranked", iter([number for number, label in labeled if label == "ranked"])), ("semantic", iter(near))]
+    while turns and len(shown) < limit:
+        label, numbers = turns.pop(0)
+        number = next((number for number in numbers if number not in shown), None)
+        if number is not None:
+            shown[number] = label
+            turns.append((label, numbers))
+    return list(shown.items())
+
+
+def count_wordless(connection, method, phrases, every, rest, near):
+    """Count the semantic hits that no word of the query found, which the word counts leave out."""
+    if method == "scan":
+        return len(near.difference(rest))
+    _, ranked_expr = fts_tiers(phrases, every, exclude_exact=False)
+    if ranked_expr is None:
+        return len(near)
+    return len(near) - sum(1 for _ in links.select(
+        connection, "SELECT rowid FROM passage_index WHERE +rowid IN ({}) AND passage_index MATCH ?", near,
+        (ranked_expr,)))
+
+
 def run_search(arguments):
     phrases, every = read_query(arguments.query)
     library = root.find(arguments.library)
+    added, near, vectors = 0, [], {"status": "not used", "reason": "exact matches fill the list"}
     with store.reading(library) as (connection, revision):
         if arguments.source:
             require(connection, library, "sources", "source_id", arguments.source)
@@ -345,11 +371,18 @@ def run_search(arguments):
             method, ((exact, first), (ranked, rest)) = find_passages(connection, phrases, every, scopes, window)
             labeled = ([(number, "exact") for number in first[:window]]
                        + [(number, "ranked") for number in rest[:window]])[:window]
+            shown = labeled[:arguments.limit]
+            if arguments.semantic and exact < arguments.limit:
+                near, vectors = semantic.nearest(
+                    connection, library, arguments.semantic, arguments.query, *narrow("passage_no", scopes))
+                if near:
+                    shown = take_turns(labeled, near, arguments.limit)
+            listed = {number for number, _ in shown}
             top_ids = {row["passage_no"]: row["passage_id"] for row in links.select(
                 connection, "SELECT passage_no, passage_id FROM passages WHERE passage_no IN ({})",
-                [number for number, _ in labeled[:arguments.limit]])}
-            hit_pairs = [(top_ids[number], label) for number, label in labeled[:arguments.limit]]
-            nearby_nos = [number for number, _ in labeled[arguments.limit:]]
+                listed)}
+            hit_pairs = [(top_ids[number], label) for number, label in shown]
+            nearby_nos = [number for number, _ in labeled if number not in listed]
             if exact + ranked > len(labeled):
                 if method == "fts5":
                     remaining = RemainingMatches(
@@ -365,9 +398,15 @@ def run_search(arguments):
                 for passage_id, label in hit_pairs]
         connected = links.connect_hits(
             connection, library, revision, hits, arguments.limit, arguments.source, nearby_nos, remaining)
+        if near:
+            kept = {hit["id"] for hit in connected["hits"] if hit["label"] == "semantic"}
+            added = count_wordless(connection, method, phrases, every, rest,
+                                   {number for number, passage_id in top_ids.items() if passage_id in kept})
+            vectors["added"] = added
         unfinished = describe_unfinished(connection, library, arguments.source)
     return {**library.describe(revision), "query": arguments.query, "method": method,
-            "counts": {"exact": exact, "ranked": ranked}, **connected, "unfinished": unfinished}
+            "counts": {"exact": exact, "ranked": ranked + added},
+            **({"vectors": vectors} if arguments.semantic else {}), **connected, "unfinished": unfinished}
 
 
 def extents_of(connection, source_revision_id):
@@ -521,11 +560,19 @@ def register(commands):
         "include that one too. A hit is known when at least one of its original studies is, and its unknown_studies "
         "give the reason for each study that is not. "
         "The unfinished part names what nobody has read yet. A search for text leaves out findings that later reviewed "
-        "work replaced. A search for the exact ID of such a finding still returns it, with replaced set to true."))
+        "work replaced. A search for the exact ID of such a finding still returns it, with replaced set to true. "
+        "With --semantic, word matches and passages with a similar meaning take turns after the exact matches. The "
+        "latter are labeled semantic, and a semantic hit can be off topic, because the nearest passage is listed "
+        "however far it is. The ranked count then includes the semantic hits that share no word with the query. The "
+        "vectors part says whether vectors were used, how many passages have a current one, and why a search fell back "
+        "to words."))
     searching.add_argument("query")
     root.library_option(searching)
     searching.add_argument("--source", metavar="ID", help="search one source")
     searching.add_argument("--limit", type=root.count, default=10, help="how many hits to list")
+    searching.add_argument("--semantic", type=semantic.program_path, metavar="PATH", help=(
+        "experimental: also rank by meaning, with the local program at this absolute path that built the vectors. See "
+        "embed --help"))
     searching.set_defaults(run=run_search)
 
     opening = commands.add_parser("open", help="show one record with its source, its passage, and the text around it")

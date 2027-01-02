@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import random
+import shlex
 import shutil
 import sqlite3
 import statistics
@@ -20,7 +21,8 @@ import time
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "skills/synthesize/scripts"
 LIMITS = {"search": ("p95_ms", 500), "accept": ("max_ms", 5000), "contended-accept": ("max_ms", 30000),
-          "dossier": ("p95_ms", 1000), "backup-restore": ("max_ms", 60000)}
+          "dossier": ("p95_ms", 1000), "backup-restore": ("max_ms", 60000), "semantic": ("p95_ms", 5000),
+          "semantic-stalled": ("p95_ms", 5000)}
 AGAINST_RATIO = 1.2
 FINDINGS_PER_SOURCE = 40
 NO_FTS5 = '''
@@ -42,6 +44,17 @@ class Connection(sqlite3.Connection):
 connect = sqlite3.connect
 sqlite3.connect = lambda *arguments, **options: connect(*arguments, **{"factory": Connection, **options})
 '''
+
+EMBED = """import json, pathlib, random, sys, time
+if pathlib.Path(__file__).with_name("stalled").exists():
+    time.sleep(600)
+vectors = [[chooser.gauss(0, 1) for _ in range(512)] for chooser in map(random.Random, json.load(sys.stdin))]
+json.dump({"model": "seeded", "revision": "1", "dimension": 512, "vectors": vectors}, sys.stdout)
+"""
+PEAK = """import resource, subprocess, sys
+subprocess.run(sys.argv[1:], check=True, stdout=subprocess.DEVNULL)
+print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+"""
 
 
 def python_path_without_fts5(folder):
@@ -85,7 +98,7 @@ class Scale:
         os.environ["XDG_DATA_HOME"] = self.environment["XDG_DATA_HOME"]
         import synth
         self.command("library", "create", "Scale")
-        self.paragraphs, self.sources = list(make_paragraphs(passages)), []
+        self.paragraphs, self.sources, self.findings = list(make_paragraphs(passages)), [], []
         for number in range(sources):
             part = self.paragraphs[number * passages // sources:(number + 1) * passages // sources]
             path = self.folder / "source-{}.md".format(number)
@@ -190,6 +203,40 @@ class Scale:
                 raise SystemExit("the search for {!r} used {} and found nothing".format(query, found["method"]))
             times.append(elapsed)
         return times
+
+    def measure_semantic(self, runs=50, stalled_runs=10):
+        """Build a seeded vector of 512 numbers for each passage, then time semantic searches with the program and with
+        one that never answers. Every query has several words and no quotes, because exact matches can fill the list
+        and leave the vectors unused. Return both lists of times, and the build time, file size, and peak memory."""
+        folder = self.folder / "embedding"
+        folder.mkdir()
+        (folder / "embed.py").write_text(EMBED, encoding="utf-8")
+        program = folder / "embed"
+        program.write_text("#!/bin/sh\nexec {} {}\n".format(
+            shlex.quote(sys.executable), shlex.quote(str(folder / "embed.py"))), encoding="utf-8")
+        program.chmod(0o700)
+        build_ms, built = self.command("embed", "--library", "Scale", "--program", program)
+        times, stalled = [], []
+        queries = list(itertools.islice(self.queries(5 * max(runs, stalled_runs)), 2, None, 5))
+        for query in queries[:runs]:
+            elapsed, found = self.command("search", "--library", "Scale", "--semantic", program, query)
+            if found["vectors"]["status"] != "used" or not found["hits"]:
+                raise SystemExit("the semantic search for {!r} reported {}".format(query, found["vectors"]))
+            times.append(elapsed)
+        peak = int(subprocess.run(
+            [sys.executable, "-c", PEAK, sys.executable, str(self.scripts / "synth.py"), "search", "--library", "Scale",
+             "--semantic", str(program), queries[0]], env=self.environment, check=True, capture_output=True).stdout)
+        (folder / "stalled").touch()
+        for query in queries[:stalled_runs]:
+            plain = self.command("search", "--library", "Scale", query)[1]
+            elapsed, found = self.command("search", "--library", "Scale", "--semantic", program, query)
+            if found.pop("vectors")["status"] != "fallback" or found != plain:
+                raise SystemExit("the stalled search for {!r} is not the word search with a fallback".format(query))
+            stalled.append(elapsed)
+        return times, stalled, {
+            "build_seconds": round(build_ms / 1000, 1),
+            "vector_megabytes": round(Path(built["path"]).stat().st_size / 1e6, 3),
+            "peak_memory_megabytes": round(peak * (1 if sys.platform == "darwin" else 1024) / 1e6, 1)}
 
     def measure_accept(self, runs=10, packets=100):
         times = []
@@ -324,7 +371,7 @@ def main():
     parser.add_argument("--links", type=int, default=0)
     parser.add_argument("--measure", action="append", required=True,
                         choices=("search", "accept", "search-without-fts5", "contended-accept", "dossier",
-                                 "backup-restore"))
+                                 "backup-restore", "semantic"))
     parser.add_argument("--against", type=Path, metavar="CHECKOUT",
                         help="time each search on this checkout too, on the same library before its links")
     parser.add_argument("--writers", type=int, default=8, help="accept commands that run at one time")
@@ -363,6 +410,11 @@ def main():
             if name == "backup-restore":
                 parts, differences = scale.measure_backup_restore(arguments.repeat)
                 report["results"].update({part: summary(times) for part, times in parts.items()})
+                continue
+            if name == "semantic":
+                times, stalled, facts = scale.measure_semantic()
+                report["results"]["semantic-stalled"] = summary(stalled)
+                report["results"][name] = {**summary(times), **facts}
                 continue
             if name == "search-without-fts5":
                 env = {**scale.environment, "PYTHONPATH": python_path_without_fts5(scale.folder)}
